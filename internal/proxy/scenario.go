@@ -4,12 +4,14 @@ import (
 	"context"
 	"io/fs"
 	"log/slog"
+	"path/filepath"
 	"reflect"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/jusso-dev/bindii/internal/config"
+	"github.com/jusso-dev/bindii/internal/feeds"
 	"github.com/jusso-dev/bindii/internal/scenario"
 	"github.com/jusso-dev/bindii/internal/scoring"
 	"github.com/jusso-dev/bindii/scenarios"
@@ -68,6 +70,15 @@ func LoaderOptionsFromConfig(c *config.Config, log *slog.Logger) scenario.Loader
 	for _, d := range sc.FeedDirs {
 		srcs = append(srcs, scenario.Source{Dir: d, Origin: "feed"})
 	}
+	// Scenarios from signed feeds, mirrored per source by the updater
+	// (empty when feeds are off). Staged versions load under an alias so
+	// they run in shadow beside the live scenarios of the same name.
+	srcs = append(srcs, scenario.Source{Dir: filepath.Join(FeedRoot(c), "scenarios"), Origin: "feed"},
+		scenario.Source{Dir: filepath.Join(FeedRoot(c), "scenarios-staged"), Origin: "feed", NameSuffix: feeds.StagedSuffix})
+	maxFeed := sc.MaxFeedAction
+	if c.Feeds.AllowScenarioActionsAbove != "" {
+		maxFeed = c.Feeds.AllowScenarioActionsAbove
+	}
 	ovs := map[string]scenario.Override{}
 	for name, o := range sc.Overrides {
 		ov := scenario.Override{Disabled: o.Disabled}
@@ -76,7 +87,7 @@ func LoaderOptionsFromConfig(c *config.Config, log *slog.Logger) scenario.Loader
 		}
 		ovs[name] = ov
 	}
-	return scenario.LoaderOptions{Sources: srcs, Disabled: sc.Disabled, Overrides: ovs, MaxFeedAction: sc.MaxFeedAction, Log: log}
+	return scenario.LoaderOptions{Sources: srcs, Disabled: sc.Disabled, Overrides: ovs, MaxFeedAction: maxFeed, Log: log}
 }
 
 // NewScenarioService loads scenarios, starts the worker and the directory
@@ -258,3 +269,7 @@ func (s *ScenarioService) reportStats(ctx context.Context) {
 		}
 	}
 }
+
+// ReloadNow re-reads scenario sources with the current options (after a
+// feed activation changed the files).
+func (s *ScenarioService) ReloadNow() { s.apply(s.Loader.Load()) }

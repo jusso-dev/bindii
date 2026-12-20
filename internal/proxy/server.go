@@ -43,6 +43,9 @@ type Server struct {
 	db     *decision.DB
 	keys   *decision.Keys
 	chal   *Challenger
+	feeds  *FeedService
+	// Version is the running Bindii version (feed min_bindii_version).
+	Version string
 	// keysStop stops the bouncer key refresh.
 	keysStop context.CancelFunc
 	active   *config.Config // configuration the router was built from
@@ -67,10 +70,16 @@ type Server struct {
 
 // NewServer builds the proxy from the current configuration.
 func NewServer(prov config.Provider, engine *Engine, log *slog.Logger) (*Server, error) {
+	return NewServerVersion(prov, engine, log, "")
+}
+
+// NewServerVersion is NewServer with the running Bindii version.
+func NewServerVersion(prov config.Provider, engine *Engine, log *slog.Logger, version string) (*Server, error) {
 	if log == nil {
 		log = slog.Default()
 	}
 	s := &Server{
+		Version:     version,
 		prov:        prov,
 		log:         log.With("component", "proxy"),
 		engine:      engine,
@@ -123,6 +132,12 @@ func NewServer(prov config.Provider, engine *Engine, log *slog.Logger) (*Server,
 	}
 	s.gate = gate
 	wireGate(gate, decep, s.score, s.scen)
+	fs, err := NewFeedService(cfg, decep.DecisionStore, s.score, s.scen, FeedOptions{BindiiVersion: s.Version}, log)
+	if err != nil {
+		return nil, err
+	}
+	s.feeds = fs
+	wireFeeds(gate, decep, fs)
 	if cfg.TLS.Enabled {
 		m, err := NewTLSManager(cfg.TLS)
 		if err != nil {
@@ -195,6 +210,9 @@ func (s *Server) DecisionAPI() *decision.API {
 	return decision.NewAPI(decision.APIOptions{Store: s.decep.DecisionStore(), Keys: s.keys, DB: s.db,
 		Keepalive: cfg.DecisionAPI.StreamKeepalive.D(), MaxStreams: cfg.DecisionAPI.MaxStreams, Log: s.log})
 }
+
+// Feeds returns the feed service.
+func (s *Server) Feeds() *FeedService { return s.feeds }
 
 // Rollout returns the rollout gate.
 func (s *Server) Rollout() *RolloutGate { return s.gate }
@@ -285,6 +303,7 @@ func (s *Server) Start(ctx context.Context) error {
 		}
 	}
 
+	s.feeds.Start(cfg.Feeds.Enabled)
 	snaps, unsub := s.prov.Subscribe()
 	s.wg.Add(1)
 	go func() {
@@ -353,6 +372,7 @@ func (s *Server) reload(cfg *config.Config) {
 	s.decep.Apply(cfg)
 	s.gate.Reload(cfg)
 	s.chal.Apply(cfg)
+	s.feeds.Reload(cfg, FeedOptions{BindiiVersion: s.Version})
 	// Listeners share these, so a proxy removed from trusted_proxies stops
 	// being able to set PROXY headers on the next connection.
 	if trusted, err := ParseTrusted(cfg.Server.TrustedProxies); err == nil {
@@ -442,6 +462,9 @@ func (s *Server) Stop(ctx context.Context) error {
 		errs = append(errs, err)
 	}
 	s.keysStop()
+	if err := s.feeds.Close(ctx); err != nil {
+		errs = append(errs, err)
+	}
 	if err := s.db.Close(ctx); err != nil {
 		errs = append(errs, err)
 	}

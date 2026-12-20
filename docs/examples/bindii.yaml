@@ -57,3 +57,18 @@ challenge:
   difficulty: 16                   # proof-of-work bits, 8 to 24
   pass_duration: 1h
   cookie_name: __bindii_pass
+feeds:
+  enabled: false                   # polling reveals your IP to the feed host (see docs/feeds.md)
+  poll_interval: 15m
+  jitter: 0.2
+  sources: []                      # name, url (https index.json) or path (offline), trusted_keys
+  max_bundle_mb: 50
+  max_entries: 1000000
+  activation: staged               # staged | immediate
+  staging_period: 1h
+  allow_scenario_actions_above: tarpit
+  indicator_action: block
+  asn_action: challenge
+  ja4_weight: 15
+  expired_grace: 0s
+  revoked_keys: []

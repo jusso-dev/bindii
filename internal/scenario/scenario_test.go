@@ -776,7 +776,7 @@ func TestLeakyLateEventDoesNotFreezeDrain(t *testing.T) {
 
 func TestFIFOInFeedDirDoesNotBlock(t *testing.T) {
 	dir := t.TempDir()
-	writeScen(t, dir, "a.yaml", "feed/a", 1, "log")
+	writeScen(t, dir, "a.yaml", "community/a", 1, "log")
 	if err := mkfifo(filepath.Join(dir, "evil.yaml")); err != nil {
 		t.Skip("mkfifo unavailable:", err)
 	}
@@ -785,7 +785,7 @@ func TestFIFOInFeedDirDoesNotBlock(t *testing.T) {
 	go func() { done <- l.Load() }()
 	select {
 	case rep := <-done:
-		if byName(rep.Loaded, "feed/a") == nil {
+		if byName(rep.Loaded, "community/a") == nil {
 			t.Fatal("valid file not loaded")
 		}
 	case <-time.After(3 * time.Second):

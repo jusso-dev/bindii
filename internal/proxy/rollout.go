@@ -399,8 +399,14 @@ func (g *RolloutGate) Apply(rc *RequestContext, a Action) Action {
 	// decisions from an earlier shadow period are never enforced, so they
 	// count only while new decisions are themselves shadow decisions.
 	// Manual decisions are operator intent, not detection behaviour.
-	counted := !a.EnforceInShadow && !a.Manual && outcome != OutcomeAllowlisted && (!a.Shadow || g.RecordShadow())
+	// Staged feed content is measured apart, for promotion, and never in
+	// the live rate (whatever the rollout mode), so the staging judge
+	// sees it in shadow mode too and nothing is counted twice.
+	counted := !a.EnforceInShadow && !a.Manual && !a.Staged && outcome != OutcomeAllowlisted && (!a.Shadow || g.RecordShadow())
 	g.Breaker.Record(counted, a.Scenario)
+	if a.Staged && outcome != OutcomeAllowlisted {
+		g.Breaker.RecordStaged(a.Scenario)
+	}
 	// The report records every detection, whatever the outcome.
 	if !a.EnforceInShadow && !a.Manual {
 		g.record(rc, a, outcome, allowReason)

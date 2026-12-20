@@ -149,6 +149,7 @@ type Scenario struct {
 	Source   string // file it was loaded from
 	Origin   string // bundled | local | feed
 	Disabled bool
+	suffix   string // name suffix added by the source (staged feeds)
 }
 
 // FieldError is a scenario validation error with location.

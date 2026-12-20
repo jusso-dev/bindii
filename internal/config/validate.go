@@ -74,6 +74,7 @@ func Validate(c *Config) Errors {
 	validateDeception(c, add)
 	validateRollout(c, add)
 	validateDecisionAPI(c, add)
+	validateFeeds(c, add)
 
 	if c.State.DataDir == "" {
 		add("state.data_dir", "must not be empty")
@@ -577,3 +578,86 @@ func validateDecisionAPI(c *Config, add func(path, format string, args ...any)) 
 }
 
 var cookieNameRE = regexp.MustCompile(`^[A-Za-z0-9!#$%&'*+.^_` + "`" + `|~-]{1,64}$`)
+
+var (
+	feedSourceNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+	keyIDRE          = regexp.MustCompile(`^[0-9a-f]{16}$`)
+)
+
+func validateFeeds(c *Config, add func(path, format string, args ...any)) {
+	f := c.Feeds
+	if p := f.PollInterval.D(); p < 60e9 || p > 7*24*3600e9 {
+		add("feeds.poll_interval", "must be between 1m and 168h")
+	}
+	if f.Jitter < 0 || f.Jitter > 0.5 {
+		add("feeds.jitter", "must be between 0 and 0.5")
+	}
+	if f.MaxBundleMB < 1 || f.MaxBundleMB > 1024 {
+		add("feeds.max_bundle_mb", "must be between 1 and 1024")
+	}
+	if f.MaxEntries < 1 || f.MaxEntries > 10_000_000 {
+		add("feeds.max_entries", "must be between 1 and 10000000")
+	}
+	switch f.Activation {
+	case "staged", "immediate":
+	default:
+		add("feeds.activation", "must be staged or immediate (got %q)", f.Activation)
+	}
+	if f.StagingPeriod.D() < 0 {
+		add("feeds.staging_period", "must not be negative")
+	}
+	switch f.AllowScenarioActionsAbove {
+	case "", "log", "challenge", "tarpit", "block":
+	default:
+		add("feeds.allow_scenario_actions_above", "must be log, challenge, tarpit or block")
+	}
+	for k, v := range map[string]string{"feeds.indicator_action": f.IndicatorAction, "feeds.asn_action": f.ASNAction} {
+		switch v {
+		case "log", "challenge", "tarpit", "block":
+		default:
+			add(k, "must be log, challenge, tarpit or block")
+		}
+	}
+	if f.JA4Weight < 0 || f.JA4Weight > 50 {
+		add("feeds.ja4_weight", "must be between 0 and 50")
+	}
+	if f.ExpiredGrace.D() < 0 {
+		add("feeds.expired_grace", "must not be negative")
+	}
+	for i, k := range f.RevokedKeys {
+		if !keyIDRE.MatchString(k) {
+			add(fmt.Sprintf("feeds.revoked_keys[%d]", i), "must be a 16 character key ID (as printed by bindii feeds verify), not a public key")
+		}
+	}
+	seen := map[string]bool{}
+	for i, s := range f.Sources {
+		p := fmt.Sprintf("feeds.sources[%d]", i)
+		if !feedSourceNameRE.MatchString(s.Name) {
+			add(p+".name", "must be 1 to 64 lower-case letters, digits, '.', '_' or '-'")
+		} else if seen[s.Name] {
+			add(p+".name", "duplicate source %q", s.Name)
+		}
+		seen[s.Name] = true
+		if (s.URL == "") == (s.Path == "") {
+			add(p, "set exactly one of url and path")
+		}
+		if s.URL != "" && !strings.HasPrefix(s.URL, "https://") {
+			add(p+".url", "must be an https:// URL")
+		}
+		if len(s.TrustedKeys) == 0 {
+			add(p+".trusted_keys", "at least one trusted key is required")
+		}
+		for j, k := range s.TrustedKeys {
+			if !strings.HasPrefix(k, "ed25519:") {
+				add(fmt.Sprintf("%s.trusted_keys[%d]", p, j), `must be "ed25519:BASE64"`)
+			}
+		}
+		for j, sub := range s.Subscribe {
+			switch sub {
+			case "ipv4", "ipv6", "asns", "ja4", "correlation", "scenarios":
+			default:
+				add(fmt.Sprintf("%s.subscribe[%d]", p, j), "unknown content %q", sub)
+			}
+		}
+	}
+}

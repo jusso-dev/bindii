@@ -50,6 +50,7 @@ func ScoringSettingsFromConfig(c *config.Config) scoring.Settings {
 // completed request asynchronously.
 type ScoringStage struct {
 	scenariosOn   atomic.Bool
+	intel         atomic.Pointer[*IntelSet]
 	engine        *scoring.Engine
 	log           *slog.Logger
 	sessionCookie func() string
@@ -83,6 +84,9 @@ func (s *ScoringStage) Process(_ context.Context, rc *RequestContext) (Action, e
 	}
 	ev := s.buildEvent(rc)
 	res := s.engine.Score(ev)
+	if intel := s.intel.Load(); intel != nil {
+		res = (*intel).apply(rc.Client, res, s.engine.Settings().Thresholds.Challenge)
+	}
 	rc.Annotations[AnnotationScoring] = res
 	rc.Annotations[annotationEvent] = ev
 	if ev.SessionKey != "" {

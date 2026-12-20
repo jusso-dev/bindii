@@ -38,6 +38,9 @@ type bucket struct {
 
 	mu        sync.Mutex
 	scenarios map[string]uint64
+	// staged counts matches of staged (shadow) feed content per
+	// scenario: they are not enforced, but promotion is judged on them.
+	staged map[string]uint64
 }
 
 // State is the breaker state.
@@ -135,6 +138,21 @@ func (b *Breaker) State() State {
 	return b.state
 }
 
+// ScenarioShare returns the configured share an update must hold to be
+// blamed for a spike.
+func (b *Breaker) ScenarioShare() float64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.settings.ScenarioShare
+}
+
+// Window returns the configured rate window.
+func (b *Breaker) Window() time.Duration {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.settings.Window
+}
+
 // Tripped reports whether enforcement is forced to shadow. It is cheap
 // enough for the request path.
 func (b *Breaker) Tripped() bool { return b.tripped.Load() }
@@ -152,6 +170,7 @@ func (b *Breaker) slot(t time.Time) *bucket {
 			bk.would.Store(0)
 			bk.excluded.Store(false)
 			bk.scenarios = nil
+			bk.staged = nil
 			bk.epoch.Store(want)
 		}
 		bk.mu.Unlock()
@@ -182,6 +201,90 @@ func (b *Breaker) Record(would bool, scenario string) {
 	}
 	bk.scenarios[scenario]++
 	bk.mu.Unlock()
+}
+
+// Share returns the share of would-be enforcement attributed to names in
+// the last window.
+func (b *Breaker) Share(names []string) float64 {
+	set := make(map[string]bool, len(names))
+	for _, n := range names {
+		set[n] = true
+	}
+	now := b.now()
+	b.mu.Lock()
+	w := b.settings.Window
+	b.mu.Unlock()
+	_, would, attributed := b.sum(now.Add(-w+bucketWidth), now, set)
+	if would == 0 {
+		return 0
+	}
+	return float64(attributed) / float64(would)
+}
+
+// RecordStaged counts a would-be enforcement by staged content (a feed
+// in its shadow period). It is kept apart from the live rate.
+func (b *Breaker) RecordStaged(scenario string) {
+	if scenario == "" {
+		return
+	}
+	bk := b.slot(b.now())
+	bk.mu.Lock()
+	if bk.staged == nil {
+		bk.staged = map[string]uint64{}
+	}
+	if _, ok := bk.staged[scenario]; !ok && len(bk.staged) >= maxScenariosPerBucket {
+		scenario = "(other)"
+	}
+	bk.staged[scenario]++
+	bk.mu.Unlock()
+}
+
+// StagedClean reports whether staged content attributed to names stayed
+// within the rollback thresholds since since: the rate is what live
+// enforcement would have been with the staged matches enforced on top
+// (live would-be plus staged, over all requests), judged with the same
+// thresholds as a post-update spike.
+func (b *Breaker) StagedClean(names []string, since time.Time) (bool, string) {
+	set := make(map[string]bool, len(names))
+	for _, n := range names {
+		set[n] = true
+	}
+	now := b.now()
+	b.mu.Lock()
+	s := b.settings
+	b.mu.Unlock()
+	if !s.Enabled {
+		return true, ""
+	}
+	total, would, _ := b.sum(since, now, nil)
+	var staged uint64
+	start := since.UnixNano() / int64(bucketWidth)
+	end := now.UnixNano() / int64(bucketWidth)
+	if end-start >= int64(ringSize) {
+		start = end - int64(ringSize) + 1
+	}
+	for i := start; i <= end; i++ {
+		bk := &b.ring[int(i%int64(ringSize))]
+		if bk.epoch.Load() != i+1 {
+			continue
+		}
+		bk.mu.Lock()
+		for n, c := range bk.staged {
+			if set[n] {
+				staged += c
+			}
+		}
+		bk.mu.Unlock()
+	}
+	if total < uint64(max(s.MinRequests, 1)) || staged == 0 {
+		return true, ""
+	}
+	rate := float64(would+staged) / float64(total)
+	r := b.rates(now, time.Time{}, s)
+	if bad, why := abnormal(rate, r, s, 0.5); bad {
+		return false, fmt.Sprintf("staged content would have caused %d enforcements (%s)", staged, why)
+	}
+	return true, ""
 }
 
 // NoteUpdate records that scenarios (or a feed) changed, so a spike they

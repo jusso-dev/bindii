@@ -109,7 +109,7 @@ func buildComponents(prov config.Provider, logger *slog.Logger, info BuildInfo) 
 	cfg := prov.Current().Config()
 
 	engine := proxy.NewEngine(proxy.SettingsFromConfig(cfg), logger)
-	proxySrv, err := proxy.NewServer(prov, engine, logger)
+	proxySrv, err := proxy.NewServerVersion(prov, engine, logger, info.Version)
 	if err != nil {
 		return nil, err
 	}

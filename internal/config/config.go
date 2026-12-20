@@ -29,6 +29,50 @@ type Config struct {
 	// DecisionAPI configures the decision store and the local Decision API.
 	DecisionAPI DecisionAPI `yaml:"decision_api"`
 	Challenge   Challenge   `yaml:"challenge"`
+	Feeds       Feeds       `yaml:"feeds"`
+}
+
+// Feeds configures signed threat intelligence and scenario feeds.
+type Feeds struct {
+	Enabled      bool         `yaml:"enabled"`
+	PollInterval Duration     `yaml:"poll_interval"`
+	Jitter       float64      `yaml:"jitter"`
+	Sources      []FeedSource `yaml:"sources"`
+	MaxBundleMB  int          `yaml:"max_bundle_mb"`
+	MaxEntries   int          `yaml:"max_entries"`
+	// Activation is staged (shadow first, then promoted) or immediate.
+	Activation    string   `yaml:"activation"`
+	StagingPeriod Duration `yaml:"staging_period"`
+	// AllowScenarioActionsAbove caps feed scenario actions at this action
+	// unless overridden locally (scenarios.max_feed_action is the same
+	// setting; this one wins when set).
+	AllowScenarioActionsAbove string `yaml:"allow_scenario_actions_above"`
+	// RevokedKeys lists key IDs that are no longer trusted.
+	RevokedKeys []string `yaml:"revoked_keys"`
+	// ExpiredGrace stops enforcing an expired feed after this long (zero
+	// keeps enforcing it, with warnings, until a new version arrives).
+	ExpiredGrace Duration `yaml:"expired_grace"`
+	// IndicatorAction is the default action for IP, CIDR and ASN
+	// indicators; JA4 and correlation indicators only add score.
+	IndicatorAction string `yaml:"indicator_action"`
+	// ASNAction is the default action for ASN indicators (a whole network,
+	// so it defaults to challenge rather than block).
+	ASNAction string `yaml:"asn_action"`
+	// JA4Weight is the score added for a JA4 indicator match.
+	JA4Weight float64 `yaml:"ja4_weight"`
+}
+
+// FeedSource is one feed.
+type FeedSource struct {
+	Name        string   `yaml:"name"`
+	URL         string   `yaml:"url"`  // https index URL
+	Path        string   `yaml:"path"` // offline incoming directory
+	TrustedKeys []string `yaml:"trusted_keys"`
+	// Subscribe selects content: ipv4, ipv6, asns, ja4, correlation,
+	// scenarios. Empty subscribes to everything.
+	Subscribe []string `yaml:"subscribe"`
+	// AllowBroadCIDRs accepts CIDRs broader than /16 (IPv4) or /48 (IPv6).
+	AllowBroadCIDRs bool `yaml:"allow_broad_cidrs"`
 }
 
 // DecisionAPI configures the local Decision API for bouncers. It is served
@@ -523,6 +567,11 @@ func Defaults() Config {
 				CacheTTL: Duration(24 * 3600e9), DNSTimeout: Duration(1e9),
 			},
 			WebBotAuth: WebBotAuth{TrustedDirectories: []string{}, CacheTTL: Duration(3600e9), MaxClockSkew: Duration(60e9), MaxValidity: Duration(24 * 3600e9)},
+		},
+		Feeds: Feeds{
+			Enabled: false, PollInterval: Duration(15 * 60e9), Jitter: 0.2, Sources: []FeedSource{},
+			MaxBundleMB: 50, MaxEntries: 1000000, Activation: "staged", StagingPeriod: Duration(3600e9),
+			AllowScenarioActionsAbove: "tarpit", RevokedKeys: []string{}, IndicatorAction: "block", ASNAction: "challenge", JA4Weight: 15,
 		},
 		DecisionAPI: DecisionAPI{Enabled: true, StreamKeepalive: Duration(15e9), MaxBouncers: 100, MaxDecisions: 200000, MaxStreams: 200},
 		Challenge:   Challenge{Difficulty: 16, PassDuration: Duration(3600e9), CookieName: "__bindii_pass"},

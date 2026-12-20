@@ -66,6 +66,8 @@ type Action struct {
 	// Manual marks operator decisions: they apply to every client (no
 	// canary selection) and stay active during forced shadow.
 	Manual bool
+	// Staged marks decisions from feed content in its staging period.
+	Staged bool
 }
 
 // ResponseMeta describes the response sent to the client.

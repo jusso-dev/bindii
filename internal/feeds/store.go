@@ -1,0 +1,385 @@
+package feeds
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+// Layout under <data_dir>/feeds/<source>/:
+//
+//	versions/<version>/manifest.json, indicators/..., scenarios/..., decoys/...
+//	current -> versions/<version>   (atomic symlink switch)
+//	state.json                      (activation state)
+//
+// The active version's scenarios are also mirrored into
+// <data_dir>/feeds/scenarios/<source>/ for the scenario loader.
+
+// keepVersions is how many versions are retained (the active one plus
+// two previous ones for rollback).
+const keepVersions = 3
+
+// Phase is the activation phase of a source's current version.
+type Phase string
+
+// Phases.
+const (
+	PhaseStaged  Phase = "staged"  // loaded in shadow; promoted after the staging period
+	PhaseActive  Phase = "active"  // enforcing
+	PhaseExpired Phase = "expired" // past its expiry grace: not enforced until a new version arrives
+	// PhaseEvicted: the stored version no longer verifies (revoked key,
+	// tampering). Not enforced; a fresh copy of any acceptable version
+	// (even the same one, re-signed) is installed on the next poll.
+	PhaseEvicted Phase = "evicted"
+)
+
+// SourceState is persisted per source.
+type SourceState struct {
+	Current     string    `json:"current,omitempty"`
+	Previous    []string  `json:"previous,omitempty"` // most recent first
+	Phase       Phase     `json:"phase,omitempty"`
+	StagedAt    time.Time `json:"staged_at,omitzero"`
+	ActivatedAt time.Time `json:"activated_at,omitzero"`
+	// StagedWorst is the worst staged-content rate seen during the
+	// current staging period (checked every tick), and StagedWhy explains
+	// it; promotion is refused when it crossed the thresholds.
+	StagedFailed string    `json:"staged_failed,omitempty"`
+	ExpiresAt    time.Time `json:"expires_at,omitzero"`
+	// Highest is the highest version ever activated, for downgrade
+	// protection (rollbacks do not lower it).
+	Highest string `json:"highest,omitempty"`
+	// Rejected maps versions to the reason they were rolled back or
+	// rejected, so they are not activated again.
+	Rejected   map[string]string `json:"rejected,omitempty"`
+	ETag       string            `json:"etag,omitempty"`
+	LastMod    string            `json:"last_modified,omitempty"`
+	LastCheck  time.Time         `json:"last_check,omitzero"`
+	LastError  string            `json:"last_error,omitempty"`
+	AllowBelow string            `json:"allow_downgrade_to,omitempty"`
+}
+
+// Store keeps verified versions on disk.
+type Store struct {
+	Root string // <data_dir>/feeds
+}
+
+func (s *Store) dir(source string) string { return filepath.Join(s.Root, source) }
+
+// Lock takes the cross-process lock for a source's state (daemon and
+// CLI). Hold it only around read-modify-write of state and versions,
+// never across network I/O.
+func (s *Store) Lock(source string) (func(), error) {
+	if err := os.MkdirAll(s.dir(source), 0o700); err != nil {
+		return nil, err
+	}
+	return lockFile(filepath.Join(s.dir(source), "state.lock"))
+}
+
+// LoadState reads a source's state.
+func (s *Store) LoadState(source string) (SourceState, error) {
+	var st SourceState
+	b, err := os.ReadFile(filepath.Join(s.dir(source), "state.json")) // #nosec G304 -- data dir
+	if errors.Is(err, fs.ErrNotExist) {
+		return st, nil
+	}
+	if err != nil {
+		return st, err
+	}
+	return st, json.Unmarshal(b, &st)
+}
+
+// SaveState writes a source's state atomically.
+func (s *Store) SaveState(source string, st SourceState) error {
+	b, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(filepath.Join(s.dir(source), "state.json"), b)
+}
+
+// Stage writes a verified bundle as versions/<version>. A bundle with the
+// same version already staged is replaced.
+func (s *Store) Stage(source string, b *Bundle) (string, error) {
+	vdir := filepath.Join(s.dir(source), "versions", b.Manifest.Version)
+	tmp := vdir + ".tmp"
+	_ = os.RemoveAll(tmp)
+	if err := os.MkdirAll(tmp, 0o700); err != nil {
+		return "", err
+	}
+	write := func(name string, data []byte) error {
+		p := filepath.Join(tmp, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			return err
+		}
+		return os.WriteFile(p, data, 0o600)
+	}
+	if err := write("manifest.json", b.Raw); err != nil {
+		return "", err
+	}
+	for name, data := range b.Files {
+		if err := write(name, data); err != nil {
+			return "", err
+		}
+	}
+	_ = os.RemoveAll(vdir)
+	if err := os.Rename(tmp, vdir); err != nil {
+		return "", err
+	}
+	return vdir, nil
+}
+
+// Switch points current at version atomically (a new symlink renamed over
+// the old one).
+func (s *Store) Switch(source, version string) error {
+	link := filepath.Join(s.dir(source), "current")
+	tmp := link + ".tmp"
+	_ = os.Remove(tmp)
+	if err := os.Symlink(filepath.Join("versions", version), tmp); err != nil {
+		return err
+	}
+	return os.Rename(tmp, link)
+}
+
+// Read loads a stored version's files (already verified when staged; the
+// hashes are checked again so on-disk tampering is detected).
+func (s *Store) Read(source, version string, o VerifyOptions) (*Bundle, error) {
+	vdir := filepath.Join(s.dir(source), "versions", version)
+	raw, err := os.ReadFile(filepath.Join(vdir, "manifest.json")) // #nosec G304 -- data dir
+	if err != nil {
+		return nil, err
+	}
+	m, err := ParseManifest(raw)
+	if err != nil {
+		return nil, err
+	}
+	if err := VerifySignature(m, o.Trusted, o.Revoked); err != nil {
+		return nil, err
+	}
+	files := map[string][]byte{}
+	list := m.Files
+	if m.IsDelta() {
+		list = m.Result // a delta-built version stores the full result
+	}
+	for _, f := range list {
+		b, err := os.ReadFile(filepath.Join(vdir, filepath.FromSlash(f.Path))) // #nosec G304 -- paths validated by ParseManifest
+		if err != nil {
+			return nil, err
+		}
+		if int64(len(b)) != f.Size || !hashMatches(b, f.SHA256) {
+			return nil, fmt.Errorf("stored file %q of %s %s was modified", f.Path, source, version)
+		}
+		files[f.Path] = b
+	}
+	return &Bundle{Manifest: m, Files: files, Raw: raw}, nil
+}
+
+// Prune removes versions other than the ones kept.
+func (s *Store) Prune(source string, keep []string) {
+	k := map[string]bool{}
+	for _, v := range keep {
+		k[v] = true
+	}
+	entries, err := os.ReadDir(filepath.Join(s.dir(source), "versions"))
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !k[e.Name()] {
+			_ = os.RemoveAll(filepath.Join(s.dir(source), "versions", e.Name()))
+		}
+	}
+}
+
+// MirrorScenarios copies a version's scenario files into the directory
+// the scenario loader watches for this source (replacing its contents).
+func (s *Store) MirrorScenarios(source string, b *Bundle) error {
+	dir := filepath.Join(s.Root, "scenarios", source)
+	tmp := dir + ".tmp"
+	_ = os.RemoveAll(tmp)
+	if err := os.MkdirAll(tmp, 0o700); err != nil {
+		return err
+	}
+	for name, data := range b.Files {
+		if !strings.HasPrefix(name, "scenarios/") {
+			continue
+		}
+		if err := os.WriteFile(filepath.Join(tmp, filepath.Base(name)), data, 0o600); err != nil {
+			return err
+		}
+	}
+	old := dir + ".old"
+	_ = os.RemoveAll(old)
+	if _, err := os.Stat(dir); err == nil {
+		if err := os.Rename(dir, old); err != nil {
+			return err
+		}
+	}
+	if err := os.Rename(tmp, dir); err != nil {
+		return err
+	}
+	_ = os.RemoveAll(old)
+	return nil
+}
+
+// ScenarioDir is the directory live feed scenarios are mirrored into.
+func (s *Store) ScenarioDir() string { return filepath.Join(s.Root, "scenarios") }
+
+// StagedScenarioDir holds staged versions' scenarios (loaded with
+// StagedSuffix appended to their names).
+func (s *Store) StagedScenarioDir() string { return filepath.Join(s.Root, "scenarios-staged") }
+
+// StagedSuffix marks staged feed content: scenario names and the tag of
+// staged indicator decisions.
+const StagedSuffix = "@staged"
+
+// Versions lists stored versions, newest first.
+func (s *Store) Versions(source string) []string {
+	entries, err := os.ReadDir(filepath.Join(s.dir(source), "versions"))
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range entries {
+		if e.IsDir() && versionRE.MatchString(e.Name()) {
+			out = append(out, e.Name())
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return CompareVersions(out[i], out[j]) > 0 })
+	return out
+}
+
+func writeFileAtomic(path string, b []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	_, werr := f.Write(b)
+	cerr := f.Close()
+	if werr != nil || cerr != nil {
+		_ = os.Remove(tmp)
+		return errors.Join(werr, cerr)
+	}
+	if err := os.Chmod(tmp, 0o600); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// ApplyDelta builds the full content of a delta's target version from
+// the base version's files: indicator files get the delta's additions
+// appended and its removed entries dropped; scenario and decoy files in
+// the delta replace the base's, and ones listed in Removed with no entries
+// are deleted. The result must match the delta manifest's signed Result
+// list exactly (every file's size and hash, no extra files).
+func ApplyDelta(base, delta *Bundle) (map[string][]byte, error) {
+	out, err := applyWithoutResult(base, delta)
+	if err != nil {
+		return nil, err
+	}
+	return out, checkResult(out, delta.Manifest.Result)
+}
+
+func applyWithoutResult(base, delta *Bundle) (map[string][]byte, error) {
+	if delta.Manifest.BaseVersion != base.Manifest.Version {
+		return nil, fmt.Errorf("delta applies to %s, local version is %s", delta.Manifest.BaseVersion, base.Manifest.Version)
+	}
+	out := make(map[string][]byte, len(base.Files))
+	for k, v := range base.Files {
+		out[k] = v
+	}
+	for p, entries := range delta.Manifest.Removed {
+		if _, isInd := indicatorFiles[p]; isInd {
+			kind := indicatorFiles[p]
+			canon := func(v string) string {
+				if c, err := canonicalIndicator(kind, v, true); err == nil {
+					return c
+				}
+				return v
+			}
+			drop := map[string]bool{}
+			for _, e := range entries {
+				drop[canon(strings.TrimSpace(e))] = true
+			}
+			var keep []string
+			for _, line := range strings.Split(string(out[p]), "\n") {
+				f := strings.Fields(stripComment(line))
+				if len(f) > 0 && drop[canon(f[0])] {
+					continue
+				}
+				if strings.TrimSpace(line) != "" {
+					keep = append(keep, line)
+				}
+			}
+			if len(keep) == 0 {
+				delete(out, p)
+			} else {
+				out[p] = []byte(strings.Join(keep, "\n") + "\n")
+			}
+			continue
+		}
+		delete(out, p)
+	}
+	for p, b := range delta.Files {
+		if _, isInd := indicatorFiles[p]; isInd {
+			cur := strings.TrimRight(string(out[p]), "\n")
+			if cur != "" {
+				cur += "\n"
+			}
+			out[p] = []byte(cur + string(b))
+			continue
+		}
+		out[p] = b
+	}
+	return out, nil
+}
+
+func checkResult(out map[string][]byte, result []FileEntry) error {
+	want := map[string]FileEntry{}
+	for _, f := range result {
+		want[f.Path] = f
+	}
+	for p, b := range out {
+		f, ok := want[p]
+		if !ok {
+			return fmt.Errorf("delta result has unexpected file %q", p)
+		}
+		if int64(len(b)) != f.Size || !hashMatches(b, f.SHA256) {
+			return fmt.Errorf("delta result %q does not match the signed result", p)
+		}
+	}
+	if len(out) != len(want) {
+		return errors.New("delta result is missing files")
+	}
+	return nil
+}
+
+// MaterialiseDelta turns a verified delta into a full bundle for the
+// target version: its manifest's signed Result becomes the file list.
+// The manifest keeps the delta's signature, which covers Result.
+func MaterialiseDelta(base, delta *Bundle) (*Bundle, error) {
+	files, err := ApplyDelta(base, delta)
+	if err != nil {
+		return nil, err
+	}
+	return &Bundle{Manifest: delta.Manifest, Files: files, Raw: delta.Raw}, nil
+}
+
+// CheckDelta reports whether applying a delta (its manifest m and files)
+// to the base content reproduces m.Result exactly. Publishing tools call
+// it before signing.
+func CheckDelta(baseVersion string, base map[string][]byte, m *Manifest, files map[string][]byte) error {
+	tmp := *m
+	_, err := ApplyDelta(&Bundle{Manifest: &Manifest{Version: baseVersion}, Files: base}, &Bundle{Manifest: &tmp, Files: files})
+	return err
+}

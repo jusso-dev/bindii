@@ -30,6 +30,9 @@ type Source struct {
 	Dir    string
 	Origin string // bundled | local | feed
 	FS     fs.FS  // optional; used instead of Dir (for embedded scenarios)
+	// NameSuffix is appended to every scenario name from this source, so
+	// a staged copy runs beside the live scenario of the same name.
+	NameSuffix string
 }
 
 // Override replaces parts of a scenario's decision.
@@ -147,6 +150,16 @@ func (l *Loader) Load() LoadReport {
 				l.lastGood[id] = list
 			}
 			for _, s := range list {
+				if src.NameSuffix != "" && !strings.HasSuffix(s.Name, src.NameSuffix) {
+					s.Name += src.NameSuffix
+					s.suffix = src.NameSuffix
+				}
+				if src.Origin == "feed" && strings.HasPrefix(s.Name, "feed/") {
+					// "feed/<source>" tags feed indicator decisions; a scenario
+					// with that name could pose as another source's indicators.
+					rep.Errors = append(rep.Errors, FieldError{File: f, Field: "name", Msg: `the "feed/" namespace is reserved for feed indicator decisions`})
+					continue
+				}
 				if src.Origin == "feed" && strings.HasPrefix(s.Name, ReservedNamespace) {
 					rep.Errors = append(rep.Errors, FieldError{File: f, Field: "name",
 						Msg: fmt.Sprintf("the %q namespace is reserved for bundled and local scenarios", ReservedNamespace)})
@@ -172,7 +185,13 @@ func (l *Loader) Load() LoadReport {
 	sort.Strings(names)
 	for _, n := range names {
 		s := byName[n]
-		ov, hasOv := l.opts.Overrides[n]
+		// Overrides and disables apply to staged copies too (matched by
+		// the name without the source's suffix).
+		base := n
+		if s.suffix != "" {
+			base = strings.TrimSuffix(n, s.suffix)
+		}
+		ov, hasOv := l.opts.Overrides[base]
 		localAction := hasOv && ov.Decision != nil && ov.Decision.Action != ""
 		if s.Origin == "feed" && l.opts.MaxFeedAction != "" && actionRank[s.action] > actionRank[l.opts.MaxFeedAction] && !localAction {
 			s.action = l.opts.MaxFeedAction
@@ -195,7 +214,7 @@ func (l *Loader) Load() LoadReport {
 				s.Disabled = true
 			}
 		}
-		if disabled[n] {
+		if disabled[base] {
 			s.Disabled = true
 		}
 		rep.Loaded = append(rep.Loaded, s)

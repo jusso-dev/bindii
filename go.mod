@@ -8,6 +8,7 @@ go 1.27.0
 require (
 	github.com/expr-lang/expr v1.18.2
 	github.com/fsnotify/fsnotify v1.10.1
+	github.com/klauspost/compress v1.21.0
 	github.com/maxmind/mmdbwriter v1.2.0
 	github.com/oschwald/maxminddb-golang/v2 v2.10.0
 	github.com/spf13/cobra v1.10.2

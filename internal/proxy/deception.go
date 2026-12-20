@@ -53,6 +53,14 @@ type DeceptionService struct {
 	gate atomic.Pointer[RolloutGate]
 	// chal serves the challenge page for challenge actions.
 	chal atomic.Pointer[Challenger]
+	// feedShadow reports whether a feed scenario file belongs to a feed in
+	// staging.
+	feedShadow atomic.Pointer[func(file string) bool]
+	// feedStaged reports whether a feed decision's scenario belongs to a
+	// feed in staging.
+	feedStaged atomic.Pointer[func(scenario string) bool]
+	// feedSourceOf maps a feed scenario file to its source.
+	feedSourceOf atomic.Pointer[func(file string) string]
 }
 
 // DeceptionSettingsFromConfig maps configuration to service settings.
@@ -371,7 +379,25 @@ func (d *DeceptionService) Matched(m scenario.Match) {
 	if g := d.gate.Load(); g != nil {
 		shadow = g.ShadowForKey(m.Key, m.Time)
 	}
-	d.Decisions().Put(DecisionRecord{Key: m.Key, Action: kind, Reason: "scenario", Scenario: m.Scenario, Origin: "scenario", Expires: m.Time.Add(m.Duration), Shadow: shadow})
+	origin := "scenario"
+	reason := "scenario"
+	if m.Origin == "feed" {
+		// Feed scenario matches are feed decisions (evicted first, and the
+		// rollback breaker attributes them to the feed); a feed in staging
+		// records them as shadow decisions.
+		origin = "feed"
+		if f := d.feedShadow.Load(); f != nil && (*f)(m.Source) {
+			shadow = true
+		}
+		// The reason names the feed source, so its decisions can be found
+		// by source (removal, start-up sweep).
+		if f := d.feedSourceOf.Load(); f != nil {
+			if src := (*f)(m.Source); src != "" {
+				reason = FeedReasonPrefix + src
+			}
+		}
+	}
+	d.Decisions().Put(DecisionRecord{Key: m.Key, Action: kind, Reason: reason, Scenario: m.Scenario, Origin: origin, Expires: m.Time.Add(m.Duration), Shadow: shadow})
 }
 
 // SetChallenger enables the challenge page.
@@ -466,7 +492,7 @@ func (s *deceptionStage) Process(_ context.Context, rc *RequestContext) (Action,
 	}
 	if !enabled {
 		if shadowRec != nil {
-			return Action{Kind: shadowRec.Action, Reason: shadowRec.Reason, Scenario: shadowRec.Scenario, Shadow: true}, nil
+			return d.shadowAction(shadowRec), nil
 		}
 		return Action{}, nil
 	}
@@ -494,9 +520,21 @@ func (s *deceptionStage) Process(_ context.Context, rc *RequestContext) (Action,
 		return Action{Kind: ActionDecoy, Reason: "decoy_hit", Scenario: "bindii/decoy-hit"}, nil
 	}
 	if shadowRec != nil {
-		return Action{Kind: shadowRec.Action, Reason: shadowRec.Reason, Scenario: shadowRec.Scenario, Shadow: true}, nil
+		return d.shadowAction(shadowRec), nil
 	}
 	return Action{}, nil
+}
+
+// shadowAction reports a shadow decision; feed decisions of a feed in
+// staging are marked so the breaker can judge the feed before promotion.
+func (d *DeceptionService) shadowAction(rec *DecisionRecord) Action {
+	a := Action{Kind: rec.Action, Reason: rec.Reason, Scenario: rec.Scenario, Shadow: true}
+	if rec.Origin == "feed" {
+		if f := d.feedStaged.Load(); f != nil && (*f)(rec.Scenario) {
+			a.Staged = true
+		}
+	}
+	return a
 }
 
 // annotationSession carries the hashed session key for decision lookups.

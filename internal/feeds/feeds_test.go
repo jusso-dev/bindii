@@ -1,0 +1,924 @@
+package feeds
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/klauspost/compress/zstd"
+)
+
+type keypair struct {
+	priv ed25519.PrivateKey
+	pub  PublicKey
+}
+
+func newKey(t testing.TB) keypair {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return keypair{priv, PublicKey{ID: KeyID(pub), Key: pub}}
+}
+
+var base = time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
+
+func manifest(feed, version string) *Manifest {
+	return &Manifest{Feed: feed, Version: version, CreatedAt: base, ExpiresAt: base.Add(30 * 24 * time.Hour)}
+}
+
+// bundle builds a signed bundle.
+func bundle(t testing.TB, k keypair, m *Manifest, files map[string][]byte) []byte {
+	t.Helper()
+	raw, err := Build(m, files, func(m *Manifest) error { return Sign(m, k.priv) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if err := Pack(&buf, raw, files); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func opts(k keypair) VerifyOptions {
+	return VerifyOptions{Trusted: []PublicKey{k.pub}, Limits: DefaultLimits()}
+}
+
+var v1Files = map[string][]byte{
+	"indicators/ipv4.txt": []byte("# bad infra\n203.0.113.7\n198.51.100.0/24 action=tarpit reason=scanner\n"),
+	"indicators/ja4.txt":  []byte("t13d1516h2_8daaf6152771_e5627efa2ab1\n"),
+	"scenarios/x.yaml":    []byte("name: feed/x\n"),
+	"CHANGELOG.md":        []byte("v1\n"),
+}
+
+func TestSignVerifyAndTamper(t *testing.T) {
+	k := newKey(t)
+	data := bundle(t, k, manifest("community", "2026.12.21.1"), v1Files)
+	b, err := Open(bytes.NewReader(data), opts(k))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Manifest.Version != "2026.12.21.1" || len(b.Files) != 4 {
+		t.Fatalf("opened: %+v", b.Manifest)
+	}
+	// Wrong key.
+	other := newKey(t)
+	if _, err := Open(bytes.NewReader(data), opts(other)); !errors.Is(err, ErrUntrustedKey) {
+		t.Fatalf("wrong key: %v", err)
+	}
+	// Revoked key.
+	o := opts(k)
+	o.Revoked = map[string]bool{k.pub.ID: true}
+	if _, err := Open(bytes.NewReader(data), o); !errors.Is(err, ErrUntrustedKey) {
+		t.Fatalf("revoked key: %v", err)
+	}
+	// Tampered file content (manifest still lists the old hash).
+	raw, _ := Build(manifest("community", "2026.12.21.1"), v1Files, func(m *Manifest) error { return Sign(m, k.priv) })
+	tampered := map[string][]byte{}
+	for n, v := range v1Files {
+		tampered[n] = v
+	}
+	tampered["indicators/ipv4.txt"] = []byte("0.0.0.0/1\n")
+	var buf bytes.Buffer
+	_ = Pack(&buf, raw, tampered)
+	if _, err := Open(bytes.NewReader(buf.Bytes()), opts(k)); err == nil || !strings.Contains(err.Error(), "ipv4.txt") {
+		t.Fatalf("tampered file: %v", err)
+	}
+	// Tampered manifest (signature no longer verifies).
+	var m Manifest
+	_ = json.Unmarshal(raw, &m)
+	m.ExpiresAt = m.ExpiresAt.Add(365 * 24 * time.Hour)
+	mb, _ := json.Marshal(&m)
+	buf.Reset()
+	_ = Pack(&buf, mb, v1Files)
+	if _, err := Open(bytes.NewReader(buf.Bytes()), opts(k)); err == nil {
+		t.Fatal("tampered manifest accepted")
+	}
+	// Unknown extra file.
+	extra := map[string][]byte{"indicators/ipv4.txt": v1Files["indicators/ipv4.txt"], "scenarios/evil.yaml": []byte("x")}
+	raw2, _ := Build(manifest("community", "2026.12.21.1"), map[string][]byte{"indicators/ipv4.txt": v1Files["indicators/ipv4.txt"]}, func(m *Manifest) error { return Sign(m, k.priv) })
+	buf.Reset()
+	_ = Pack(&buf, raw2, extra)
+	if _, err := Open(bytes.NewReader(buf.Bytes()), opts(k)); err == nil || !strings.Contains(err.Error(), "not listed") {
+		t.Fatalf("unlisted file: %v", err)
+	}
+	// Disallowed path in the manifest itself.
+	if _, err := Build(manifest("community", "1"), map[string][]byte{"bin/evil": []byte("x")}, nil); err == nil {
+		t.Fatal("unknown path accepted by build")
+	}
+}
+
+func rawTar(t *testing.T, entries []tar.Header, bodies [][]byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw, _ := zstd.NewWriter(&buf)
+	tw := tar.NewWriter(zw)
+	for i, h := range entries {
+		h := h
+		if err := tw.WriteHeader(&h); err != nil {
+			t.Fatal(err)
+		}
+		if bodies[i] != nil {
+			_, _ = tw.Write(bodies[i])
+		}
+	}
+	_ = tw.Close()
+	_ = zw.Close()
+	return buf.Bytes()
+}
+
+func TestExtractionSafety(t *testing.T) {
+	lim := DefaultLimits()
+	cases := map[string][]tar.Header{
+		"traversal": {{Name: "../etc/passwd", Typeflag: tar.TypeReg, Size: 1, Mode: 0o644}},
+		"absolute":  {{Name: "/etc/passwd", Typeflag: tar.TypeReg, Size: 1, Mode: 0o644}},
+		"symlink":   {{Name: "indicators/ipv4.txt", Typeflag: tar.TypeSymlink, Linkname: "/etc/shadow"}},
+		"hardlink":  {{Name: "indicators/ipv4.txt", Typeflag: tar.TypeLink, Linkname: "manifest.json"}},
+		"device":    {{Name: "indicators/ipv4.txt", Typeflag: tar.TypeChar, Devmajor: 1, Devminor: 3}},
+		"dotdot":    {{Name: "scenarios/../../x", Typeflag: tar.TypeReg, Size: 1, Mode: 0o644}},
+	}
+	for name, hs := range cases {
+		bodies := make([][]byte, len(hs))
+		for i, h := range hs {
+			if h.Typeflag == tar.TypeReg {
+				bodies[i] = []byte("x")
+			}
+		}
+		if _, _, err := extract(bytes.NewReader(rawTar(t, hs, bodies)), lim, nil); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	// Decompression bomb: a small bundle that expands beyond the limit.
+	big := bytes.Repeat([]byte("A"), 2<<20)
+	bomb := rawTar(t, []tar.Header{{Name: "CHANGELOG.md", Typeflag: tar.TypeReg, Size: int64(len(big)), Mode: 0o644}}, [][]byte{big})
+	small := Limits{MaxBundle: 1 << 20, MaxExtracted: 1 << 20, MaxFileCount: 10, MaxEntries: 10}
+	if len(bomb) > 1<<20 {
+		t.Fatalf("bomb fixture too large: %d", len(bomb))
+	}
+	if _, _, err := extract(bytes.NewReader(bomb), small, nil); err == nil {
+		t.Fatal("decompression bomb accepted")
+	}
+	// Too many entries.
+	var hs []tar.Header
+	var bodies [][]byte
+	for i := 0; i < 20; i++ {
+		hs = append(hs, tar.Header{Name: "d/" + strings.Repeat("a", i+1), Typeflag: tar.TypeDir, Mode: 0o755})
+		bodies = append(bodies, nil)
+	}
+	if _, _, err := extract(bytes.NewReader(rawTar(t, hs, bodies)), small, nil); err == nil {
+		t.Fatal("entry count limit not enforced")
+	}
+	// Oversized compressed bundle.
+	if _, _, err := extract(bytes.NewReader(make([]byte, 2<<20)), small, nil); err == nil {
+		t.Fatal("bundle size limit not enforced")
+	}
+}
+
+func TestIndicatorParsing(t *testing.T) {
+	ins, err := ParseIndicators(KindIPv4, []byte("203.0.113.7\n198.51.100.77/24 action=tarpit\n"), false)
+	if err != nil || len(ins) != 2 || ins[1].Value != "198.51.100.0/24" || ins[1].Action != "tarpit" {
+		t.Fatalf("ipv4: %+v %v", ins, err)
+	}
+	for _, bad := range []string{"10.0.0.0/8", "0.0.0.0/0", "2001:db8::1", "127.0.0.1", "not-an-ip", "203.0.113.1 action=nuke"} {
+		if _, err := ParseIndicators(KindIPv4, []byte(bad+"\n"), false); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	if _, err := ParseIndicators(KindIPv4, []byte("10.0.0.0/8\n"), true); err != nil {
+		t.Fatal("allow_broad_cidrs not honoured")
+	}
+	if _, err := ParseIndicators(KindIPv6, []byte("2001:db8::/16\n"), false); err == nil {
+		t.Fatal("broad v6 accepted")
+	}
+	if _, err := ParseIndicators(KindJA4, []byte("not-a-ja4\n"), false); err == nil {
+		t.Fatal("invalid JA4 accepted")
+	}
+	if ins, err := ParseIndicators(KindASN, []byte("AS64500\n64501\n"), false); err != nil || ins[0].Value != "64500" {
+		t.Fatalf("asn: %+v %v", ins, err)
+	}
+}
+
+// --- updater ---
+
+type recSink struct {
+	mu   sync.Mutex
+	acts []Activation
+	deac []string
+}
+
+func (r *recSink) Activate(a Activation) error {
+	r.mu.Lock()
+	r.acts = append(r.acts, a)
+	r.mu.Unlock()
+	return nil
+}
+func (r *recSink) Deactivate(s string) { r.mu.Lock(); r.deac = append(r.deac, s); r.mu.Unlock() }
+func (r *recSink) last() Activation    { r.mu.Lock(); defer r.mu.Unlock(); return r.acts[len(r.acts)-1] }
+
+type feedServer struct {
+	mu    sync.Mutex
+	files map[string][]byte
+	gets  []string
+	fail  map[string]int // path -> remaining 503s
+	hook  func()         // runs (unlocked) before serving a bundle
+}
+
+func (f *feedServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	if h := f.hook; h != nil && strings.HasSuffix(r.URL.Path, ".bundle.tar.zst") {
+		f.hook = nil
+		f.mu.Unlock()
+		h()
+		f.mu.Lock()
+	}
+	defer f.mu.Unlock()
+	f.gets = append(f.gets, r.URL.Path)
+	if n := f.fail[strings.TrimPrefix(r.URL.Path, "/")]; n > 0 {
+		f.fail[strings.TrimPrefix(r.URL.Path, "/")] = n - 1
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	b, ok := f.files[strings.TrimPrefix(r.URL.Path, "/")]
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	sum := sha256.Sum256(b)
+	etag := `"` + hex.EncodeToString(sum[:8]) + `"`
+	w.Header().Set("ETag", etag)
+	if r.Header.Get("If-None-Match") == etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	_, _ = w.Write(b)
+}
+
+func (f *feedServer) publish(t *testing.T, k keypair, latest string, full []byte, deltas map[string][]byte) {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	ref := func(name string, b []byte) Ref {
+		sum := sha256.Sum256(b)
+		f.files[name] = b
+		return Ref{URL: name, SHA256: hex.EncodeToString(sum[:]), Size: int64(len(b))}
+	}
+	ix := &Index{Feed: "community", Latest: latest, Full: ref("full-"+latest+".bundle.tar.zst", full), CreatedAt: base, ExpiresAt: base.Add(7 * 24 * time.Hour)}
+	for b, d := range deltas {
+		ix.Deltas = append(ix.Deltas, Delta{Base: b, Ref: ref("delta-"+b+"-"+latest+".bundle.tar.zst", d)})
+	}
+	if err := SignIndex(ix, func(c []byte) (*Signature, error) { return SignBytes(c, k.priv), nil }); err != nil {
+		t.Fatal(err)
+	}
+	f.files["index.json"], _ = json.Marshal(ix)
+}
+
+func newUpdater(t *testing.T, srv *httptest.Server, k keypair, staged bool) (*Updater, *recSink) {
+	t.Helper()
+	sink := &recSink{}
+	src := Source{Name: "community", URL: srv.URL + "/index.json", Trusted: []PublicKey{k.pub}, Scenarios: true}
+	u := NewUpdater(t.TempDir(), Settings{PollInterval: time.Minute, Limits: DefaultLimits(), Staged: staged, StagingPeriod: time.Hour}, []Source{src}, sink, nil)
+	u.client = srv.Client()
+	u.now = func() time.Time { return base.Add(time.Hour) }
+	return u, sink
+}
+
+func TestUpdaterFullDeltaTamperAndDowngrade(t *testing.T) {
+	k := newKey(t)
+	fs := &feedServer{files: map[string][]byte{}}
+	srv := httptest.NewTLSServer(fs)
+	defer srv.Close()
+	u, sink := newUpdater(t, srv, k, false)
+	ctx := context.Background()
+
+	v1 := bundle(t, k, manifest("community", "1.0.1"), v1Files)
+	fs.publish(t, k, "1.0.1", v1, nil)
+	if err := u.Update(ctx, "community", false); err != nil {
+		t.Fatal(err)
+	}
+	if a := sink.last(); a.Version != "1.0.1" || a.Shadow || len(a.Indicators) != 3 || len(a.Scenarios) != 1 {
+		t.Fatalf("v1 activation: %+v", a)
+	}
+	// ETag: nothing new, no bundle fetched.
+	n := len(fs.gets)
+	if err := u.Update(ctx, "community", false); err != nil {
+		t.Fatal(err)
+	}
+	if len(fs.gets) != n+1 {
+		t.Fatalf("conditional poll fetched more than the index: %v", fs.gets[n:])
+	}
+
+	// v2 as a delta from v1: add one IP, remove one, drop the scenario.
+	v2Full := map[string][]byte{
+		"indicators/ipv4.txt": []byte("203.0.113.7\n192.0.2.44\n"),
+		"indicators/ja4.txt":  v1Files["indicators/ja4.txt"],
+		"CHANGELOG.md":        []byte("v2\n"),
+	}
+	dm := manifest("community", "1.0.2")
+	dm.BaseVersion = "1.0.1"
+	dm.Removed = map[string][]string{"indicators/ipv4.txt": {"198.51.100.0/24"}, "scenarios/x.yaml": nil}
+	dm.Result = Entries(normaliseAgainst(t, v1Files, v2Full, dm))
+	delta := bundle(t, k, dm, map[string][]byte{"indicators/ipv4.txt": []byte("192.0.2.44\n"), "CHANGELOG.md": []byte("v2\n")})
+	fullV2 := bundle(t, k, manifest("community", "1.0.2"), v2Full)
+	fs.publish(t, k, "1.0.2", fullV2, map[string][]byte{"1.0.1": delta})
+	if err := u.Update(ctx, "community", false); err != nil {
+		t.Fatal(err)
+	}
+	a := sink.last()
+	if a.Version != "1.0.2" || len(a.Scenarios) != 0 {
+		t.Fatalf("v2 activation: %+v", a)
+	}
+	vals := map[string]bool{}
+	for _, in := range a.Indicators {
+		vals[in.Value] = true
+	}
+	if !vals["192.0.2.44/32"] || vals["198.51.100.0/24"] || !vals["203.0.113.7/32"] {
+		t.Fatalf("delta not applied: %v", vals)
+	}
+	if !strings.Contains(strings.Join(fs.gets, ","), "delta-1.0.1-1.0.2") || strings.Contains(strings.Join(fs.gets, ","), "full-1.0.2") {
+		t.Fatalf("delta not preferred: %v", fs.gets)
+	}
+
+	// v3 tampered: the bundle does not match the signed manifest.
+	raw, _ := Build(manifest("community", "1.0.3"), v2Full, func(m *Manifest) error { return Sign(m, k.priv) })
+	bad := map[string][]byte{}
+	for n, v := range v2Full {
+		bad[n] = v
+	}
+	bad["indicators/ipv4.txt"] = []byte("203.0.113.0/24\n")
+	var buf bytes.Buffer
+	_ = Pack(&buf, raw, bad)
+	fs.publish(t, k, "1.0.3", buf.Bytes(), nil)
+	if err := u.Update(ctx, "community", false); err == nil {
+		t.Fatal("tampered v3 accepted")
+	}
+	st, _ := u.Store().LoadState("community")
+	if st.Current != "1.0.2" {
+		t.Fatalf("current after tampered v3: %s", st.Current)
+	}
+
+	// Downgrade to v1 is refused.
+	fs.publish(t, k, "1.0.1", v1, nil)
+	if err := u.Update(ctx, "community", true); err == nil || !strings.Contains(err.Error(), "downgrade") {
+		t.Fatalf("downgrade: %v", err)
+	}
+	// Manual allow-downgrade permits it.
+	if err := u.AllowDowngrade("community", "1.0.1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := u.Update(ctx, "community", true); err != nil {
+		t.Fatalf("allowed downgrade: %v", err)
+	}
+}
+
+// normaliseAgainst returns the files ApplyDelta will produce for the
+// test's delta, so the signed result matches.
+func normaliseAgainst(t *testing.T, v1, _ map[string][]byte, dm *Manifest) map[string][]byte {
+	t.Helper()
+	b1 := &Bundle{Manifest: &Manifest{Version: dm.BaseVersion}, Files: v1}
+	tmp := *dm
+	tmp.Result = nil
+	out, err := applyWithoutResult(b1, &Bundle{Manifest: &tmp, Files: map[string][]byte{"indicators/ipv4.txt": []byte("192.0.2.44\n"), "CHANGELOG.md": []byte("v2\n")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func TestDeltaBaseMismatchFallsBackToFull(t *testing.T) {
+	k := newKey(t)
+	fs := &feedServer{files: map[string][]byte{}}
+	srv := httptest.NewTLSServer(fs)
+	defer srv.Close()
+	u, sink := newUpdater(t, srv, k, false)
+	// The index offers only a delta from a version we do not have.
+	full := bundle(t, k, manifest("community", "2.0.0"), v1Files)
+	dm := manifest("community", "2.0.0")
+	dm.BaseVersion = "1.9.9"
+	dm.Result = Entries(v1Files)
+	delta := bundle(t, k, dm, map[string][]byte{"CHANGELOG.md": v1Files["CHANGELOG.md"]})
+	fs.publish(t, k, "2.0.0", full, map[string][]byte{"1.9.9": delta})
+	if err := u.Update(context.Background(), "community", false); err != nil {
+		t.Fatal(err)
+	}
+	if sink.last().Version != "2.0.0" || !strings.Contains(strings.Join(fs.gets, ","), "full-2.0.0") {
+		t.Fatalf("no fallback to full: %v", fs.gets)
+	}
+}
+
+func TestExpiredAndHTTPSOnly(t *testing.T) {
+	k := newKey(t)
+	fs := &feedServer{files: map[string][]byte{}}
+	srv := httptest.NewTLSServer(fs)
+	defer srv.Close()
+	u, _ := newUpdater(t, srv, k, false)
+	m := manifest("community", "1.0.0")
+	m.ExpiresAt = base.Add(time.Minute)
+	fs.publish(t, k, "1.0.0", bundle(t, k, m, v1Files), nil)
+	if err := u.Update(context.Background(), "community", false); err == nil || !strings.Contains(err.Error(), "expired") {
+		t.Fatalf("expired bundle: %v", err)
+	}
+	plain := httptest.NewServer(fs)
+	defer plain.Close()
+	u2 := NewUpdater(t.TempDir(), Settings{Limits: DefaultLimits()}, []Source{{Name: "community", URL: plain.URL + "/index.json", Trusted: []PublicKey{k.pub}}}, &recSink{}, nil)
+	if err := u2.Update(context.Background(), "community", false); err == nil || !strings.Contains(err.Error(), "https") {
+		t.Fatalf("plain HTTP: %v", err)
+	}
+}
+
+func TestStagedPromotionAndRollback(t *testing.T) {
+	k := newKey(t)
+	fs := &feedServer{files: map[string][]byte{}}
+	srv := httptest.NewTLSServer(fs)
+	defer srv.Close()
+	u, sink := newUpdater(t, srv, k, true)
+	ctx := context.Background()
+	fs.publish(t, k, "1.0.0", bundle(t, k, manifest("community", "1.0.0"), v1Files), nil)
+	if err := u.Update(ctx, "community", false); err != nil {
+		t.Fatal(err)
+	}
+	if !sink.last().Shadow {
+		t.Fatal("staged activation must be shadow")
+	}
+	s, srcs := u.snapshot()
+	u.stageOK = nil
+	u.maintain(srcs[0], s) // staging period not over
+	if st, _ := u.Store().LoadState("community"); st.Phase != PhaseStaged {
+		t.Fatal("promoted too early")
+	}
+	u.now = func() time.Time { return base.Add(3 * time.Hour) }
+	u.maintain(srcs[0], s)
+	if st, _ := u.Store().LoadState("community"); st.Phase != PhaseActive || sink.last().Shadow {
+		t.Fatalf("not promoted: %+v", st)
+	}
+	// v2, then roll back to v1.
+	fs.publish(t, k, "1.0.1", bundle(t, k, manifest("community", "1.0.1"), map[string][]byte{"indicators/ipv4.txt": []byte("192.0.2.9\n")}), nil)
+	if err := u.Update(ctx, "community", false); err != nil {
+		t.Fatal(err)
+	}
+	prev, err := u.Rollback("community", "test spike")
+	if err != nil || prev != "1.0.0" {
+		t.Fatalf("rollback: %q %v", prev, err)
+	}
+	if a := sink.last(); a.Version != "1.0.0" || a.Shadow {
+		t.Fatalf("after rollback: %+v", a)
+	}
+	// The rolled-back version is not activated again.
+	if err := u.Update(ctx, "community", true); err == nil || !strings.Contains(err.Error(), "rolled back") {
+		t.Fatalf("rolled-back version re-activated: %v", err)
+	}
+	// Restart: the current version is restored from disk.
+	u2 := NewUpdater(u.Store().Root, Settings{Limits: DefaultLimits()}, []Source{{Name: "community", Trusted: []PublicKey{k.pub}, URL: srv.URL + "/index.json"}}, sink, nil)
+	u2.Restore()
+	if sink.last().Version != "1.0.0" {
+		t.Fatal("restore did not load the current version")
+	}
+	// Tampering with stored files is detected on restore.
+	p := filepath.Join(u.Store().Root, "community", "versions", "1.0.0", "indicators", "ipv4.txt")
+	_ = os.WriteFile(p, []byte("10.0.0.0/16\n"), 0o600)
+	n := len(sink.acts)
+	u2.Restore()
+	if len(sink.acts) != n {
+		t.Fatal("tampered stored version was loaded")
+	}
+}
+
+func TestOfflineDirectory(t *testing.T) {
+	k := newKey(t)
+	in := t.TempDir()
+	sink := &recSink{}
+	u := NewUpdater(t.TempDir(), Settings{Limits: DefaultLimits()}, []Source{{Name: "community", Path: in, Trusted: []PublicKey{k.pub}}}, sink, nil)
+	u.now = func() time.Time { return base.Add(time.Hour) }
+	_ = os.WriteFile(filepath.Join(in, "a-1.bundle.tar.zst"), bundle(t, k, manifest("community", "1.0.0"), v1Files), 0o600)
+	_ = os.WriteFile(filepath.Join(in, "a-2.bundle.tar.zst"), bundle(t, k, manifest("community", "1.0.1"), v1Files), 0o600)
+	other := newKey(t)
+	_ = os.WriteFile(filepath.Join(in, "evil.bundle.tar.zst"), bundle(t, other, manifest("community", "9.0.0"), v1Files), 0o600)
+	if err := u.Update(context.Background(), "community", false); err != nil {
+		t.Fatal(err)
+	}
+	if v := sink.last().Version; v != "1.0.1" {
+		t.Fatalf("offline picked %s (the untrusted 9.0.0 must be ignored)", v)
+	}
+}
+
+func FuzzParseManifest(f *testing.F) {
+	k := newKey(f)
+	raw, _ := Build(manifest("community", "1.0.0"), v1Files, func(m *Manifest) error { return Sign(m, k.priv) })
+	f.Add(raw)
+	f.Add([]byte(`{"schema":1}`))
+	f.Fuzz(func(t *testing.T, b []byte) {
+		m, err := ParseManifest(b)
+		if err == nil {
+			_ = VerifySignature(m, []PublicKey{k.pub}, nil)
+		}
+	})
+}
+
+func FuzzExtract(f *testing.F) {
+	k := newKey(f)
+	f.Add(bundle(f, k, manifest("community", "1.0.0"), v1Files))
+	f.Add([]byte{0x28, 0xb5, 0x2f, 0xfd})
+	lim := Limits{MaxBundle: 1 << 20, MaxExtracted: 4 << 20, MaxFileCount: 100, MaxEntries: 1000}
+	f.Fuzz(func(t *testing.T, b []byte) {
+		files, _, err := extract(bytes.NewReader(b), lim, nil)
+		if err != nil {
+			return
+		}
+		for n := range files {
+			if !safeName(n) {
+				t.Fatalf("unsafe name extracted: %q", n)
+			}
+		}
+	})
+}
+
+func TestTransientBundleFailureIsRetried(t *testing.T) {
+	k := newKey(t)
+	fs := &feedServer{files: map[string][]byte{}, fail: map[string]int{}}
+	srv := httptest.NewTLSServer(fs)
+	defer srv.Close()
+	u, sink := newUpdater(t, srv, k, false)
+	fs.publish(t, k, "1.0.0", bundle(t, k, manifest("community", "1.0.0"), v1Files), nil)
+	fs.fail["full-1.0.0.bundle.tar.zst"] = 1
+	if err := u.Update(context.Background(), "community", false); err == nil {
+		t.Fatal("503 not reported")
+	}
+	// A normal (conditional) poll must retry, not see 304.
+	if err := u.Update(context.Background(), "community", false); err != nil {
+		t.Fatal(err)
+	}
+	if len(sink.acts) != 1 || sink.last().Version != "1.0.0" {
+		t.Fatalf("transient failure hid the update: %d activations", len(sink.acts))
+	}
+}
+
+func TestDiskChangesReachLiveSink(t *testing.T) {
+	k := newKey(t)
+	fs := &feedServer{files: map[string][]byte{}}
+	srv := httptest.NewTLSServer(fs)
+	defer srv.Close()
+	u, sink := newUpdater(t, srv, k, false)
+	ctx := context.Background()
+	fs.publish(t, k, "1.0.0", bundle(t, k, manifest("community", "1.0.0"), v1Files), nil)
+	_ = u.Update(ctx, "community", false)
+	fs.publish(t, k, "1.0.1", bundle(t, k, manifest("community", "1.0.1"), map[string][]byte{"indicators/ipv4.txt": []byte("192.0.2.9\n")}), nil)
+	_ = u.Update(ctx, "community", false)
+	// A second updater (the CLI) rolls back on disk.
+	cli := NewUpdater(u.Store().Root, Settings{Limits: DefaultLimits()}, []Source{{Name: "community", URL: srv.URL + "/index.json", Trusted: []PublicKey{k.pub}}}, &recSink{}, nil)
+	if _, err := cli.Rollback("community", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	s, srcs := u.snapshot()
+	u.maintain(srcs[0], s)
+	if v := sink.last().Version; v != "1.0.0" {
+		t.Fatalf("daemon did not apply the CLI rollback: %s", v)
+	}
+}
+
+func TestOfflineFallsBackPastBadNewest(t *testing.T) {
+	k := newKey(t)
+	in := t.TempDir()
+	sink := &recSink{}
+	u := NewUpdater(t.TempDir(), Settings{Limits: DefaultLimits()}, []Source{{Name: "community", Path: in, Trusted: []PublicKey{k.pub}}}, sink, nil)
+	u.now = func() time.Time { return base.Add(time.Hour) }
+	expired := manifest("community", "2.0.0")
+	expired.ExpiresAt = base.Add(time.Minute)
+	_ = os.WriteFile(filepath.Join(in, "a.bundle.tar.zst"), bundle(t, k, expired, v1Files), 0o600)
+	_ = os.WriteFile(filepath.Join(in, "b.bundle.tar.zst"), bundle(t, k, manifest("community", "1.0.0"), v1Files), 0o600)
+	if err := u.Update(context.Background(), "community", false); err != nil {
+		t.Fatal(err)
+	}
+	if v := sink.last().Version; v != "1.0.0" {
+		t.Fatalf("an expired newest bundle blocked the valid one: %s", v)
+	}
+}
+
+func TestManifestFirstAndUnlistedRejectedEarly(t *testing.T) {
+	k := newKey(t)
+	raw, _ := Build(manifest("community", "1.0.0"), map[string][]byte{"CHANGELOG.md": []byte("x")}, func(m *Manifest) error { return Sign(m, k.priv) })
+	big := bytes.Repeat([]byte("A"), 4<<20)
+	data := rawTar(t, []tar.Header{
+		{Name: "manifest.json", Typeflag: tar.TypeReg, Size: int64(len(raw)), Mode: 0o644},
+		{Name: "CHANGELOG.md", Typeflag: tar.TypeReg, Size: int64(len(big)), Mode: 0o644},
+	}, [][]byte{raw, big})
+	if _, err := Open(bytes.NewReader(data), opts(k)); err == nil || !strings.Contains(err.Error(), "manifest says") {
+		t.Fatalf("oversized listed file read before check: %v", err)
+	}
+	other := newKey(t)
+	if _, err := Open(bytes.NewReader(bundle(t, k, manifest("community", "1.0.0"), v1Files)), opts(other)); !errors.Is(err, ErrUntrustedKey) {
+		t.Fatalf("untrusted bundle content was read: %v", err)
+	}
+}
+
+func TestCheckDelta(t *testing.T) {
+	baseFiles := map[string][]byte{"indicators/ipv4.txt": []byte("203.0.113.7\n198.51.100.0/24\n")}
+	full := map[string][]byte{"indicators/ipv4.txt": []byte("203.0.113.7\n192.0.2.44\n")}
+	m := manifest("community", "1.0.1")
+	m.BaseVersion = "1.0.0"
+	m.Removed = map[string][]string{"indicators/ipv4.txt": {"198.51.100.7/24"}} // non-canonical form still matches
+	m.Result = Entries(full)
+	if err := CheckDelta("1.0.0", baseFiles, m, map[string][]byte{"indicators/ipv4.txt": []byte("192.0.2.44\n")}); err != nil {
+		t.Fatalf("valid delta: %v", err)
+	}
+	if err := CheckDelta("1.0.0", baseFiles, m, map[string][]byte{"indicators/ipv4.txt": []byte("192.0.2.45\n")}); err == nil {
+		t.Fatal("delta that does not reproduce the result accepted")
+	}
+}
+
+func TestExpiredGraceDoesNotFlap(t *testing.T) {
+	k := newKey(t)
+	fs := &feedServer{files: map[string][]byte{}}
+	srv := httptest.NewTLSServer(fs)
+	defer srv.Close()
+	sink := &recSink{}
+	src := Source{Name: "community", URL: srv.URL + "/index.json", Trusted: []PublicKey{k.pub}}
+	u := NewUpdater(t.TempDir(), Settings{Limits: DefaultLimits(), ExpiredGrace: time.Hour}, []Source{src}, sink, nil)
+	u.client = srv.Client()
+	u.now = func() time.Time { return base.Add(time.Hour) }
+	m := manifest("community", "1.0.0")
+	m.ExpiresAt = base.Add(2 * time.Hour)
+	fs.publish(t, k, "1.0.0", bundle(t, k, m, v1Files), nil)
+	if err := u.Update(context.Background(), "community", false); err != nil {
+		t.Fatal(err)
+	}
+	u.now = func() time.Time { return base.Add(5 * time.Hour) }
+	for i := 0; i < 3; i++ {
+		u.Tick()
+	}
+	if len(sink.acts) != 1 || len(sink.deac) != 1 {
+		t.Fatalf("expired feed flapped: %d activations, %d deactivations", len(sink.acts), len(sink.deac))
+	}
+	// A restart keeps it off.
+	u2 := NewUpdater(u.Store().Root, Settings{Limits: DefaultLimits(), ExpiredGrace: time.Hour}, []Source{src}, sink, nil)
+	u2.Restore()
+	if len(sink.acts) != 1 {
+		t.Fatal("expired feed re-activated on restart")
+	}
+}
+
+func TestEarlyStagedSpikeBlocksPromotion(t *testing.T) {
+	k := newKey(t)
+	fs := &feedServer{files: map[string][]byte{}}
+	srv := httptest.NewTLSServer(fs)
+	defer srv.Close()
+	u, sink := newUpdater(t, srv, k, true)
+	verdicts := []string{"spike", "", ""} // dirty early, clean later
+	u.OnStaged(func(string, time.Time) string {
+		v := verdicts[0]
+		if len(verdicts) > 1 {
+			verdicts = verdicts[1:]
+		}
+		return v
+	})
+	fs.publish(t, k, "1.0.0", bundle(t, k, manifest("community", "1.0.0"), v1Files), nil)
+	if err := u.Update(context.Background(), "community", false); err != nil {
+		t.Fatal(err)
+	}
+	u.Tick() // records the early spike, within the staging period
+	u.now = func() time.Time { return base.Add(3 * time.Hour) }
+	u.Tick() // later checks are clean, but the early spike sticks
+	st, _ := u.Store().LoadState("community")
+	if st.Phase == PhaseActive || st.Rejected["1.0.0"] == "" {
+		t.Fatalf("early staged spike forgotten: %+v (acts %d)", st, len(sink.acts))
+	}
+}
+
+func TestRollbackDuringFetchIsNotOverwritten(t *testing.T) {
+	k := newKey(t)
+	fs := &feedServer{files: map[string][]byte{}}
+	srv := httptest.NewTLSServer(fs)
+	defer srv.Close()
+	u, _ := newUpdater(t, srv, k, false)
+	ctx := context.Background()
+	fs.publish(t, k, "1.0.0", bundle(t, k, manifest("community", "1.0.0"), v1Files), nil)
+	_ = u.Update(ctx, "community", false)
+	fs.publish(t, k, "1.0.1", bundle(t, k, manifest("community", "1.0.1"), v1Files), nil)
+	_ = u.Update(ctx, "community", false)
+	// The index now offers 1.0.2; a rollback lands while it is fetched.
+	fs.publish(t, k, "1.0.2", bundle(t, k, manifest("community", "1.0.2"), v1Files), nil)
+	fs.mu.Lock()
+	fs.hook = func() { _, _ = u.Rollback("community", "operator") }
+	fs.mu.Unlock()
+	if err := u.Update(ctx, "community", false); err == nil {
+		t.Fatal("update raced a rollback and won")
+	}
+	st, _ := u.Store().LoadState("community")
+	if st.Current != "1.0.0" || st.Rejected["1.0.1"] == "" {
+		t.Fatalf("rollback overwritten: %+v", st)
+	}
+}
+
+func TestSupersededStagedVersionIsNotARollbackTarget(t *testing.T) {
+	k := newKey(t)
+	fs := &feedServer{files: map[string][]byte{}}
+	srv := httptest.NewTLSServer(fs)
+	defer srv.Close()
+	u, sink := newUpdater(t, srv, k, true)
+	u.OnStaged(func(string, time.Time) string { return "" })
+	ctx := context.Background()
+	fs.publish(t, k, "1.0.0", bundle(t, k, manifest("community", "1.0.0"), v1Files), nil)
+	_ = u.Update(ctx, "community", false)
+	fs.publish(t, k, "1.0.1", bundle(t, k, manifest("community", "1.0.1"), v1Files), nil)
+	_ = u.Update(ctx, "community", false) // supersedes the still-staged 1.0.0
+	u.OnStaged(func(string, time.Time) string { return "spike" })
+	u.Tick()
+	st, _ := u.Store().LoadState("community")
+	if st.Current != "" {
+		t.Fatalf("unjudged staged version became a rollback target: %+v", st)
+	}
+	for _, a := range sink.acts {
+		if a.Version == "1.0.0" && !a.Shadow {
+			t.Fatal("never-promoted 1.0.0 was enforced")
+		}
+	}
+}
+
+func TestRestoreKeepsFailedStagingVerdict(t *testing.T) {
+	k := newKey(t)
+	fs := &feedServer{files: map[string][]byte{}}
+	srv := httptest.NewTLSServer(fs)
+	defer srv.Close()
+	u, _ := newUpdater(t, srv, k, true)
+	u.OnStaged(func(string, time.Time) string { return "spike" })
+	fs.publish(t, k, "1.0.0", bundle(t, k, manifest("community", "1.0.0"), v1Files), nil)
+	_ = u.Update(context.Background(), "community", false)
+	// Record the failure without letting maintain roll back yet.
+	st, _ := u.Store().LoadState("community")
+	st.StagedFailed = "spike"
+	_ = u.Store().SaveState("community", st)
+	u2 := NewUpdater(u.Store().Root, Settings{Limits: DefaultLimits(), Staged: true, StagingPeriod: time.Hour}, []Source{{Name: "community", URL: srv.URL + "/index.json", Trusted: []PublicKey{k.pub}}}, &recSink{}, nil)
+	u2.Restore()
+	st, _ = u2.Store().LoadState("community")
+	if st.StagedFailed == "" {
+		t.Fatal("restart wiped a failed staging verdict")
+	}
+}
+
+func TestRemovingAllIndicatorsDeletesTheFile(t *testing.T) {
+	baseFiles := map[string][]byte{"indicators/ipv4.txt": []byte("203.0.113.7\n"), "CHANGELOG.md": []byte("x")}
+	m := manifest("community", "1.0.1")
+	m.BaseVersion = "1.0.0"
+	m.Removed = map[string][]string{"indicators/ipv4.txt": {"203.0.113.7"}}
+	m.Result = Entries(map[string][]byte{"CHANGELOG.md": []byte("x")})
+	if err := CheckDelta("1.0.0", baseFiles, m, nil); err != nil {
+		t.Fatalf("emptied indicator file should be removed: %v", err)
+	}
+}
+
+func TestRevokedKeyEvictsLiveContent(t *testing.T) {
+	k := newKey(t)
+	fs := &feedServer{files: map[string][]byte{}}
+	srv := httptest.NewTLSServer(fs)
+	defer srv.Close()
+	u, sink := newUpdater(t, srv, k, false)
+	fs.publish(t, k, "1.0.0", bundle(t, k, manifest("community", "1.0.0"), v1Files), nil)
+	_ = u.Update(context.Background(), "community", false)
+	// Hot reload revokes the key: the live version is re-verified and
+	// evicted on the next tick.
+	s, srcs := u.snapshot()
+	s.Revoked = map[string]bool{k.pub.ID: true}
+	u.Apply(s, srcs)
+	u.Tick()
+	if len(sink.deac) != 1 {
+		t.Fatal("content signed by a revoked key stayed live")
+	}
+	// Reset the phase so the restart below exercises Restore's own check.
+	if st, _ := u.Store().LoadState("community"); st.Phase == PhaseEvicted {
+		st.Phase = PhaseActive
+		_ = u.Store().SaveState("community", st)
+	}
+	// A restart with the key revoked does not load it and evicts it.
+	sink2 := &recSink{}
+	u2 := NewUpdater(u.Store().Root, s, srcs, sink2, nil)
+	u2.Restore()
+	if len(sink2.acts) != 0 || len(sink2.deac) != 1 {
+		t.Fatalf("restart with a revoked key: %d acts, %d deacts", len(sink2.acts), len(sink2.deac))
+	}
+}
+
+func TestStagedRestoreKeepsLiveVersion(t *testing.T) {
+	k := newKey(t)
+	fs := &feedServer{files: map[string][]byte{}}
+	srv := httptest.NewTLSServer(fs)
+	defer srv.Close()
+	u, _ := newUpdater(t, srv, k, false)
+	fs.publish(t, k, "1.0.0", bundle(t, k, manifest("community", "1.0.0"), v1Files), nil)
+	_ = u.Update(context.Background(), "community", false)
+	s, srcs := u.snapshot()
+	s.Staged, s.StagingPeriod = true, time.Hour
+	u.Apply(s, srcs)
+	fs.publish(t, k, "1.0.1", bundle(t, k, manifest("community", "1.0.1"), v1Files), nil)
+	_ = u.Update(context.Background(), "community", false)
+	sink := &recSink{}
+	u2 := NewUpdater(u.Store().Root, s, srcs, sink, nil)
+	u2.Restore()
+	if len(sink.acts) != 2 || sink.acts[0].Version != "1.0.0" || sink.acts[0].Shadow || sink.acts[1].Version != "1.0.1" || !sink.acts[1].Shadow {
+		t.Fatalf("staged restore: %+v", sink.acts)
+	}
+}
+
+func TestRemoveUnderLock(t *testing.T) {
+	k := newKey(t)
+	fs := &feedServer{files: map[string][]byte{}}
+	srv := httptest.NewTLSServer(fs)
+	defer srv.Close()
+	u, sink := newUpdater(t, srv, k, false)
+	fs.publish(t, k, "1.0.0", bundle(t, k, manifest("community", "1.0.0"), v1Files), nil)
+	_ = u.Update(context.Background(), "community", false)
+	u.Remove("community")
+	u.Tick()
+	if err := u.Update(context.Background(), "community", false); err == nil {
+		t.Fatal("removed source updated")
+	}
+	if len(sink.acts) != 1 || len(sink.deac) != 1 {
+		t.Fatalf("removed source re-activated: %d acts %d deacts", len(sink.acts), len(sink.deac))
+	}
+}
+
+func TestEvictedVersionRecoversWhenResigned(t *testing.T) {
+	old := newKey(t)
+	fresh := newKey(t)
+	fs := &feedServer{files: map[string][]byte{}}
+	srv := httptest.NewTLSServer(fs)
+	defer srv.Close()
+	sink := &recSink{}
+	src := Source{Name: "community", URL: srv.URL + "/index.json", Trusted: []PublicKey{old.pub, fresh.pub}}
+	u := NewUpdater(t.TempDir(), Settings{Limits: DefaultLimits()}, []Source{src}, sink, nil)
+	u.client = srv.Client()
+	u.now = func() time.Time { return base.Add(time.Hour) }
+	fs.publish(t, old, "1.0.0", bundle(t, old, manifest("community", "1.0.0"), v1Files), nil)
+	_ = u.Update(context.Background(), "community", false)
+	s, srcs := u.snapshot()
+	s.Revoked = map[string]bool{old.pub.ID: true}
+	u.Apply(s, srcs)
+	u.Tick()
+	u.Tick() // evicted once, not re-verified and logged every tick
+	if len(sink.deac) != 1 {
+		t.Fatalf("eviction: %d deactivations", len(sink.deac))
+	}
+	if st, _ := u.Store().LoadState("community"); st.Phase != PhaseEvicted {
+		t.Fatalf("phase %s", st.Phase)
+	}
+	// The publisher re-signs the same version with the new key.
+	fs.publish(t, fresh, "1.0.0", bundle(t, fresh, manifest("community", "1.0.0"), v1Files), nil)
+	if err := u.Update(context.Background(), "community", true); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := u.Store().LoadState("community"); st.Phase != PhaseActive || len(sink.acts) != 2 {
+		t.Fatalf("not recovered: %+v", st)
+	}
+}
+
+func TestPolicyChangeReappliesLiveVersion(t *testing.T) {
+	k := newKey(t)
+	fs := &feedServer{files: map[string][]byte{}}
+	srv := httptest.NewTLSServer(fs)
+	defer srv.Close()
+	u, sink := newUpdater(t, srv, k, false)
+	fs.publish(t, k, "1.0.0", bundle(t, k, manifest("community", "1.0.0"), v1Files), nil)
+	_ = u.Update(context.Background(), "community", false)
+	s, srcs := u.snapshot()
+	srcs[0].Scenarios = false
+	u.Apply(s, srcs)
+	u.Tick()
+	if a := sink.last(); len(sink.acts) != 2 || len(a.Scenarios) != 0 {
+		t.Fatalf("unsubscribing scenarios did not re-apply the live version: %d acts", len(sink.acts))
+	}
+}
+
+func TestEvictedRecoversFromOfflineSameVersion(t *testing.T) {
+	old, fresh := newKey(t), newKey(t)
+	in := t.TempDir()
+	sink := &recSink{}
+	src := Source{Name: "community", Path: in, Trusted: []PublicKey{old.pub, fresh.pub}}
+	u := NewUpdater(t.TempDir(), Settings{Limits: DefaultLimits()}, []Source{src}, sink, nil)
+	u.now = func() time.Time { return base.Add(time.Hour) }
+	_ = os.WriteFile(filepath.Join(in, "a.bundle.tar.zst"), bundle(t, old, manifest("community", "1.0.0"), v1Files), 0o600)
+	_ = u.Update(context.Background(), "community", false)
+	s, srcs := u.snapshot()
+	s.Revoked = map[string]bool{old.pub.ID: true}
+	u.Apply(s, srcs)
+	u.Tick()
+	_ = os.WriteFile(filepath.Join(in, "a.bundle.tar.zst"), bundle(t, fresh, manifest("community", "1.0.0"), v1Files), 0o600)
+	if err := u.Update(context.Background(), "community", false); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := u.Store().LoadState("community"); st.Phase != PhaseActive {
+		t.Fatalf("offline re-signed copy not installed: %+v", st)
+	}
+}

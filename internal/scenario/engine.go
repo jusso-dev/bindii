@@ -24,6 +24,7 @@ type Match struct {
 	Labels   map[string]string
 	Time     time.Time
 	Origin   string
+	Source   string // file the scenario was loaded from
 }
 
 // EngineOptions configure an Engine.
@@ -530,7 +531,7 @@ func (st *scenState) match(s *Scenario, ev *scoring.Event, groupVal string, now 
 		labels[k] = v
 	}
 	return Match{Scenario: s.Name, Key: scoring.Key{Kind: s.scope, Val: val}, Group: groupVal, Action: s.action,
-		Duration: time.Duration(s.Decision.Duration), Labels: labels, Time: now, Origin: s.Origin}
+		Duration: time.Duration(s.Decision.Duration), Labels: labels, Time: now, Origin: s.Origin, Source: s.Source}
 }
 
 // Sweep drops group state idle longer than maxIdle.
