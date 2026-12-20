@@ -19,6 +19,36 @@ type Config struct {
 	TLS        TLS        `yaml:"tls"`
 	Identity   Identity   `yaml:"identity"`
 	Scoring    Scoring    `yaml:"scoring"`
+	Scenarios  Scenarios  `yaml:"scenarios"`
+}
+
+// Scenarios configures the declarative scenario engine.
+type Scenarios struct {
+	Enabled bool `yaml:"enabled"`
+	// Bundled loads the starter ruleset embedded in the binary.
+	Bundled   bool                        `yaml:"bundled"`
+	Dirs      []string                    `yaml:"dirs"`      // local directories, increasing precedence
+	FeedDirs  []string                    `yaml:"feed_dirs"` // directories managed by feeds (issue #9)
+	Disabled  []string                    `yaml:"disabled"`
+	Overrides map[string]ScenarioOverride `yaml:"overrides"`
+	// MaxFeedAction caps feed scenario actions unless overridden locally.
+	MaxFeedAction string   `yaml:"max_feed_action"`
+	Budget        Duration `yaml:"budget"` // per-event evaluation budget
+	QueueSize     int      `yaml:"queue_size"`
+	MaxKeys       int      `yaml:"max_keys"` // group keys per scenario
+}
+
+// ScenarioOverride adjusts one scenario.
+type ScenarioOverride struct {
+	Decision *ScenarioDecision `yaml:"decision"`
+	Disabled bool              `yaml:"disabled"`
+}
+
+// ScenarioDecision overrides a scenario decision.
+type ScenarioDecision struct {
+	Action   string   `yaml:"action"`
+	Duration Duration `yaml:"duration"`
+	Scope    string   `yaml:"scope"`
 }
 
 // Scoring configures the behavioural scoring engine.
@@ -301,6 +331,18 @@ func Defaults() Config {
 				Enumeration: 20, MachineCadence: 15, DecoyHit: 60, CrossIP: 0.5,
 			},
 			SharedIP: SharedIP{MinSessions: 5, MinUserAgents: 5, IPOnlyCap: 79},
+		},
+		Scenarios: Scenarios{
+			Enabled:       true,
+			Bundled:       true,
+			Dirs:          []string{"/etc/bindii/scenarios"},
+			FeedDirs:      []string{"/var/lib/bindii/feeds/scenarios"},
+			Disabled:      []string{},
+			Overrides:     map[string]ScenarioOverride{},
+			MaxFeedAction: "tarpit",
+			Budget:        Duration(200e3),
+			QueueSize:     8192,
+			MaxKeys:       10000,
 		},
 	}
 }

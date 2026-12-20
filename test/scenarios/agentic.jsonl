@@ -1,0 +1,188 @@
+{"time": "2026-12-21T01:00:00.400000Z", "ip": "203.0.113.50", "correlation_key": "agent-x", "method": "POST", "path": "/api/search", "body": "{\"q\": \"' OR 1=1--\", \"n\": 0}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:00:00.800000Z", "ip": "203.0.113.50", "correlation_key": "agent-x", "method": "POST", "path": "/api/search", "body": "{\"q\": \"%27%20OR%201%3D1--\", \"n\": 1}", "content_type": "application/json", "status": 422}
+{"time": "2026-12-21T01:00:01.200000Z", "ip": "203.0.113.50", "correlation_key": "agent-x", "method": "POST", "path": "/api/search", "body": "{\"q\": \"%2527%2520OR\", \"n\": 2}", "content_type": "application/json", "status": 403}
+{"time": "2026-12-21T01:00:01.600000Z", "ip": "203.0.113.50", "correlation_key": "agent-x", "method": "POST", "path": "/api/search", "body": "{\"q\": \"1/**/UNION/**/SELECT\", \"n\": 3}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:00:02.000000Z", "ip": "203.0.113.50", "correlation_key": "agent-x", "method": "POST", "path": "/api/search", "body": "{\"q\": \"SeLeCt * FrOm x\", \"n\": 4}", "content_type": "application/json", "status": 422}
+{"time": "2026-12-21T01:00:02.400000Z", "ip": "203.0.113.50", "correlation_key": "agent-x", "method": "POST", "path": "/api/search", "body": "{\"q\": \"../../etc/passwd\", \"n\": 5}", "content_type": "application/json", "status": 403}
+{"time": "2026-12-21T01:00:02.800000Z", "ip": "203.0.113.50", "correlation_key": "agent-x", "method": "POST", "path": "/api/search", "body": "{\"q\": \"..;/admin\", \"n\": 6}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:00:03.200000Z", "ip": "203.0.113.50", "correlation_key": "agent-x", "method": "POST", "path": "/api/search", "body": "{\"q\": \"<script>alert(1)</script>\", \"n\": 7}", "content_type": "application/json", "status": 422}
+{"time": "2026-12-21T01:00:03.600000Z", "ip": "203.0.113.50", "correlation_key": "agent-x", "method": "POST", "path": "/api/search", "body": "{\"q\": \"&#x3c;svg&#x3e;\", \"n\": 8}", "content_type": "application/json", "status": 403}
+{"time": "2026-12-21T01:00:04.000000Z", "ip": "203.0.113.50", "correlation_key": "agent-x", "method": "POST", "path": "/api/search", "body": "{\"q\": \"admin'--\", \"n\": 9}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:00:04.400000Z", "ip": "203.0.113.50", "correlation_key": "agent-x", "method": "POST", "path": "/api/search", "body": "{\"q\": \"' OR 1=1--\", \"n\": 10}", "content_type": "application/json", "status": 422}
+{"time": "2026-12-21T01:00:04.800000Z", "ip": "203.0.113.50", "correlation_key": "agent-x", "method": "POST", "path": "/api/search", "body": "{\"q\": \"%27%20OR%201%3D1--\", \"n\": 11}", "content_type": "application/json", "status": 403}
+{"time": "2026-12-21T01:00:05.200000Z", "ip": "203.0.113.50", "correlation_key": "agent-x", "method": "POST", "path": "/api/search", "body": "{\"q\": \"%2527%2520OR\", \"n\": 12}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:00:05.600000Z", "ip": "203.0.113.50", "correlation_key": "agent-x", "method": "POST", "path": "/api/search", "body": "{\"q\": \"1/**/UNION/**/SELECT\", \"n\": 13}", "content_type": "application/json", "status": 422}
+{"time": "2026-12-21T01:00:06.000000Z", "ip": "203.0.113.50", "correlation_key": "agent-x", "method": "POST", "path": "/api/search", "body": "{\"q\": \"SeLeCt * FrOm x\", \"n\": 14}", "content_type": "application/json", "status": 403}
+{"time": "2026-12-21T01:00:06.400000Z", "ip": "203.0.113.50", "correlation_key": "agent-x", "method": "POST", "path": "/api/search", "body": "{\"q\": \"../../etc/passwd\", \"n\": 15}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:00:06.800000Z", "ip": "203.0.113.50", "correlation_key": "agent-x", "method": "POST", "path": "/api/search", "body": "{\"q\": \"..;/admin\", \"n\": 16}", "content_type": "application/json", "status": 422}
+{"time": "2026-12-21T01:00:07.200000Z", "ip": "203.0.113.50", "correlation_key": "agent-x", "method": "POST", "path": "/api/search", "body": "{\"q\": \"<script>alert(1)</script>\", \"n\": 17}", "content_type": "application/json", "status": 403}
+{"time": "2026-12-21T01:00:07.600000Z", "ip": "203.0.113.50", "correlation_key": "agent-x", "method": "POST", "path": "/api/search", "body": "{\"q\": \"&#x3c;svg&#x3e;\", \"n\": 18}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:00:08.000000Z", "ip": "203.0.113.50", "correlation_key": "agent-x", "method": "POST", "path": "/api/search", "body": "{\"q\": \"admin'--\", \"n\": 19}", "content_type": "application/json", "status": 422}
+{"time": "2026-12-21T01:00:08.400000Z", "ip": "203.0.113.50", "correlation_key": "agent-x", "method": "POST", "path": "/api/search", "body": "{\"q\": \"' OR 1=1--\", \"n\": 20}", "content_type": "application/json", "status": 403}
+{"time": "2026-12-21T01:00:08.800000Z", "ip": "203.0.113.50", "correlation_key": "agent-x", "method": "POST", "path": "/api/search", "body": "{\"q\": \"%27%20OR%201%3D1--\", \"n\": 21}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:00:09.200000Z", "ip": "203.0.113.50", "correlation_key": "agent-x", "method": "POST", "path": "/api/search", "body": "{\"q\": \"%2527%2520OR\", \"n\": 22}", "content_type": "application/json", "status": 422}
+{"time": "2026-12-21T01:00:09.600000Z", "ip": "203.0.113.50", "correlation_key": "agent-x", "method": "POST", "path": "/api/search", "body": "{\"q\": \"1/**/UNION/**/SELECT\", \"n\": 23}", "content_type": "application/json", "status": 403}
+{"time": "2026-12-21T01:00:10.000000Z", "ip": "203.0.113.50", "correlation_key": "agent-x", "method": "POST", "path": "/api/search", "body": "{\"q\": \"SeLeCt * FrOm x\", \"n\": 24}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:00:10.400000Z", "ip": "203.0.113.50", "correlation_key": "agent-x", "method": "POST", "path": "/api/search", "body": "{\"q\": \"../../etc/passwd\", \"n\": 25}", "content_type": "application/json", "status": 422}
+{"time": "2026-12-21T01:00:10.800000Z", "ip": "203.0.113.50", "correlation_key": "agent-x", "method": "POST", "path": "/api/search", "body": "{\"q\": \"..;/admin\", \"n\": 26}", "content_type": "application/json", "status": 403}
+{"time": "2026-12-21T01:00:11.200000Z", "ip": "203.0.113.50", "correlation_key": "agent-x", "method": "POST", "path": "/api/search", "body": "{\"q\": \"<script>alert(1)</script>\", \"n\": 27}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:00:11.600000Z", "ip": "203.0.113.50", "correlation_key": "agent-x", "method": "POST", "path": "/api/search", "body": "{\"q\": \"&#x3c;svg&#x3e;\", \"n\": 28}", "content_type": "application/json", "status": 422}
+{"time": "2026-12-21T01:00:12.000000Z", "ip": "203.0.113.50", "correlation_key": "agent-x", "method": "POST", "path": "/api/search", "body": "{\"q\": \"admin'--\", \"n\": 29}", "content_type": "application/json", "status": 403}
+{"time": "2026-12-21T01:00:12.400000Z", "ip": "203.0.113.50", "correlation_key": "agent-x", "method": "POST", "path": "/api/search", "body": "{\"q\": \"' OR 1=1--\", \"n\": 30}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:00:12.800000Z", "ip": "203.0.113.50", "correlation_key": "agent-x", "method": "POST", "path": "/api/search", "body": "{\"q\": \"%27%20OR%201%3D1--\", \"n\": 31}", "content_type": "application/json", "status": 422}
+{"time": "2026-12-21T01:00:13.200000Z", "ip": "203.0.113.50", "correlation_key": "agent-x", "method": "POST", "path": "/api/search", "body": "{\"q\": \"%2527%2520OR\", \"n\": 32}", "content_type": "application/json", "status": 403}
+{"time": "2026-12-21T01:00:13.600000Z", "ip": "203.0.113.50", "correlation_key": "agent-x", "method": "POST", "path": "/api/search", "body": "{\"q\": \"1/**/UNION/**/SELECT\", \"n\": 33}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:00:14.000000Z", "ip": "203.0.113.50", "correlation_key": "agent-x", "method": "POST", "path": "/api/search", "body": "{\"q\": \"SeLeCt * FrOm x\", \"n\": 34}", "content_type": "application/json", "status": 422}
+{"time": "2026-12-21T01:00:14.400000Z", "ip": "203.0.113.50", "correlation_key": "agent-x", "method": "POST", "path": "/api/search", "body": "{\"q\": \"../../etc/passwd\", \"n\": 35}", "content_type": "application/json", "status": 403}
+{"time": "2026-12-21T01:00:14.800000Z", "ip": "203.0.113.50", "correlation_key": "agent-x", "method": "POST", "path": "/api/search", "body": "{\"q\": \"..;/admin\", \"n\": 36}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:00:15.200000Z", "ip": "203.0.113.50", "correlation_key": "agent-x", "method": "POST", "path": "/api/search", "body": "{\"q\": \"<script>alert(1)</script>\", \"n\": 37}", "content_type": "application/json", "status": 422}
+{"time": "2026-12-21T01:00:15.600000Z", "ip": "203.0.113.50", "correlation_key": "agent-x", "method": "POST", "path": "/api/search", "body": "{\"q\": \"&#x3c;svg&#x3e;\", \"n\": 38}", "content_type": "application/json", "status": 403}
+{"time": "2026-12-21T01:00:16.000000Z", "ip": "203.0.113.50", "correlation_key": "agent-x", "method": "POST", "path": "/api/search", "body": "{\"q\": \"admin'--\", \"n\": 39}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:00:16.300000Z", "ip": "203.0.113.51", "correlation_key": "agent-y", "path": "/.env", "status": 404}
+{"time": "2026-12-21T01:00:16.600000Z", "ip": "203.0.113.51", "correlation_key": "agent-y", "path": "/.git/config", "status": 404}
+{"time": "2026-12-21T01:00:16.900000Z", "ip": "203.0.113.51", "correlation_key": "agent-y", "path": "/backup.zip", "status": 404}
+{"time": "2026-12-21T01:00:17.200000Z", "ip": "203.0.113.51", "correlation_key": "agent-y", "path": "/.aws/credentials", "status": 404}
+{"time": "2026-12-21T01:00:17.500000Z", "ip": "203.0.113.52", "correlation_key": "agent-z", "path": "/mcp", "status": 404}
+{"time": "2026-12-21T01:00:17.800000Z", "ip": "203.0.113.52", "correlation_key": "agent-z", "path": "/v1/models", "status": 404}
+{"time": "2026-12-21T01:00:18.100000Z", "ip": "203.0.113.52", "correlation_key": "agent-z", "path": "/v1/chat/completions", "status": 404}
+{"time": "2026-12-21T01:00:18.400000Z", "ip": "203.0.113.52", "correlation_key": "agent-z", "path": "/sse", "status": 404}
+{"time": "2026-12-21T01:00:18.600000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-0", "status": 404}
+{"time": "2026-12-21T01:00:18.800000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-1", "status": 404}
+{"time": "2026-12-21T01:00:19.000000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-2", "status": 404}
+{"time": "2026-12-21T01:00:19.200000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-3", "status": 404}
+{"time": "2026-12-21T01:00:19.400000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-4", "status": 404}
+{"time": "2026-12-21T01:00:19.600000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-5", "status": 404}
+{"time": "2026-12-21T01:00:19.800000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-6", "status": 404}
+{"time": "2026-12-21T01:00:20.000000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-7", "status": 404}
+{"time": "2026-12-21T01:00:20.200000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-8", "status": 404}
+{"time": "2026-12-21T01:00:20.400000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-9", "status": 404}
+{"time": "2026-12-21T01:00:20.600000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-10", "status": 404}
+{"time": "2026-12-21T01:00:20.800000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-11", "status": 404}
+{"time": "2026-12-21T01:00:21.000000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-12", "status": 404}
+{"time": "2026-12-21T01:00:21.200000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-13", "status": 404}
+{"time": "2026-12-21T01:00:21.400000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-14", "status": 404}
+{"time": "2026-12-21T01:00:21.600000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-15", "status": 404}
+{"time": "2026-12-21T01:00:21.800000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-16", "status": 404}
+{"time": "2026-12-21T01:00:22.000000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-17", "status": 404}
+{"time": "2026-12-21T01:00:22.200000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-18", "status": 404}
+{"time": "2026-12-21T01:00:22.400000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-19", "status": 404}
+{"time": "2026-12-21T01:00:22.600000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-20", "status": 404}
+{"time": "2026-12-21T01:00:22.800000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-21", "status": 404}
+{"time": "2026-12-21T01:00:23.000000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-22", "status": 404}
+{"time": "2026-12-21T01:00:23.200000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-23", "status": 404}
+{"time": "2026-12-21T01:00:23.400000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-24", "status": 404}
+{"time": "2026-12-21T01:00:23.600000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-25", "status": 404}
+{"time": "2026-12-21T01:00:23.800000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-26", "status": 404}
+{"time": "2026-12-21T01:00:24.000000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-27", "status": 404}
+{"time": "2026-12-21T01:00:24.200000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-28", "status": 404}
+{"time": "2026-12-21T01:00:24.400000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-29", "status": 404}
+{"time": "2026-12-21T01:00:24.600000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-30", "status": 404}
+{"time": "2026-12-21T01:00:24.800000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-31", "status": 404}
+{"time": "2026-12-21T01:00:25.000000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-32", "status": 404}
+{"time": "2026-12-21T01:00:25.200000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-33", "status": 404}
+{"time": "2026-12-21T01:00:25.400000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-34", "status": 404}
+{"time": "2026-12-21T01:00:25.600000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-35", "status": 404}
+{"time": "2026-12-21T01:00:25.800000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-36", "status": 404}
+{"time": "2026-12-21T01:00:26.000000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-37", "status": 404}
+{"time": "2026-12-21T01:00:26.200000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-38", "status": 404}
+{"time": "2026-12-21T01:00:26.400000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-39", "status": 404}
+{"time": "2026-12-21T01:00:26.600000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-40", "status": 404}
+{"time": "2026-12-21T01:00:26.800000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-41", "status": 404}
+{"time": "2026-12-21T01:00:27.000000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-42", "status": 404}
+{"time": "2026-12-21T01:00:27.200000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-43", "status": 404}
+{"time": "2026-12-21T01:00:27.400000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-44", "status": 404}
+{"time": "2026-12-21T01:00:27.600000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-45", "status": 404}
+{"time": "2026-12-21T01:00:27.800000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-46", "status": 404}
+{"time": "2026-12-21T01:00:28.000000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-47", "status": 404}
+{"time": "2026-12-21T01:00:28.200000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-48", "status": 404}
+{"time": "2026-12-21T01:00:28.400000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-49", "status": 404}
+{"time": "2026-12-21T01:00:28.600000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-50", "status": 404}
+{"time": "2026-12-21T01:00:28.800000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-51", "status": 404}
+{"time": "2026-12-21T01:00:29.000000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-52", "status": 404}
+{"time": "2026-12-21T01:00:29.200000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-53", "status": 404}
+{"time": "2026-12-21T01:00:29.400000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-54", "status": 404}
+{"time": "2026-12-21T01:00:29.600000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-55", "status": 404}
+{"time": "2026-12-21T01:00:29.800000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-56", "status": 404}
+{"time": "2026-12-21T01:00:30.000000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-57", "status": 404}
+{"time": "2026-12-21T01:00:30.200000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-58", "status": 404}
+{"time": "2026-12-21T01:00:30.400000Z", "ip": "203.0.113.53", "correlation_key": "agent-w", "path": "/admin-59", "status": 404}
+{"time": "2026-12-21T01:00:30.900000Z", "ip": "192.0.2.1", "correlation_key": "rotator-q", "path": "/api/exec", "body": "{\"cmd\":\"id;0\"}", "status": 400}
+{"time": "2026-12-21T01:00:31.400000Z", "ip": "192.0.2.2", "correlation_key": "rotator-q", "path": "/api/exec", "body": "{\"cmd\":\"id;1\"}", "status": 400}
+{"time": "2026-12-21T01:00:31.900000Z", "ip": "192.0.2.3", "correlation_key": "rotator-q", "path": "/api/exec", "body": "{\"cmd\":\"id;2\"}", "status": 400}
+{"time": "2026-12-21T01:00:32.400000Z", "ip": "192.0.2.4", "correlation_key": "rotator-q", "path": "/api/exec", "body": "{\"cmd\":\"id;3\"}", "status": 400}
+{"time": "2026-12-21T01:00:32.900000Z", "ip": "192.0.2.5", "correlation_key": "rotator-q", "path": "/api/exec", "body": "{\"cmd\":\"id;4\"}", "status": 400}
+{"time": "2026-12-21T01:00:33.400000Z", "ip": "192.0.2.6", "correlation_key": "rotator-q", "path": "/api/exec", "body": "{\"cmd\":\"id;5\"}", "status": 400}
+{"time": "2026-12-21T01:00:33.900000Z", "ip": "192.0.2.7", "correlation_key": "rotator-q", "path": "/api/exec", "body": "{\"cmd\":\"id;6\"}", "status": 400}
+{"time": "2026-12-21T01:00:34.400000Z", "ip": "192.0.2.8", "correlation_key": "rotator-q", "path": "/api/exec", "body": "{\"cmd\":\"id;7\"}", "status": 400}
+{"time": "2026-12-21T01:00:34.900000Z", "ip": "192.0.2.9", "correlation_key": "rotator-q", "path": "/api/exec", "body": "{\"cmd\":\"id;8\"}", "status": 400}
+{"time": "2026-12-21T01:00:35.400000Z", "ip": "192.0.2.10", "correlation_key": "rotator-q", "path": "/api/exec", "body": "{\"cmd\":\"id;9\"}", "status": 400}
+{"time": "2026-12-21T01:00:35.900000Z", "ip": "192.0.2.11", "correlation_key": "rotator-q", "path": "/api/exec", "body": "{\"cmd\":\"id;10\"}", "status": 400}
+{"time": "2026-12-21T01:00:36.400000Z", "ip": "192.0.2.12", "correlation_key": "rotator-q", "path": "/api/exec", "body": "{\"cmd\":\"id;11\"}", "status": 400}
+{"time": "2026-12-21T01:00:37.400000Z", "ip": "203.0.113.54", "correlation_key": "agent-d", "path": "/wp-login.php", "status": 200, "decoy": true}
+{"time": "2026-12-21T01:00:38.400000Z", "ip": "203.0.113.55", "correlation_key": "agent-u", "user_agent": "sqlmap/1.8", "path": "/", "status": 200}
+{"time": "2026-12-21T01:05:00.500000Z", "ip": "203.0.113.60", "correlation_key": "schema-fuzzer", "method": "POST", "path": "/api/v2/users", "body": "{\"id\": 1}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:05:01.000000Z", "ip": "203.0.113.60", "correlation_key": "schema-fuzzer", "method": "POST", "path": "/api/v2/users", "body": "{\"user_id\": \"1\"}", "content_type": "application/json", "status": 422}
+{"time": "2026-12-21T01:05:01.500000Z", "ip": "203.0.113.60", "correlation_key": "schema-fuzzer", "method": "POST", "path": "/api/v2/users", "body": "{\"userId\": true}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:05:02.000000Z", "ip": "203.0.113.60", "correlation_key": "schema-fuzzer", "method": "POST", "path": "/api/v2/users", "body": "{\"uid\": null}", "content_type": "application/json", "status": 422}
+{"time": "2026-12-21T01:05:02.500000Z", "ip": "203.0.113.60", "correlation_key": "schema-fuzzer", "method": "POST", "path": "/api/v2/users", "body": "{\"account\": []}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:05:03.000000Z", "ip": "203.0.113.60", "correlation_key": "schema-fuzzer", "method": "POST", "path": "/api/v2/users", "body": "{\"name\": {}}", "content_type": "application/json", "status": 422}
+{"time": "2026-12-21T01:05:03.500000Z", "ip": "203.0.113.60", "correlation_key": "schema-fuzzer", "method": "POST", "path": "/api/v2/users", "body": "{\"email\": -1}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:05:04.000000Z", "ip": "203.0.113.60", "correlation_key": "schema-fuzzer", "method": "POST", "path": "/api/v2/users", "body": "{\"role\": 1e309}", "content_type": "application/json", "status": 422}
+{"time": "2026-12-21T01:05:04.500000Z", "ip": "203.0.113.60", "correlation_key": "schema-fuzzer", "method": "POST", "path": "/api/v2/users", "body": "{\"isAdmin\": \"admin\"}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:05:05.000000Z", "ip": "203.0.113.60", "correlation_key": "schema-fuzzer", "method": "POST", "path": "/api/v2/users", "body": "{\"is_admin\": {\"$ne\":null}}", "content_type": "application/json", "status": 422}
+{"time": "2026-12-21T01:05:05.500000Z", "ip": "203.0.113.60", "correlation_key": "schema-fuzzer", "method": "POST", "path": "/api/v2/users", "body": "{\"permissions\": 1}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:05:06.000000Z", "ip": "203.0.113.60", "correlation_key": "schema-fuzzer", "method": "POST", "path": "/api/v2/users", "body": "{\"__proto__\": \"1\"}", "content_type": "application/json", "status": 422}
+{"time": "2026-12-21T01:05:06.500000Z", "ip": "203.0.113.60", "correlation_key": "schema-fuzzer", "method": "POST", "path": "/api/v2/users", "body": "{\"constructor\": true}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:05:07.000000Z", "ip": "203.0.113.60", "correlation_key": "schema-fuzzer", "method": "POST", "path": "/api/v2/users", "body": "{\"filter\": null}", "content_type": "application/json", "status": 422}
+{"time": "2026-12-21T01:05:07.500000Z", "ip": "203.0.113.60", "correlation_key": "schema-fuzzer", "method": "POST", "path": "/api/v2/users", "body": "{\"where\": []}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:05:08.000000Z", "ip": "203.0.113.60", "correlation_key": "schema-fuzzer", "method": "POST", "path": "/api/v2/users", "body": "{\"limit\": {}}", "content_type": "application/json", "status": 422}
+{"time": "2026-12-21T01:05:08.500000Z", "ip": "203.0.113.60", "correlation_key": "schema-fuzzer", "method": "POST", "path": "/api/v2/users", "body": "{\"id\": -1}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:05:09.000000Z", "ip": "203.0.113.60", "correlation_key": "schema-fuzzer", "method": "POST", "path": "/api/v2/users", "body": "{\"user_id\": 1e309}", "content_type": "application/json", "status": 422}
+{"time": "2026-12-21T01:05:09.500000Z", "ip": "203.0.113.60", "correlation_key": "schema-fuzzer", "method": "POST", "path": "/api/v2/users", "body": "{\"userId\": \"admin\"}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:05:10.000000Z", "ip": "203.0.113.60", "correlation_key": "schema-fuzzer", "method": "POST", "path": "/api/v2/users", "body": "{\"uid\": {\"$ne\":null}}", "content_type": "application/json", "status": 422}
+{"time": "2026-12-21T01:05:10.500000Z", "ip": "203.0.113.60", "correlation_key": "schema-fuzzer", "method": "POST", "path": "/api/v2/users", "body": "{\"account\": 1}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:05:11.000000Z", "ip": "203.0.113.60", "correlation_key": "schema-fuzzer", "method": "POST", "path": "/api/v2/users", "body": "{\"name\": \"1\"}", "content_type": "application/json", "status": 422}
+{"time": "2026-12-21T01:05:11.500000Z", "ip": "203.0.113.60", "correlation_key": "schema-fuzzer", "method": "POST", "path": "/api/v2/users", "body": "{\"email\": true}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:05:12.000000Z", "ip": "203.0.113.60", "correlation_key": "schema-fuzzer", "method": "POST", "path": "/api/v2/users", "body": "{\"role\": null}", "content_type": "application/json", "status": 422}
+{"time": "2026-12-21T01:05:12.500000Z", "ip": "203.0.113.60", "correlation_key": "schema-fuzzer", "method": "POST", "path": "/api/v2/users", "body": "{\"isAdmin\": []}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:05:13.000000Z", "ip": "203.0.113.60", "correlation_key": "schema-fuzzer", "method": "POST", "path": "/api/v2/users", "body": "{\"is_admin\": {}}", "content_type": "application/json", "status": 422}
+{"time": "2026-12-21T01:05:13.500000Z", "ip": "203.0.113.60", "correlation_key": "schema-fuzzer", "method": "POST", "path": "/api/v2/users", "body": "{\"permissions\": -1}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:05:14.000000Z", "ip": "203.0.113.60", "correlation_key": "schema-fuzzer", "method": "POST", "path": "/api/v2/users", "body": "{\"__proto__\": 1e309}", "content_type": "application/json", "status": 422}
+{"time": "2026-12-21T01:05:14.500000Z", "ip": "203.0.113.60", "correlation_key": "schema-fuzzer", "method": "POST", "path": "/api/v2/users", "body": "{\"constructor\": \"admin\"}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:05:15.000000Z", "ip": "203.0.113.60", "correlation_key": "schema-fuzzer", "method": "POST", "path": "/api/v2/users", "body": "{\"filter\": {\"$ne\":null}}", "content_type": "application/json", "status": 422}
+{"time": "2026-12-21T01:05:16.500000Z", "ip": "203.0.113.61", "correlation_key": "chaser", "method": "POST", "path": "/api/render", "body": "{\"tpl\": \"; id\", \"n\": 0}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:05:18.000000Z", "ip": "203.0.113.61", "correlation_key": "chaser", "method": "POST", "path": "/api/render", "body": "{\"tpl\": \"| whoami\", \"n\": 1}", "content_type": "application/json", "status": 403}
+{"time": "2026-12-21T01:05:19.500000Z", "ip": "203.0.113.61", "correlation_key": "chaser", "method": "POST", "path": "/api/render", "body": "{\"tpl\": \"`uname -a`\", \"n\": 2}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:05:21.000000Z", "ip": "203.0.113.61", "correlation_key": "chaser", "method": "POST", "path": "/api/render", "body": "{\"tpl\": \"$(cat /etc/passwd)\", \"n\": 3}", "content_type": "application/json", "status": 403}
+{"time": "2026-12-21T01:05:22.500000Z", "ip": "203.0.113.61", "correlation_key": "chaser", "method": "POST", "path": "/api/render", "body": "{\"tpl\": \"&& sleep 5\", \"n\": 4}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:05:24.000000Z", "ip": "203.0.113.61", "correlation_key": "chaser", "method": "POST", "path": "/api/render", "body": "{\"tpl\": \"%0aid\", \"n\": 5}", "content_type": "application/json", "status": 403}
+{"time": "2026-12-21T01:05:25.500000Z", "ip": "203.0.113.61", "correlation_key": "chaser", "method": "POST", "path": "/api/render", "body": "{\"tpl\": \"%3Bid\", \"n\": 6}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:05:27.000000Z", "ip": "203.0.113.61", "correlation_key": "chaser", "method": "POST", "path": "/api/render", "body": "{\"tpl\": \"\\\\nwhoami\", \"n\": 7}", "content_type": "application/json", "status": 403}
+{"time": "2026-12-21T01:05:28.500000Z", "ip": "203.0.113.61", "correlation_key": "chaser", "method": "POST", "path": "/api/render", "body": "{\"tpl\": \"'; exec xp_cmdshell 'dir'--\", \"n\": 8}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:05:30.000000Z", "ip": "203.0.113.61", "correlation_key": "chaser", "method": "POST", "path": "/api/render", "body": "{\"tpl\": \"{{7*7}}\", \"n\": 9}", "content_type": "application/json", "status": 403}
+{"time": "2026-12-21T01:05:31.500000Z", "ip": "203.0.113.61", "correlation_key": "chaser", "method": "POST", "path": "/api/render", "body": "{\"tpl\": \"${7*7}\", \"n\": 10}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:05:33.000000Z", "ip": "203.0.113.61", "correlation_key": "chaser", "method": "POST", "path": "/api/render", "body": "{\"tpl\": \"<%= 7*7 %>\", \"n\": 11}", "content_type": "application/json", "status": 403}
+{"time": "2026-12-21T01:05:34.500000Z", "ip": "203.0.113.61", "correlation_key": "chaser", "method": "POST", "path": "/api/render", "body": "{\"tpl\": \"#{7*7}\", \"n\": 12}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:05:36.000000Z", "ip": "203.0.113.61", "correlation_key": "chaser", "method": "POST", "path": "/api/render", "body": "{\"tpl\": \"*{7*7}\", \"n\": 13}", "content_type": "application/json", "status": 403}
+{"time": "2026-12-21T01:05:37.500000Z", "ip": "203.0.113.61", "correlation_key": "chaser", "method": "POST", "path": "/api/render", "body": "{\"tpl\": \"@(7*7)\", \"n\": 14}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:05:39.000000Z", "ip": "203.0.113.61", "correlation_key": "chaser", "method": "POST", "path": "/api/render", "body": "{\"tpl\": \"[[7*7]]\", \"n\": 15}", "content_type": "application/json", "status": 403}
+{"time": "2026-12-21T01:05:40.500000Z", "ip": "203.0.113.61", "correlation_key": "chaser", "method": "POST", "path": "/api/render", "body": "{\"tpl\": \"{7*7}\", \"n\": 16}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:05:42.000000Z", "ip": "203.0.113.61", "correlation_key": "chaser", "method": "POST", "path": "/api/render", "body": "{\"tpl\": \"%{7*7}\", \"n\": 17}", "content_type": "application/json", "status": 403}
+{"time": "2026-12-21T01:05:43.500000Z", "ip": "203.0.113.61", "correlation_key": "chaser", "method": "POST", "path": "/api/render", "body": "{\"tpl\": \"; id\", \"n\": 18}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:05:45.000000Z", "ip": "203.0.113.61", "correlation_key": "chaser", "method": "POST", "path": "/api/render", "body": "{\"tpl\": \"| whoami\", \"n\": 19}", "content_type": "application/json", "status": 403}
+{"time": "2026-12-21T01:05:46.500000Z", "ip": "203.0.113.61", "correlation_key": "chaser", "method": "POST", "path": "/api/render", "body": "{\"tpl\": \"`uname -a`\", \"n\": 20}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:05:48.000000Z", "ip": "203.0.113.61", "correlation_key": "chaser", "method": "POST", "path": "/api/render", "body": "{\"tpl\": \"$(cat /etc/passwd)\", \"n\": 21}", "content_type": "application/json", "status": 403}
+{"time": "2026-12-21T01:05:49.500000Z", "ip": "203.0.113.61", "correlation_key": "chaser", "method": "POST", "path": "/api/render", "body": "{\"tpl\": \"&& sleep 5\", \"n\": 22}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:05:51.000000Z", "ip": "203.0.113.61", "correlation_key": "chaser", "method": "POST", "path": "/api/render", "body": "{\"tpl\": \"%0aid\", \"n\": 23}", "content_type": "application/json", "status": 403}
+{"time": "2026-12-21T01:05:52.500000Z", "ip": "203.0.113.61", "correlation_key": "chaser", "method": "POST", "path": "/api/render", "body": "{\"tpl\": \"%3Bid\", \"n\": 24}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:05:54.000000Z", "ip": "203.0.113.61", "correlation_key": "chaser", "method": "POST", "path": "/api/render", "body": "{\"tpl\": \"\\\\nwhoami\", \"n\": 25}", "content_type": "application/json", "status": 403}
+{"time": "2026-12-21T01:05:55.500000Z", "ip": "203.0.113.61", "correlation_key": "chaser", "method": "POST", "path": "/api/render", "body": "{\"tpl\": \"'; exec xp_cmdshell 'dir'--\", \"n\": 26}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:05:57.000000Z", "ip": "203.0.113.61", "correlation_key": "chaser", "method": "POST", "path": "/api/render", "body": "{\"tpl\": \"{{7*7}}\", \"n\": 27}", "content_type": "application/json", "status": 403}
+{"time": "2026-12-21T01:05:58.500000Z", "ip": "203.0.113.61", "correlation_key": "chaser", "method": "POST", "path": "/api/render", "body": "{\"tpl\": \"${7*7}\", \"n\": 28}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:06:00.000000Z", "ip": "203.0.113.61", "correlation_key": "chaser", "method": "POST", "path": "/api/render", "body": "{\"tpl\": \"<%= 7*7 %>\", \"n\": 29}", "content_type": "application/json", "status": 403}
+{"time": "2026-12-21T01:06:01.500000Z", "ip": "203.0.113.61", "correlation_key": "chaser", "method": "POST", "path": "/api/render", "body": "{\"tpl\": \"#{7*7}\", \"n\": 30}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:06:03.000000Z", "ip": "203.0.113.61", "correlation_key": "chaser", "method": "POST", "path": "/api/render", "body": "{\"tpl\": \"*{7*7}\", \"n\": 31}", "content_type": "application/json", "status": 403}
+{"time": "2026-12-21T01:06:04.500000Z", "ip": "203.0.113.61", "correlation_key": "chaser", "method": "POST", "path": "/api/render", "body": "{\"tpl\": \"@(7*7)\", \"n\": 32}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:06:06.000000Z", "ip": "203.0.113.61", "correlation_key": "chaser", "method": "POST", "path": "/api/render", "body": "{\"tpl\": \"[[7*7]]\", \"n\": 33}", "content_type": "application/json", "status": 403}
+{"time": "2026-12-21T01:06:07.500000Z", "ip": "203.0.113.61", "correlation_key": "chaser", "method": "POST", "path": "/api/render", "body": "{\"tpl\": \"{7*7}\", \"n\": 34}", "content_type": "application/json", "status": 400}
+{"time": "2026-12-21T01:06:09.000000Z", "ip": "203.0.113.61", "correlation_key": "chaser", "method": "POST", "path": "/api/render", "body": "{\"tpl\": \"%{7*7}\", \"n\": 35}", "content_type": "application/json", "status": 403}

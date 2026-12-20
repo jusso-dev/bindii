@@ -1,0 +1,17 @@
+name: bindii/agentic-encoding-rotation
+description: Client cycles through encoding variants (percent, double, unicode, case toggling, comments) of similar payloads.
+type: counter
+version: 1
+filter: "evt.Encoding != '' && (hasEncoding(evt.Encoding, 'double') || hasEncoding(evt.Encoding, 'unicode') || hasEncoding(evt.Encoding, 'case_toggle') || hasEncoding(evt.Encoding, 'comment') || hasEncoding(evt.Encoding, 'html_entity'))"
+groupby: evt.Client.CorrelationKey
+distinct: evt.Encoding
+window: 2m
+threshold: 4
+labels:
+  category: agentic-attack
+  confidence: medium
+decision:
+  action: tarpit
+  duration: 30m
+  scope: correlation
+reentry_guard: 10m

@@ -6,6 +6,7 @@ module github.com/jusso-dev/bindii
 go 1.27.0
 
 require (
+	github.com/expr-lang/expr v1.18.2
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/maxmind/mmdbwriter v1.2.0
 	github.com/oschwald/maxminddb-golang/v2 v2.10.0

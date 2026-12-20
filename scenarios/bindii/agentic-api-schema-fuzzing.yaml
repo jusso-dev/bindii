@@ -1,0 +1,18 @@
+name: bindii/agentic-api-schema-fuzzing
+description: Repeated 400/422 responses on API routes with changing JSON keys or types.
+type: leaky
+version: 1
+filter: "(evt.Status == 400 || evt.Status == 422) && evt.ContentType contains 'json' && evt.PayloadChanged"
+groupby: evt.Client.CorrelationKey
+distinct: evt.PayloadSig
+capacity: 10
+leak: 6s
+min_distinct: 8
+labels:
+  category: agentic-attack
+  confidence: medium
+decision:
+  action: tarpit
+  duration: 30m
+  scope: correlation
+reentry_guard: 10m

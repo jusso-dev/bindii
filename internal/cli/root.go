@@ -62,6 +62,7 @@ func NewRoot(info BuildInfo) *cobra.Command {
 	root.AddCommand(newVersionCmd(info))
 	root.AddCommand(newServeCmd(g, info))
 	root.AddCommand(newConfigCmd(g))
+	root.AddCommand(newScenariosCmd(g))
 	return root
 }
 

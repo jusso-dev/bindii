@@ -1,0 +1,16 @@
+name: bindii/agentic-machine-cadence
+description: Sustained machine-speed rate of non-asset requests (above about 5 per second for a minute) from one IP. Rate only; inter-arrival regularity is scored by the behavioural engine (machine_cadence).
+type: leaky
+version: 1
+filter: "!evt.IsAsset"
+groupby: evt.Client.IP
+capacity: 300
+leak: 200ms
+labels:
+  category: agentic-attack
+  confidence: low
+decision:
+  action: log
+  duration: 10m
+  scope: ip
+reentry_guard: 10m

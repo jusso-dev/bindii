@@ -1,0 +1,17 @@
+name: bindii/agentic-proxy-rotation
+description: The same non-common client fingerprint seen from many IP addresses while producing errors (the IP rotation companion to the behaviour scenarios above).
+type: counter
+version: 1
+filter: "!evt.Client.CommonKey && evt.Client.CorrelationKey != '' && evt.Status >= 400"
+groupby: evt.Client.CorrelationKey
+distinct: evt.Client.IP
+window: 10m
+threshold: 8
+labels:
+  category: agentic-attack
+  confidence: medium
+decision:
+  action: tarpit
+  duration: 1h
+  scope: correlation
+reentry_guard: 30m

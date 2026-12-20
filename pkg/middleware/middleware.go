@@ -70,6 +70,7 @@ type Bindii struct {
 	trusted atomic.Pointer[[]netip.Prefix]
 	ident   *proxy.IdentityService
 	score   *proxy.ScoringService
+	scen    *proxy.ScenarioService
 
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
@@ -122,6 +123,9 @@ func New(opts Options) (*Bindii, error) {
 	b.engine.SetResolver(ident.Func())
 	b.engine.SetHeaderStripper(ident.Strip())
 	b.score = proxy.NewScoringService(b.prov.Current().Config(), b.engine, proxy.SessionSalt(ident.Secret), log)
+	if b.prov.Current().Config().Scenarios.Enabled {
+		b.scen = proxy.NewScenarioService(b.prov.Current().Config(), b.engine, b.score, log)
+	}
 	b.setTrusted(b.prov.Current().Config())
 
 	if rel != nil {
@@ -145,6 +149,9 @@ func New(opts Options) (*Bindii, error) {
 					b.setTrusted(s.Config())
 					b.ident.Apply(s.Config())
 					b.score.Apply(s.Config())
+					if b.scen != nil {
+						b.scen.Reload(s.Config())
+					}
 				}
 			}
 		}()
@@ -194,5 +201,9 @@ func (b *Bindii) Close(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	return errors.Join(b.score.Close(ctx), b.ident.Close(ctx))
+	var scenErr error
+	if b.scen != nil {
+		scenErr = b.scen.Close(ctx)
+	}
+	return errors.Join(scenErr, b.score.Close(ctx), b.ident.Close(ctx))
 }

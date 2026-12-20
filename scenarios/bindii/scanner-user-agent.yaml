@@ -1,0 +1,14 @@
+name: bindii/scanner-user-agent
+description: Publicly documented default user agents of offensive scanners and agent frameworks. Weak signal, log only.
+type: trigger
+version: 1
+filter: "lower(evt.Client.UserAgent) matches '(sqlmap|nikto|nuclei|ffuf|gobuster|feroxbuster|dirbuster|wfuzz|masscan|zgrab|hydra|nmap scripting engine|pentagi|hexstrike|strix|cyberstrike)'"
+groupby: evt.Client.IP
+labels:
+  category: recon
+  confidence: low
+decision:
+  action: log
+  duration: 1h
+  scope: ip
+reentry_guard: 1h

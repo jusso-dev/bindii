@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync/atomic"
 
 	"github.com/jusso-dev/bindii/internal/config"
 	"github.com/jusso-dev/bindii/internal/logging"
@@ -48,6 +49,7 @@ func ScoringSettingsFromConfig(c *config.Config) scoring.Settings {
 // using the thresholds. It also registers an observer that records the
 // completed request asynchronously.
 type ScoringStage struct {
+	scenariosOn   atomic.Bool
 	engine        *scoring.Engine
 	log           *slog.Logger
 	sessionCookie func() string
@@ -67,12 +69,16 @@ func NewScoringStage(e *scoring.Engine, sessionCookie func() string, log *slog.L
 func (s *ScoringStage) Name() string { return "scoring" }
 
 // NeedsBody implements BodyStage: the payload signature covers the body
-// prefix. With scoring disabled no body is buffered.
-func (s *ScoringStage) NeedsBody() bool { return s.engine.Settings().Enabled }
+// prefix. With scoring disabled the body is still read when scenarios run
+// (they use the payload signature).
+func (s *ScoringStage) NeedsBody() bool { return s.engine.Settings().Enabled || s.scenariosOn.Load() }
 
 // Process implements Stage.
 func (s *ScoringStage) Process(_ context.Context, rc *RequestContext) (Action, error) {
 	if !s.engine.Settings().Enabled {
+		if s.scenariosOn.Load() {
+			rc.Annotations[annotationEvent] = s.buildEvent(rc)
+		}
 		return Action{}, nil
 	}
 	ev := s.buildEvent(rc)
@@ -122,6 +128,13 @@ func (s *ScoringStage) Observe(rc *RequestContext) {
 }
 
 func (s *ScoringStage) buildEvent(rc *RequestContext) *scoring.Event {
+	return buildEvent(rc, func(rc *RequestContext) string {
+		return s.engine.SessionKey(sessionToken(rc.Request, s.sessionCookie()))
+	})
+}
+
+// buildEvent builds the scoring event for a request.
+func buildEvent(rc *RequestContext, sessionKey func(*RequestContext) string) *scoring.Event {
 	r := rc.Request
 	normPath, id := scoring.NormalisePath(r.URL.EscapedPath())
 	raw := r.URL.EscapedPath()
@@ -148,7 +161,7 @@ func (s *ScoringStage) buildEvent(rc *RequestContext) *scoring.Event {
 		AcceptsHTML: scoring.AcceptsHTML(r.Header.Get("Accept")),
 		BrowserLike: scoring.IsBrowserLike(rc.Client.UserAgent),
 	}
-	ev.SessionKey = s.engine.SessionKey(sessionToken(r, s.sessionCookie()))
+	ev.SessionKey = sessionKey(rc)
 	if d, ok := rc.Annotations["decoy"].(bool); ok && d {
 		ev.Decoy = true
 	}

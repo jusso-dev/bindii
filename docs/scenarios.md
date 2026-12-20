@@ -1,0 +1,178 @@
+# Behavioural scenarios
+
+Scenarios describe multi-step attack patterns in YAML, without writing Go. They match single events, aggregates or ordered sequences of HTTP events and produce decisions. Scenarios run asynchronously on the event stream after each response completes, so they never add response latency; their decisions apply to subsequent requests through the decision store (issue #8).
+
+## Format
+
+```yaml
+name: bindii/agentic-probe-mutate-retry   # namespace/name
+description: Client repeatedly retries the same endpoint with mutated payloads after error responses.
+type: leaky            # trigger | leaky | counter | sequence
+version: 1
+filter: "evt.Status >= 400 && evt.Status != 404 && evt.PayloadChanged"
+groupby: evt.Client.CorrelationKey
+distinct: evt.PayloadSig
+capacity: 8            # leaky: bucket size
+leak: 10s              # leaky: one unit leaks per interval
+window: 2m             # counter and sequence window
+threshold: 12          # counter threshold
+min_distinct: 6        # distinct values required before firing
+labels:
+  category: agentic-attack
+  confidence: medium
+decision:
+  action: tarpit       # log | challenge | tarpit | block
+  duration: 30m
+  scope: correlation   # ip | correlation | session | prefix
+reentry_guard: 5m      # do not re-fire for the same group within this period
+```
+
+| Type | Fires when |
+| --- | --- |
+| `trigger` | A single event matches the filter (for example a decoy hit) |
+| `leaky` | A leaky bucket per group overflows `capacity`. With `distinct`, only new distinct values add to the bucket |
+| `counter` | Matching events (or distinct values, with `distinct`) within `window` reach `threshold` |
+| `sequence` | Ordered `steps` occur in order within `window`, each matching its filter `count` times (default 1), within the step's own `window`, and starting within `max_gap` of the previous step |
+
+```yaml
+name: bindii/recon-then-exploit-chain
+type: sequence
+groupby: evt.Client.IP
+window: 10m
+steps:
+  - name: recon
+    filter: "evt.Status == 404"
+    count: 10
+    window: 60s
+  - name: probe
+    filter: 'evt.Path matches `^/(actuator|\.git|\.env|server-status)`'
+    max_gap: 2m
+  - name: exploit_retry
+    filter: "evt.Status in [400, 403, 406, 500] && evt.PayloadChanged"
+    count: 5
+    max_gap: 2m
+decision: { action: block, duration: 1h, scope: ip }
+```
+
+`groupby` and `distinct` take a plain event field such as `evt.Client.IP`, `evt.Client.CorrelationKey`, `evt.SessionKey`, `evt.Path` or `evt.PayloadSig`, so group keys stay bounded. `groupby` defaults to `evt.Client.IP`.
+
+## Expressions
+
+Filters are compiled at load time with [expr](https://github.com/expr-lang/expr) in a fixed environment that exposes only `evt`:
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `evt.Time`, `evt.TimeMs` | int | Unix seconds and milliseconds |
+| `evt.Method`, `evt.Host`, `evt.Path`, `evt.RawPath` | string | `Path` is normalised (`/users/{int}`) |
+| `evt.QueryKeys` | []string | Sorted parameter names |
+| `evt.Status`, `evt.RespBytes`, `evt.PayloadSig` | int | |
+| `evt.PayloadChanged` | bool | Payload differs materially from the group's previous event. Needs `groupby` on IP, correlation key, session key, prefix or JA4 (enforced at load) |
+| `evt.SessionKey`, `evt.ContentType` | string | |
+| `evt.MatchedRule` | string | Rule id from an upstream WAF or application when one is exposed; empty unless an integration sets it |
+| `evt.IDValue` | int | Last numeric path segment (the object id in `/orders/1042`), 0 when none. Useful for id walks; the behavioural engine's `enumeration` detector also scores sequential walks |
+| `evt.Encoding` | string | Comma-separated encoding indicators (`percent`, `double`, `unicode`, `case_toggle`, `comment`, `traversal`, `null_byte`, `html_entity`, `base64`) |
+| `evt.Decoy`, `evt.IsAsset`, `evt.BrowserLike` | bool | |
+| `evt.Score` | float | Behaviour score from the scoring engine |
+| `evt.Client.IP`, `.JA4`, `.H2Fingerprint`, `.HeaderFP`, `.UserAgent`, `.ASNOrg`, `.Country`, `.Prefix`, `.CorrelationKey` | string | |
+| `evt.Client.ASN` | int | |
+| `evt.Client.IsDatacenter`, `.IsTorExit`, `.CommonKey` | bool | |
+
+Operators: comparisons, `&&`, `||`, `!`, `in [..]`, `contains`, `startsWith`, `endsWith` and `matches`. Helpers: `lower(s)`, `upper(s)`, `contains(s, sub)`, `hasPrefix(s, p)`, `hasSuffix(s, p)`, `len(s)`, `entropy(s)` (bits per byte), `encodingDepth(s)` (how many times `s` percent-decodes) and `hasEncoding(evt.Encoding, "double")`.
+
+Safety limits, enforced at load time because scenarios can come from feeds:
+
+- No builtins beyond the helpers above; no file, network or reflection access.
+- Unknown fields and type mismatches are compile errors; filters must be boolean.
+- At most 256 AST nodes and 2,048 characters per expression.
+- `matches` needs a constant pattern of at most 512 characters, compiled as RE2 (linear time; no backreferences), so patterns cannot cause ReDoS. At most 8 `matches` operators per expression.
+- String fields are truncated to 4 KiB before evaluation, so a filter's cost depends on the event shape, not on attacker-chosen lengths.
+- Bounded numbers: `capacity` up to 10,000, `threshold` up to 100,000, windows up to 24 h, decision durations up to 30 days, up to 16 sequence steps and 16 labels; files up to 256 KiB.
+- Write regular expressions as backquoted raw strings (`` `^/\.env` ``) to avoid double escaping.
+
+## Engine
+
+- Filters run before any state is touched, so traffic that does not match a scenario never creates or evicts its groups. Sequences only create a group when an event matches their first step.
+- Per-scenario, per-group state lives in bounded LRU maps (`scenarios.max_keys`, default 10,000 groups per scenario), and each group's state has a fixed maximum size whatever the scenario says:
+  - leaky bucket: a level and a timestamp, plus at most 256 distinct hashes when `distinct` is set;
+  - counter without `distinct`: a ring of 32 time buckets over the window (the window is approximated to within 1/32), so a `threshold` of 100,000 costs the same as 5;
+  - counter with `distinct`: at most 256 distinct hashes (distinct thresholds and `min_distinct` are capped at 256 at load time);
+  - sequence: a step cursor and timestamps.
+
+  Memory per scenario is therefore at most about `max_keys` × 6 KiB (60 MiB at the default), and the work per event per scenario is bounded by the same constants, which keeps the per-event budget enforceable.
+- Idle state is swept.
+- Hits expire by timestamp regardless of arrival order, so late events (responses complete out of order) cannot pin counts.
+- `evt.PayloadChanged` is computed once per event from a shared, bounded store of the previous payload signature per group, not by every scenario.
+- Matches whose decision scope has no value (for example `scope: session` on a request without a session) are dropped.
+- Each event is evaluated against every enabled scenario within `scenarios.budget` (default 200 microseconds). When the budget is exceeded the remaining scenarios are skipped for that event and counted (`bindii_scenario_budget_exceeded_total` with issue #12). The starting scenario rotates per event so that, under sustained pressure, skipping is spread across all scenarios rather than always hitting the same ones. Engine counters are logged every five minutes until metrics are exported.
+- Scenarios receive every request whether or not behavioural scoring is enabled.
+- Panics in a scenario are recovered; a scenario that panics three times is disabled and reported.
+- Events reach the engine through a bounded queue (`scenarios.queue_size`); a full queue drops and counts events rather than slowing responses.
+- Decisions respect rollout mode and allowlists (issue #7) and go to the decision store (issue #8).
+
+`BenchmarkEngine50Scenarios` processes about 55,000 events per second through 50 loaded scenarios on one core, above the 10,000 per second target.
+
+## Loading and hot reload
+
+```yaml
+scenarios:
+  enabled: true
+  bundled: true                              # the starter ruleset embedded in the binary
+  dirs: [/etc/bindii/scenarios]              # local scenarios
+  feed_dirs: [/var/lib/bindii/feeds/scenarios]   # managed by feeds (issue #9)
+  disabled: []
+  overrides:
+    bindii/agentic-probe-mutate-retry:
+      decision: { action: log }
+  max_feed_action: tarpit                    # feed scenarios cannot exceed this unless overridden locally
+  budget: 200us
+  queue_size: 8192
+  max_keys: 10000
+```
+
+- Load order is bundled, then local, then feeds. A later source with the same `name` replaces an earlier one only with a strictly higher `version` (a local scenario always replaces a bundled one of the same name). Feeds never replace a local scenario, and the `bindii/` namespace is reserved for bundled and local scenarios, so a feed cannot replace or weaken the starter ruleset. Local overrides and `disabled` always win.
+- `trigger`, `leaky` and `counter` scenarios must have a filter, so a scenario cannot match every request by omission.
+- Each origin (bundled, local, feed) can install at most 500 scenarios.
+- If a source directory is briefly missing (an atomic feed swap) or a subdirectory cannot be read, the scenarios loaded from it keep their last good versions and the problem is reported, rather than being unloaded.
+- Feed scenarios are capped at `max_feed_action` unless a local override sets the action.
+- Directories are watched and reloaded on change (500 ms debounce), and rescanned every five seconds so directories created after start (or added by a configuration reload) are picked up. Invalid files are skipped and reported with file, line and field; the rest load. A previously valid file that fails to reload keeps its last good version. A scenario keeps its state across a reload only if its whole definition is unchanged; any edit, even without a version bump, starts it fresh.
+- Only regular files are loaded: FIFOs and devices named `*.yaml` are skipped, and files are opened non-blocking. Feed directories never follow symlinks, including a symlink swapped in between the directory walk and the open (`O_NOFOLLOW`).
+
+## CLI
+
+```sh
+bindii scenarios list [--json]                 # name, type, source, version, enabled, decision
+bindii scenarios validate [paths...]           # errors with file, line and field; exit code 2 on errors
+bindii scenarios test <scenario|all> <events.jsonl> [--file scenario.yaml]
+```
+
+`scenarios test` replays JSON lines (`time`, `ip`, `correlation_key`, `common_key`, `ja4`, `user_agent`, `session_key`, `method`, `host`, `path`, `query`, `body`, `content_type`, `status`, `decoy`, `score`) and prints each match. `test/scenarios/benign.jsonl` (about 1,200 benign browsing events, no matches expected) and `test/scenarios/agentic.jsonl` (fuzzing, encoding rotation, schema fuzzing, error chasing, enumeration, secret and MCP recon, proxy rotation, a decoy hit and a scanner user agent) are replay fixtures with expected match counts checked in `TestScenariosTestReplayFixtures`. `agentic-machine-cadence` is log only and needs a sustained minute of traffic, so it is covered by unit tests rather than the fixture.
+
+## Starter agentic offensive framework ruleset
+
+The bundled scenarios under `scenarios/bindii/` are behavioural, not tool-name signatures, because user agents and headers are trivial to change.
+
+Several open-source projects describe themselves as autonomous or agent-driven penetration testing systems built on language models:
+
+- [PentAGI](https://github.com/vxcontrol/pentagi): "fully autonomous AI agents system capable of performing complex penetration testing tasks".
+- [HexStrike AI](https://github.com/0x4m4/hexstrike-ai): an MCP server that lets AI agents "autonomously run 150+ cybersecurity tools".
+- [Strix](https://github.com/usestrix/strix): an "open-source AI penetration testing tool".
+- [CyberStrike](https://github.com/CyberStrikeus/CyberStrike): an "AI-powered offensive security harness for automated penetration testing".
+- [ARTEX](https://github.com/BaaRai/ARTEX) (continuation of Autumn-27/ARTEX): an "AI autonomous penetration testing system" built from multiple LLM agents.
+
+By their own descriptions these projects drive conventional scanners and HTTP tools from an agent loop: the agent issues a request, reads the result (status code, error body, tool output), decides on the next step and repeats. Over HTTP that loop produces the patterns the ruleset looks for: bursts of failures on one endpoint with a changed payload each time, encoding variants of a similar payload, many distinct paths or object ids in a short time, probes for secrets and for MCP or LLM endpoints, and the same client fingerprint from several addresses. The scenarios target those observable behaviours rather than any one tool, so they also catch scripted attackers who are not using an LLM. No claim is made about the internals of any project beyond its public description.
+
+| Scenario | Type | Catches | Expected false positives | Tuning |
+| --- | --- | --- | --- | --- |
+| `agentic-probe-mutate-retry` | leaky, correlation | Repeated failures on the same endpoint, each followed by a materially different payload (at least 6 distinct payloads overflowing a bucket of 8 that leaks every 10 s) | Developers debugging an API by hand-editing requests; integration tests that send invalid inputs on purpose | Raise `capacity`/`min_distinct`; allowlist test runners (issue #7) |
+| `agentic-encoding-rotation` | counter, correlation | Four or more distinct encoding variants (double encoding, unicode escapes, case toggling, comment insertion, HTML entities) within 2 minutes | Security scanners you run yourself; rarely, apps that legitimately submit HTML entities | Allowlist your scanner; raise `threshold` |
+| `agentic-error-feedback-chase` | counter, correlation | Fifteen distinct mutated payloads drawing 4xx errors within a minute | Form-heavy apps where users repeatedly fail validation (usually far slower) | Raise `threshold`; set `action: log` while tuning |
+| `agentic-rapid-enumeration` | counter, IP | Thirty distinct normalised non-asset paths returning 401/403/404 within a minute. Sequential object-id walks (`/orders/1000`, `/orders/1001`) collapse to one normalised path; write a scenario with `distinct: evt.IDValue` for those, and the behavioural engine's `enumeration` detector scores them already | Broken links after a migration hit by crawlers; shared NAT with many users hitting stale bookmarks | Raise `threshold`; verified crawlers are allowlisted in issue #7 |
+| `agentic-api-schema-fuzzing` | leaky, correlation | Repeated 400/422 on JSON APIs with changing keys or types (8 distinct payloads overflowing 10) | Client releases with schema mismatches (bursts from many correlation keys rather than one) | Raise `capacity`; scope to API hosts in the filter |
+| `agentic-machine-cadence` | leaky, IP, log only | Sustained non-asset requests above about 5 per second (a bucket of 300 leaking 5 per second fires after about a minute at 10 per second, or sooner when faster). This is a rate signal only; inter-arrival regularity (low variance) is scored by the behavioural engine's `machine_cadence` detector | Legitimate high-rate API clients and service-to-service traffic | Log only by default; allowlist service ranges |
+| `agentic-proxy-rotation` | counter, correlation | The same non-common fingerprint producing errors from 8 or more IPs within 10 minutes | Mobile clients roaming between networks while hitting a failing endpoint | Raise `threshold`; common fingerprints are excluded |
+| `mcp-endpoint-recon` | trigger, IP | A non-browser client requesting an MCP or LLM endpoint (`/mcp`, `/sse`, `/messages`, `/v1/chat/completions`, `/v1/models`, `/.well-known/mcp`) that returns an error. Browser traffic to similarly named routes (a contact form at `/messages`, an EventSource at `/sse`) is excluded | Your own non-browser tooling probing for an MCP server | Disable on sites that serve MCP to non-browser clients |
+| `secret-file-recon` | trigger, IP | A request for a secret file (`.env`, `.git/config`, `.aws/credentials`, SSH keys, `.npmrc`, `wp-config.php.bak`) at any status, or for a generic backup filename (`config.json`, `backup.zip`, `db.sql`) that returns an error | Essentially none; sites that legitimately serve `config.json` or `backup.zip` are excluded because those only count on error responses | Usually leave as is |
+| `decoy-hit` | trigger, IP | Any request to a decoy route (issue #6) | None by construction, provided decoys never overlap real content | Decoy configuration in issue #6 |
+| `scanner-user-agent` | trigger, IP, log only | Publicly documented default user agents of scanners and agent frameworks (sqlmap, nikto, nuclei, ffuf and similar) | Authorised scans; trivially evaded, so a weak signal only | Leave as log |
+
+Decisions use the scope that follows the attacker best: correlation keys for behaviour that survives IP rotation, and IPs for reconnaissance that is cheap to repeat.

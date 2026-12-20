@@ -1,0 +1,407 @@
+package scenario
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/fsnotify/fsnotify"
+)
+
+// MaxScenariosPerOrigin caps how many scenarios one origin (bundled,
+// local or feed) can install, bounding total state and per-event work.
+const MaxScenariosPerOrigin = 500
+
+// ReservedNamespace is reserved for bundled and local scenarios: feeds
+// cannot publish or replace scenarios under it.
+const ReservedNamespace = "bindii/"
+
+// Source is a directory of scenarios and its trust origin.
+type Source struct {
+	Dir    string
+	Origin string // bundled | local | feed
+	FS     fs.FS  // optional; used instead of Dir (for embedded scenarios)
+}
+
+// Override replaces parts of a scenario's decision.
+type Override struct {
+	Decision *DecisionDef
+	Disabled bool
+}
+
+// LoaderOptions configure a Loader.
+type LoaderOptions struct {
+	Sources   []Source // in increasing precedence
+	Disabled  []string
+	Overrides map[string]Override
+	// MaxFeedAction caps the action of feed scenarios (for example
+	// "tarpit"); local overrides can lift it.
+	MaxFeedAction string
+	Log           *slog.Logger
+}
+
+// LoadReport describes one load.
+type LoadReport struct {
+	Loaded   []*Scenario
+	Errors   Errors
+	Replaced []string // names whose earlier definition was superseded
+	Kept     []string // files that failed and kept their last good version
+}
+
+// Loader loads scenarios from directories with precedence and keeps the
+// last good version of a file that later fails to parse.
+type Loader struct {
+	mu       sync.Mutex
+	opts     LoaderOptions
+	lastGood map[string][]*Scenario // file -> last good scenarios
+	log      *slog.Logger
+}
+
+// NewLoader returns a loader.
+func NewLoader(o LoaderOptions) *Loader {
+	if o.Log == nil {
+		o.Log = slog.Default()
+	}
+	return &Loader{opts: o, lastGood: map[string][]*Scenario{}, log: o.Log.With("component", "scenario")}
+}
+
+// SetOptions replaces options (for configuration reloads).
+func (l *Loader) SetOptions(o LoaderOptions) {
+	l.mu.Lock()
+	if o.Log == nil {
+		o.Log = l.opts.Log
+	}
+	l.opts = o
+	l.mu.Unlock()
+}
+
+var actionRank = map[string]int{"log": 0, "challenge": 1, "tarpit": 2, "block": 3}
+
+// Load reads every source. Precedence: a later source with the same name
+// and a higher version replaces an earlier one, except that a scenario
+// from a lower-trust origin never replaces a local one. Local overrides
+// and disables always win.
+func (l *Loader) Load() LoadReport {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var rep LoadReport
+	byName := map[string]*Scenario{}
+	seenFiles := map[string]bool{}
+	for _, src := range l.opts.Sources {
+		files, listErrs, ok := listFiles(src)
+		for _, e := range listErrs {
+			rep.Errors = append(rep.Errors, FieldError{File: e.path, Msg: e.err.Error()})
+		}
+		// Files under a path that could not be read (the whole source when
+		// !ok, or an unreadable subdirectory) keep their last good version
+		// instead of being unloaded.
+		var unreadable []string
+		if !ok {
+			unreadable = append(unreadable, sourceRoot(src))
+		}
+		for _, e := range listErrs {
+			unreadable = append(unreadable, e.path)
+		}
+		listed := map[string]bool{}
+		for _, f := range files {
+			listed[f] = true
+		}
+		for id, prev := range l.lastGood {
+			origin, path, _ := strings.Cut(id, ":")
+			if origin != src.Origin || listed[path] || !underAny(path, unreadable) {
+				continue
+			}
+			seenFiles[id] = true
+			rep.Kept = append(rep.Kept, path)
+			for _, sc := range prev {
+				l.place(byName, sc, src.Origin, &rep)
+			}
+		}
+		for _, f := range files {
+			id := src.Origin + ":" + f
+			seenFiles[id] = true
+			data, err := readFile(src, f)
+			var list []*Scenario
+			var errs Errors
+			if err != nil {
+				errs = Errors{{File: f, Msg: err.Error()}}
+			} else {
+				list, errs = ParseFile(f, data)
+			}
+			if len(errs) > 0 {
+				rep.Errors = append(rep.Errors, errs...)
+				if prev, ok := l.lastGood[id]; ok {
+					list = prev
+					rep.Kept = append(rep.Kept, f)
+				}
+			} else {
+				l.lastGood[id] = list
+			}
+			for _, s := range list {
+				if src.Origin == "feed" && strings.HasPrefix(s.Name, ReservedNamespace) {
+					rep.Errors = append(rep.Errors, FieldError{File: f, Field: "name",
+						Msg: fmt.Sprintf("the %q namespace is reserved for bundled and local scenarios", ReservedNamespace)})
+					continue
+				}
+				l.place(byName, s, src.Origin, &rep)
+			}
+		}
+	}
+	for id := range l.lastGood {
+		if !seenFiles[id] {
+			delete(l.lastGood, id) // file removed: drop it
+		}
+	}
+	disabled := map[string]bool{}
+	for _, n := range l.opts.Disabled {
+		disabled[n] = true
+	}
+	names := make([]string, 0, len(byName))
+	for n := range byName {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		s := byName[n]
+		ov, hasOv := l.opts.Overrides[n]
+		localAction := hasOv && ov.Decision != nil && ov.Decision.Action != ""
+		if s.Origin == "feed" && l.opts.MaxFeedAction != "" && actionRank[s.action] > actionRank[l.opts.MaxFeedAction] && !localAction {
+			s.action = l.opts.MaxFeedAction
+		}
+		if hasOv {
+			if ov.Decision != nil {
+				if ov.Decision.Action != "" {
+					s.action = ov.Decision.Action
+				}
+				if ov.Decision.Duration > 0 {
+					s.Decision.Duration = ov.Decision.Duration
+				}
+				if ov.Decision.Scope != "" {
+					if k, ok := scopes[ov.Decision.Scope]; ok {
+						s.scope = k
+					}
+				}
+			}
+			if ov.Disabled {
+				s.Disabled = true
+			}
+		}
+		if disabled[n] {
+			s.Disabled = true
+		}
+		rep.Loaded = append(rep.Loaded, s)
+	}
+	return rep
+}
+
+type pathErr struct {
+	path string
+	err  error
+}
+
+func sourceRoot(src Source) string {
+	if src.FS != nil {
+		return ""
+	}
+	return src.Dir
+}
+
+// listFiles lists scenario files. An unreadable subdirectory is reported
+// and skipped rather than aborting the listing. ok is false only when the
+// source root itself cannot be read; a missing root is not an error.
+// place applies the precedence rules for one scenario.
+func (l *Loader) place(byName map[string]*Scenario, s *Scenario, origin string, rep *LoadReport) {
+	if _, exists := byName[s.Name]; !exists {
+		n := 0
+		for _, x := range byName {
+			if x.Origin == origin {
+				n++
+			}
+		}
+		if n >= MaxScenariosPerOrigin {
+			rep.Errors = append(rep.Errors, FieldError{File: s.Source, Field: "name",
+				Msg: fmt.Sprintf("more than %d %s scenarios; %s not loaded", MaxScenariosPerOrigin, origin, s.Name)})
+			return
+		}
+	}
+	s = s.clone()
+	s.Origin = origin
+	if cur, ok := byName[s.Name]; ok {
+		if cur.Origin == "local" && s.Origin != "local" {
+			return // local definitions are never replaced by feeds
+		}
+		// A later source replaces an earlier one only with a strictly
+		// higher version; local always replaces bundled.
+		localOverBundled := s.Origin == "local" && cur.Origin == "bundled"
+		if s.Version <= cur.Version && !localOverBundled {
+			return
+		}
+		rep.Replaced = append(rep.Replaced, s.Name)
+	}
+	byName[s.Name] = s
+}
+
+func underAny(path string, dirs []string) bool {
+	for _, d := range dirs {
+		if d != "" && (path == d || strings.HasPrefix(path, d+string(filepath.Separator))) {
+			return true
+		}
+	}
+	return false
+}
+
+func listFiles(src Source) (out []string, errs []pathErr, ok bool) {
+	if src.FS != nil {
+		err := fs.WalkDir(src.FS, ".", func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if !d.IsDir() && isScenarioFile(p) {
+				out = append(out, p)
+			}
+			return nil
+		})
+		return out, nil, err == nil
+	}
+	if _, err := os.Stat(src.Dir); err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, pathErr{src.Dir, err})
+		}
+		return nil, errs, false
+	}
+	rootOK := true
+	_ = filepath.WalkDir(src.Dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			errs = append(errs, pathErr{p, err})
+			if p == src.Dir {
+				rootOK = false
+			}
+			if d != nil && d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if d.Type()&fs.ModeSymlink != 0 && src.Origin == "feed" {
+			return nil // feed directories never follow symlinks
+		}
+		// Only regular files: a FIFO or device named *.yaml would block
+		// the loader on open.
+		if d.Type().IsRegular() && isScenarioFile(p) {
+			out = append(out, p)
+		}
+		return nil
+	})
+	sort.Strings(out)
+	return out, errs, rootOK
+}
+
+func isScenarioFile(p string) bool {
+	return strings.HasSuffix(p, ".yaml") || strings.HasSuffix(p, ".yml")
+}
+
+func readFile(src Source, f string) ([]byte, error) {
+	var r io.ReadCloser
+	var err error
+	if src.FS != nil {
+		r, err = src.FS.Open(f)
+	} else {
+		r, err = openRegular(f, src.Origin == "feed")
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = r.Close() }()
+	data, err := io.ReadAll(io.LimitReader(r, MaxFileBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > MaxFileBytes {
+		return nil, fmt.Errorf("file larger than %d bytes", MaxFileBytes)
+	}
+	return data, nil
+}
+
+// Watch reloads when files in the source directories change, with a
+// debounce, and calls apply with each report. Directories that do not exist
+// yet (or are added by a configuration reload) are picked up by a periodic
+// rescan, so the first scenario an operator adds after boot is seen.
+func (l *Loader) Watch(ctx context.Context, debounce time.Duration, apply func(LoadReport)) error {
+	w, err := fsnotify.NewWatcher()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = w.Close() }()
+	if debounce <= 0 {
+		debounce = 500 * time.Millisecond
+	}
+	watched := map[string]bool{}
+	arm := func() bool {
+		added := false
+		l.mu.Lock()
+		srcs := l.opts.Sources
+		l.mu.Unlock()
+		for _, s := range srcs {
+			if s.FS != nil || s.Dir == "" {
+				continue
+			}
+			_ = filepath.WalkDir(s.Dir, func(p string, d fs.DirEntry, err error) error {
+				if err == nil && d.IsDir() && !watched[p] {
+					if w.Add(p) == nil {
+						watched[p] = true
+						added = true
+					}
+				}
+				return nil
+			})
+		}
+		return added
+	}
+	arm()
+	rescan := time.NewTicker(5 * time.Second)
+	defer rescan.Stop()
+	var timer *time.Timer
+	var fire <-chan time.Time
+	kick := func() {
+		if timer == nil {
+			timer = time.NewTimer(debounce)
+		} else {
+			timer.Reset(debounce)
+		}
+		fire = timer.C
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-rescan.C:
+			if arm() {
+				kick() // a new directory appeared: load what it holds
+			}
+		case ev, ok := <-w.Events:
+			if !ok {
+				return nil
+			}
+			if ev.Op&(fsnotify.Remove|fsnotify.Rename) != 0 {
+				delete(watched, ev.Name)
+			}
+			kick()
+		case err := <-w.Errors:
+			if err != nil {
+				l.log.Warn("scenario watcher error", "error", err.Error())
+			}
+		case <-fire:
+			fire = nil
+			arm()
+			apply(l.Load())
+		}
+	}
+}

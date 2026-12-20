@@ -1,0 +1,14 @@
+name: bindii/decoy-hit
+description: Request to a decoy route that no legitimate user requests.
+type: trigger
+version: 1
+filter: "evt.Decoy"
+groupby: evt.Client.IP
+labels:
+  category: deception
+  confidence: high
+decision:
+  action: tarpit
+  duration: 24h
+  scope: ip
+reentry_guard: 1h

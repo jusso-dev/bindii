@@ -1,0 +1,18 @@
+name: bindii/agentic-probe-mutate-retry
+description: Client repeatedly retries the same endpoint with mutated payloads after error responses.
+type: leaky
+version: 1
+filter: "evt.Status >= 400 && evt.Status != 404 && evt.PayloadChanged"
+groupby: evt.Client.CorrelationKey
+distinct: evt.PayloadSig
+capacity: 8
+leak: 10s
+min_distinct: 6
+labels:
+  category: agentic-attack
+  confidence: medium
+decision:
+  action: tarpit
+  duration: 30m
+  scope: correlation
+reentry_guard: 5m

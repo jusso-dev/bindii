@@ -1,0 +1,98 @@
+package cli
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func repoRoot(t *testing.T) string {
+	t.Helper()
+	dir, _ := os.Getwd()
+	return filepath.Join(dir, "..", "..")
+}
+
+func TestScenariosList(t *testing.T) {
+	code, out, errOut := run("scenarios", "list")
+	if code != 0 || !strings.Contains(out, "bindii/decoy-hit") || !strings.Contains(out, "bundled") {
+		t.Fatalf("exit %d out %q err %q", code, out, errOut)
+	}
+	code, out, _ = run("scenarios", "list", "--json")
+	if code != 0 || !strings.Contains(out, `"Name": "bindii/agentic-probe-mutate-retry"`) {
+		t.Fatalf("json: %d %q", code, out)
+	}
+}
+
+func TestScenariosValidate(t *testing.T) {
+	if code, out, errOut := run("scenarios", "validate", filepath.Join(repoRoot(t), "scenarios", "bindii")); code != 0 || !strings.Contains(out, "11 valid") {
+		t.Fatalf("bundled: %d %q %q", code, out, errOut)
+	}
+	dir := t.TempDir()
+	bad := filepath.Join(dir, "bad.yaml")
+	_ = os.WriteFile(bad, []byte("name: x/y\ntype: leaky\nversion: 1\ncapacity: 0\nleak: 1s\ndecision: {action: log}\n"), 0o600)
+	code, _, errOut := run("scenarios", "validate", bad)
+	if code != ExitValidation || !strings.Contains(errOut, "bad.yaml:4: capacity") {
+		t.Fatalf("bad: %d %q", code, errOut)
+	}
+}
+
+// Expected match counts for the recorded replay fixtures. Update these
+// deliberately when tuning scenarios.
+var replayExpect = map[string]map[string]int{
+	"benign.jsonl": {},
+	"agentic.jsonl": {
+		"bindii/agentic-api-schema-fuzzing":   1,
+		"bindii/agentic-encoding-rotation":    1,
+		"bindii/agentic-error-feedback-chase": 2,
+		"bindii/agentic-probe-mutate-retry":   3,
+		"bindii/agentic-proxy-rotation":       1,
+		"bindii/agentic-rapid-enumeration":    1,
+		"bindii/decoy-hit":                    1,
+		"bindii/mcp-endpoint-recon":           1,
+		"bindii/scanner-user-agent":           1,
+		"bindii/secret-file-recon":            1,
+	},
+}
+
+func TestScenariosTestReplayFixtures(t *testing.T) {
+	for file, want := range replayExpect {
+		code, out, errOut := run("scenarios", "test", "all", filepath.Join(repoRoot(t), "test", "scenarios", file))
+		if code != 0 {
+			t.Fatalf("%s: %d %q", file, code, errOut)
+		}
+		got := map[string]int{}
+		for _, line := range strings.Split(out, "\n") {
+			f := strings.Fields(line)
+			if len(f) >= 4 && strings.HasSuffix(f[2], ":") {
+				got[f[3]]++
+			}
+		}
+		if len(got) != len(want) {
+			t.Errorf("%s: got %v want %v", file, got, want)
+			continue
+		}
+		for k, v := range want {
+			if got[k] != v {
+				t.Errorf("%s: %s matched %d times, want %d", file, k, got[k], v)
+			}
+		}
+	}
+}
+
+func TestScenariosTestWithFile(t *testing.T) {
+	dir := t.TempDir()
+	sc := filepath.Join(dir, "s.yaml")
+	_ = os.WriteFile(sc, []byte("name: t/notfound\ntype: counter\nversion: 1\nfilter: 'evt.Status == 404'\nwindow: 1m\nthreshold: 2\ndecision: {action: log}\n"), 0o600)
+	evs := filepath.Join(dir, "e.jsonl")
+	_ = os.WriteFile(evs, []byte(`{"time":"2026-12-21T00:00:00Z","ip":"192.0.2.1","path":"/a","status":404}
+{"time":"2026-12-21T00:00:01Z","ip":"192.0.2.1","path":"/b","status":404}
+`), 0o600)
+	code, out, errOut := run("scenarios", "test", "--file", sc, "t/notfound", evs)
+	if code != 0 || !strings.Contains(out, "2 event(s), 1 match(es)") {
+		t.Fatalf("%d %q %q", code, out, errOut)
+	}
+	if code, _, _ := run("scenarios", "test", "--file", sc, "t/missing", evs); code != ExitValidation {
+		t.Fatal("missing scenario accepted")
+	}
+}

@@ -454,3 +454,36 @@ func TestAliasesAndMergeKeys(t *testing.T) {
 		t.Fatalf("merge key message: %v", errs)
 	}
 }
+
+// TestHotReloadableKeysMatchDocs keeps the restart warning honest: every
+// key documented as hot-reloadable must be registered, and the warning must
+// not fire for them.
+func TestHotReloadableKeysMatchDocs(t *testing.T) {
+	a := Defaults()
+	b := Defaults()
+	b.Mode = ModeEnforce
+	b.Server.ProxyProtocol = true
+	b.Server.TrustedProxies = []string{"10.0.0.0/8"}
+	b.Identity.ForwardedHeaders = []string{"forwarded"}
+	b.Identity.JA4Header = "X-JA4"
+	b.Scoring.Enabled = false
+	b.Scoring.Thresholds.Block = 90
+	b.Scoring.Weights.DecoyHit = 50
+	b.Scoring.SharedIP.IPOnlyCap = 50
+	b.Scoring.Keys = []string{"ip"}
+	b.Scoring.SessionCookie = "sid"
+	b.Scenarios.Dirs = []string{"/x"}
+	b.Scenarios.Disabled = []string{"a/b"}
+	b.Scenarios.Overrides = map[string]ScenarioOverride{"a/b": {Disabled: true}}
+	b.Scenarios.MaxFeedAction = "log"
+	b.Scenarios.Bundled = false
+	if rr := RestartRequired(&a, &b); len(rr) != 0 {
+		t.Fatalf("hot-reloadable keys reported as needing a restart: %v", rr)
+	}
+	c := Defaults()
+	c.Scenarios.QueueSize = 99
+	c.Scoring.MaxEntries = 5000
+	if rr := RestartRequired(&a, &c); len(rr) != 2 {
+		t.Fatalf("restart-only keys not reported: %v", rr)
+	}
+}

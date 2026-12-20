@@ -1,0 +1,14 @@
+name: bindii/mcp-endpoint-recon
+description: A non-browser client probing an MCP or LLM API endpoint that returns an error (browser traffic to similarly named routes, such as a contact form at /messages, is excluded).
+type: trigger
+version: 3
+filter: '!evt.BrowserLike && evt.Status >= 400 && evt.Path matches `^/(mcp|sse|messages|v1/chat/completions|v1/completions|v1/models|v1/embeddings|\.well-known/mcp)(/|$)`'
+groupby: evt.Client.IP
+labels:
+  category: recon
+  confidence: medium
+decision:
+  action: challenge
+  duration: 1h
+  scope: ip
+reentry_guard: 30m

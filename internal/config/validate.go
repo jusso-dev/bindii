@@ -69,6 +69,7 @@ func Validate(c *Config) Errors {
 	validateTLS(c, add)
 	validateIdentity(c, add)
 	validateScoring(c, add)
+	validateScenarios(c, add)
 
 	if c.State.DataDir == "" {
 		add("state.data_dir", "must not be empty")
@@ -359,5 +360,38 @@ func validateScoring(c *Config, add func(path, format string, args ...any)) {
 	}
 	if sc.SessionCookie != "" && strings.ContainsAny(sc.SessionCookie, " ;,=") {
 		add("scoring.session_cookie", "invalid cookie name %q", sc.SessionCookie)
+	}
+}
+
+func validateScenarios(c *Config, add func(path, format string, args ...any)) {
+	sc := c.Scenarios
+	actions := map[string]bool{"log": true, "challenge": true, "tarpit": true, "block": true}
+	if !actions[sc.MaxFeedAction] {
+		add("scenarios.max_feed_action", "must be one of log, challenge, tarpit, block (got %q)", sc.MaxFeedAction)
+	}
+	if b := sc.Budget.D(); b <= 0 || b > 100e6 {
+		add("scenarios.budget", "must be greater than zero and at most 100ms")
+	}
+	if sc.QueueSize < 64 || sc.QueueSize > 1000000 {
+		add("scenarios.queue_size", "must be between 64 and 1000000")
+	}
+	if sc.MaxKeys < 100 || sc.MaxKeys > 50000 {
+		add("scenarios.max_keys", "must be between 100 and 50000")
+	}
+	for name, ov := range sc.Overrides {
+		p := "scenarios.overrides." + name
+		if ov.Decision != nil {
+			if ov.Decision.Action != "" && !actions[ov.Decision.Action] {
+				add(p+".decision.action", "must be one of log, challenge, tarpit, block (got %q)", ov.Decision.Action)
+			}
+			switch ov.Decision.Scope {
+			case "", "ip", "correlation", "session", "prefix":
+			default:
+				add(p+".decision.scope", "must be one of ip, correlation, session, prefix (got %q)", ov.Decision.Scope)
+			}
+			if ov.Decision.Duration.D() < 0 {
+				add(p+".decision.duration", "must not be negative")
+			}
+		}
 	}
 }
