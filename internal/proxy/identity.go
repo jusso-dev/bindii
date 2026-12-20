@@ -20,6 +20,9 @@ import (
 // state and keeps them in step with configuration reloads.
 type IdentityService struct {
 	Resolver *identity.Resolver
+	// Secret is the per-deployment secret; other components derive their
+	// salts from it (for example session key hashing).
+	Secret   []byte
 	enricher *identity.Enricher
 	stop     chan struct{}
 	once     sync.Once
@@ -74,6 +77,7 @@ func NewIdentityServiceWith(cfg *config.Config, log *slog.Logger, o IdentityOpti
 		return nil, err
 	}
 	s := &IdentityService{
+		Secret:   secret,
 		Resolver: identity.NewResolver(opts, enricher, correlator),
 		enricher: enricher,
 		stop:     make(chan struct{}),

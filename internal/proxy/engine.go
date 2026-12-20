@@ -177,6 +177,17 @@ func (e *Engine) SetStages(stages []Stage) {
 	e.stages.Store(&cp)
 }
 
+// AddStage appends a stage to the pipeline.
+func (e *Engine) AddStage(st Stage) {
+	for {
+		old := e.stages.Load()
+		next := append(append([]Stage(nil), (*old)...), st)
+		if e.stages.CompareAndSwap(old, &next) {
+			return
+		}
+	}
+}
+
 // AddObserver registers a post-response observer.
 func (e *Engine) AddObserver(o Observer) {
 	for {
@@ -361,13 +372,20 @@ func (e *Engine) inspect(ctx context.Context, s *Settings, rc *RequestContext) {
 	if len(stages) == 0 || rc.BreakerOpen || rc.InspectErr != nil {
 		return
 	}
-	for _, st := range stages {
-		if bs, ok := st.(BodyStage); ok && bs.NeedsBody() {
-			if _, err := rc.InspectBody(); err != nil {
-				rc.InspectErr = err
-				return
+	// The bounded body prefix is pre-read only when the length is known
+	// (Content-Length > 0): the whole body is already on its way, so the
+	// read cannot stall. Streaming bodies (chunked uploads, gRPC, HTTP/2
+	// streams without a length) are never buffered, so a client waiting on
+	// the server cannot deadlock; body stages then see no body.
+	if r := rc.Request; r != nil && r.ContentLength > 0 {
+		for _, st := range stages {
+			if bs, ok := st.(BodyStage); ok && bs.NeedsBody() {
+				if _, err := rc.InspectBody(); err != nil {
+					rc.InspectErr = err
+					return
+				}
+				break
 			}
-			break
 		}
 	}
 	// The budget starts after any body prefix read.

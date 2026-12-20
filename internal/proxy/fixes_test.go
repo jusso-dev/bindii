@@ -49,7 +49,7 @@ func TestClientBodyErrorIs400AndNotInternal(t *testing.T) {
 	h := e.Handler(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true }))
 	for i := 0; i < 3; i++ {
 		req := httptest.NewRequest(http.MethodPost, "/", io.NopCloser(&failingReader{n: 10}))
-		req.ContentLength = -1
+		req.ContentLength = 100 // declared length; the client stops after 10 bytes
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		if rec.Code != http.StatusBadRequest {
@@ -79,7 +79,7 @@ func TestBodyReadOutsideBudget(t *testing.T) {
 		_ = pw.Close()
 	}()
 	req := httptest.NewRequest(http.MethodPost, "/", pr)
-	req.ContentLength = -1
+	req.ContentLength = int64(len("slow-body"))
 	rec := httptest.NewRecorder()
 	e.Handler(okHandler()).ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || got != "slow-body" || e.Stats().BudgetExceeded != 0 {
@@ -232,5 +232,32 @@ func TestSlowBrokenStageCountsAsInternal(t *testing.T) {
 	serve(h)
 	if st := e.Stats(); st.InspectionErrors != 2 || !st.CircuitOpen {
 		t.Fatalf("slow internal errors must reach the breaker: %+v", st)
+	}
+}
+
+func TestStreamingBodyNotPreRead(t *testing.T) {
+	e := newTestEngine(Settings{MaxBodyInspect: 1024})
+	var sawBody bool
+	e.SetStages([]Stage{StageFunc{N: "body", Body: true, F: func(_ context.Context, rc *RequestContext) (Action, error) {
+		sawBody = rc.bodyRead
+		return Action{}, nil
+	}}})
+	pr, pw := io.Pipe()
+	defer func() { _ = pw.Close() }()
+	done := make(chan int, 1)
+	go func() {
+		req := httptest.NewRequest(http.MethodPost, "/", pr)
+		req.ContentLength = -1 // streaming, e.g. gRPC
+		rec := httptest.NewRecorder()
+		e.Handler(okHandler()).ServeHTTP(rec, req)
+		done <- rec.Code
+	}()
+	select {
+	case code := <-done:
+		if code != http.StatusOK || sawBody {
+			t.Fatalf("code %d, body pre-read %v", code, sawBody)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("streaming request stalled waiting for a body that never ends")
 	}
 }

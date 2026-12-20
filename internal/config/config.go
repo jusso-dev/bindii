@@ -18,6 +18,52 @@ type Config struct {
 	Inspection Inspection `yaml:"inspection"`
 	TLS        TLS        `yaml:"tls"`
 	Identity   Identity   `yaml:"identity"`
+	Scoring    Scoring    `yaml:"scoring"`
+}
+
+// Scoring configures the behavioural scoring engine.
+type Scoring struct {
+	Enabled       bool           `yaml:"enabled"`
+	SessionCookie string         `yaml:"session_cookie"` // empty means hash the Authorization header
+	Keys          []string       `yaml:"keys"`           // ip | ja4 | correlation | session | prefix | asn
+	Windows       ScoringWindows `yaml:"windows"`
+	MaxEntries    int            `yaml:"max_entries"`
+	QueueSize     int            `yaml:"queue_size"`
+	Thresholds    ScoreThresh    `yaml:"thresholds"`
+	Weights       ScoreWeights   `yaml:"weights"`
+	SharedIP      SharedIP       `yaml:"shared_ip"`
+}
+
+// ScoringWindows are the fixed short and long windows. They are reported
+// for documentation; the store uses 60 one-second and 30 one-minute buckets.
+type ScoringWindows struct {
+	Short Duration `yaml:"short"`
+	Long  Duration `yaml:"long"`
+}
+
+// ScoreThresh maps scores to actions.
+type ScoreThresh struct {
+	Challenge float64 `yaml:"challenge"`
+	Tarpit    float64 `yaml:"tarpit"`
+	Block     float64 `yaml:"block"`
+}
+
+// ScoreWeights are detector weights in points.
+type ScoreWeights struct {
+	ProbeMutateRetry float64 `yaml:"probe_mutate_retry"`
+	PayloadMutation  float64 `yaml:"payload_mutation"`
+	ErrorFeedback    float64 `yaml:"error_feedback"`
+	Enumeration      float64 `yaml:"enumeration"`
+	MachineCadence   float64 `yaml:"machine_cadence"`
+	DecoyHit         float64 `yaml:"decoy_hit"`
+	CrossIP          float64 `yaml:"cross_ip"` // share 0..1 of the correlation key's score
+}
+
+// SharedIP configures the shared NAT safeguard.
+type SharedIP struct {
+	MinSessions   int     `yaml:"min_sessions"`
+	MinUserAgents int     `yaml:"min_user_agents"`
+	IPOnlyCap     float64 `yaml:"ip_only_cap"`
 }
 
 // Identity configures client identity resolution and enrichment.
@@ -242,6 +288,19 @@ func Defaults() Config {
 				MaxKeys:               100000,
 			},
 			RefreshInterval: Duration(60e9),
+		},
+		Scoring: Scoring{
+			Enabled:    true,
+			Keys:       []string{"ip", "correlation", "session", "prefix"},
+			Windows:    ScoringWindows{Short: Duration(60e9), Long: Duration(1800e9)},
+			MaxEntries: 200000,
+			QueueSize:  8192,
+			Thresholds: ScoreThresh{Challenge: 40, Tarpit: 60, Block: 80},
+			Weights: ScoreWeights{
+				ProbeMutateRetry: 25, PayloadMutation: 20, ErrorFeedback: 20,
+				Enumeration: 20, MachineCadence: 15, DecoyHit: 60, CrossIP: 0.5,
+			},
+			SharedIP: SharedIP{MinSessions: 5, MinUserAgents: 5, IPOnlyCap: 79},
 		},
 	}
 }

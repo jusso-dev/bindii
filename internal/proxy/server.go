@@ -35,6 +35,7 @@ type Server struct {
 	log    *slog.Logger
 	engine *Engine
 	ident  *IdentityService
+	score  *ScoringService
 	active *config.Config // configuration the router was built from
 	router atomic.Pointer[Router]
 	tlsMgr *TLSManager
@@ -92,6 +93,7 @@ func NewServer(prov config.Provider, engine *Engine, log *slog.Logger) (*Server,
 	s.ident = ident
 	engine.SetResolver(ident.Func())
 	engine.SetHeaderStripper(ident.Strip())
+	s.score = NewScoringService(cfg, engine, SessionSalt(ident.Secret), log)
 	if cfg.TLS.Enabled {
 		m, err := NewTLSManager(cfg.TLS)
 		if err != nil {
@@ -117,6 +119,9 @@ func (s *Server) buildRouter(cfg *config.Config) (*Router, error) {
 		ErrorObserver:         func(*http.Request, error) { s.upstreamErrors.Add(1) },
 	})
 }
+
+// Scoring returns the scoring service.
+func (s *Server) Scoring() *ScoringService { return s.score }
 
 // Engine returns the request pipeline.
 func (s *Server) Engine() *Engine { return s.engine }
@@ -259,6 +264,7 @@ func (s *Server) listen(ctx context.Context, lc *net.ListenConfig, addr string, 
 
 func (s *Server) reload(cfg *config.Config) {
 	s.ident.Apply(cfg)
+	s.score.Apply(cfg)
 	// Listeners share these, so a proxy removed from trusted_proxies stops
 	// being able to set PROXY headers on the next connection.
 	if trusted, err := ParseTrusted(cfg.Server.TrustedProxies); err == nil {
@@ -335,6 +341,9 @@ func (s *Server) Stop(ctx context.Context) error {
 	}
 	if r := s.router.Load(); r != nil {
 		r.CloseIdle()
+	}
+	if err := s.score.Close(ctx); err != nil {
+		errs = append(errs, err)
 	}
 	if err := s.ident.Close(ctx); err != nil {
 		errs = append(errs, err)

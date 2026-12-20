@@ -68,6 +68,7 @@ func Validate(c *Config) Errors {
 	validateProxy(c, add)
 	validateTLS(c, add)
 	validateIdentity(c, add)
+	validateScoring(c, add)
 
 	if c.State.DataDir == "" {
 		add("state.data_dir", "must not be empty")
@@ -304,5 +305,59 @@ func validateIdentity(c *Config, add func(path, format string, args ...any)) {
 	}
 	if id.RefreshInterval.D() < 1e9 {
 		add("identity.refresh_interval", "must be at least 1s")
+	}
+}
+
+func validateScoring(c *Config, add func(path, format string, args ...any)) {
+	sc := c.Scoring
+	valid := map[string]bool{"ip": true, "ja4": true, "correlation": true, "session": true, "prefix": true, "asn": true}
+	seen := map[string]bool{}
+	for i, k := range sc.Keys {
+		if !valid[k] {
+			add(fmt.Sprintf("scoring.keys[%d]", i), "must be one of ip, ja4, correlation, session, prefix, asn (got %q)", k)
+		} else if seen[k] {
+			add(fmt.Sprintf("scoring.keys[%d]", i), "duplicate %q", k)
+		}
+		seen[k] = true
+	}
+	if sc.Enabled && len(sc.Keys) == 0 {
+		add("scoring.keys", "at least one key is required when scoring is enabled")
+	}
+	if sc.Windows.Short.D() != 60e9 {
+		add("scoring.windows.short", "only 60s is supported (60 one-second buckets)")
+	}
+	if sc.Windows.Long.D() != 1800e9 {
+		add("scoring.windows.long", "only 30m is supported (30 one-minute buckets)")
+	}
+	if sc.MaxEntries < 1000 || sc.MaxEntries > 10000000 {
+		add("scoring.max_entries", "must be between 1000 and 10000000")
+	}
+	if sc.QueueSize < 64 || sc.QueueSize > 1000000 {
+		add("scoring.queue_size", "must be between 64 and 1000000")
+	}
+	t := sc.Thresholds
+	if t.Challenge <= 0 || t.Challenge > t.Tarpit || t.Tarpit > t.Block || t.Block > 100 {
+		add("scoring.thresholds", "must satisfy 0 < challenge <= tarpit <= block <= 100")
+	}
+	w := sc.Weights
+	for name, v := range map[string]float64{
+		"probe_mutate_retry": w.ProbeMutateRetry, "payload_mutation": w.PayloadMutation, "error_feedback": w.ErrorFeedback,
+		"enumeration": w.Enumeration, "machine_cadence": w.MachineCadence, "decoy_hit": w.DecoyHit,
+	} {
+		if v < 0 || v > 100 {
+			add("scoring.weights."+name, "must be between 0 and 100")
+		}
+	}
+	if w.CrossIP < 0 || w.CrossIP > 1 {
+		add("scoring.weights.cross_ip", "must be between 0 and 1")
+	}
+	if sc.SharedIP.MinSessions < 2 || sc.SharedIP.MinUserAgents < 2 {
+		add("scoring.shared_ip", "min_sessions and min_user_agents must be at least 2")
+	}
+	if sc.SharedIP.IPOnlyCap < 0 || sc.SharedIP.IPOnlyCap >= sc.Thresholds.Block {
+		add("scoring.shared_ip.ip_only_cap", "must be at least 0 and below thresholds.block (mixed-user IPs must never be blocked on IP-only evidence)")
+	}
+	if sc.SessionCookie != "" && strings.ContainsAny(sc.SessionCookie, " ;,=") {
+		add("scoring.session_cookie", "invalid cookie name %q", sc.SessionCookie)
 	}
 }

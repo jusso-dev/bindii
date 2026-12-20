@@ -69,6 +69,7 @@ type Bindii struct {
 	log     *slog.Logger
 	trusted atomic.Pointer[[]netip.Prefix]
 	ident   *proxy.IdentityService
+	score   *proxy.ScoringService
 
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
@@ -120,6 +121,7 @@ func New(opts Options) (*Bindii, error) {
 	b.ident = ident
 	b.engine.SetResolver(ident.Func())
 	b.engine.SetHeaderStripper(ident.Strip())
+	b.score = proxy.NewScoringService(b.prov.Current().Config(), b.engine, proxy.SessionSalt(ident.Secret), log)
 	b.setTrusted(b.prov.Current().Config())
 
 	if rel != nil {
@@ -142,6 +144,7 @@ func New(opts Options) (*Bindii, error) {
 					b.engine.Apply(proxy.SettingsFromConfig(s.Config()))
 					b.setTrusted(s.Config())
 					b.ident.Apply(s.Config())
+					b.score.Apply(s.Config())
 				}
 			}
 		}()
@@ -191,5 +194,5 @@ func (b *Bindii) Close(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	return b.ident.Close(ctx)
+	return errors.Join(b.score.Close(ctx), b.ident.Close(ctx))
 }

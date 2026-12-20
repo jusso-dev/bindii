@@ -1,0 +1,745 @@
+package scoring
+
+import (
+	"container/list"
+	"hash/maphash"
+	"math"
+	"sort"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// KeyKind is an identity dimension behaviour is tracked under.
+type KeyKind uint8
+
+// Key kinds.
+const (
+	KeyIP KeyKind = iota + 1
+	KeyJA4
+	KeyCorrelation
+	KeySession
+	KeyPrefix
+	KeyASN
+)
+
+var keyKindNames = map[KeyKind]string{
+	KeyIP: "ip", KeyJA4: "ja4", KeyCorrelation: "correlation",
+	KeySession: "session", KeyPrefix: "prefix", KeyASN: "asn",
+}
+
+// String implements fmt.Stringer.
+func (k KeyKind) String() string {
+	if n, ok := keyKindNames[k]; ok {
+		return n
+	}
+	return "unknown"
+}
+
+// ParseKeyKind maps a configuration name to a KeyKind.
+func ParseKeyKind(s string) (KeyKind, bool) {
+	for k, n := range keyKindNames {
+		if n == s {
+			return k, true
+		}
+	}
+	return 0, false
+}
+
+// Key identifies one tracked entity.
+type Key struct {
+	Kind KeyKind
+	Val  string
+}
+
+// Window sizes.
+const (
+	shortBuckets = 60 // 1 second each
+	longBuckets  = 30 // 1 minute each
+	gapRing      = 64 // inter-arrival samples
+	recentRing   = 16 // last requests kept for sequence detectors
+	exactSetMax  = 32 // exact distinct items before switching to a sketch
+	sketchBits   = 512
+)
+
+// Bucket counts requests in one time slot.
+type Bucket struct {
+	slot     int64 // absolute slot number; stale buckets are ignored
+	Requests uint32
+	Errors   uint32 // 4xx/5xx
+	NotFound uint32
+	Client4x uint32
+	Server5x uint32
+	Decoy    uint32
+}
+
+// recent is a compact record of a recent request for sequence detectors.
+type recent struct {
+	at       int64 // unix nanos
+	pathHash uint64
+	sig      uint64
+	status   uint16
+	enc      EncodingFlags
+	method   uint8
+	ctHash   uint32
+	id       int64
+	asset    bool
+	html     bool
+}
+
+// Distinct counts distinct items: exactly up to exactSetMax, then with a
+// fixed-size linear counting sketch. Memory is bounded per entry.
+type Distinct struct {
+	exact  []uint64
+	sketch *[sketchBits / 64]uint64
+}
+
+// Add records a hashed item.
+func (d *Distinct) Add(h uint64) {
+	if d.sketch != nil {
+		i := h % sketchBits
+		d.sketch[i/64] |= 1 << (i % 64)
+		return
+	}
+	for _, x := range d.exact {
+		if x == h {
+			return
+		}
+	}
+	if len(d.exact) < exactSetMax {
+		d.exact = append(d.exact, h)
+		return
+	}
+	d.sketch = new([sketchBits / 64]uint64)
+	for _, x := range d.exact {
+		i := x % sketchBits
+		d.sketch[i/64] |= 1 << (i % 64)
+	}
+	d.exact = nil
+	d.Add(h)
+}
+
+// Count estimates the number of distinct items.
+func (d *Distinct) Count() int {
+	if d.sketch == nil {
+		return len(d.exact)
+	}
+	return sketchCount(d.sketch)
+}
+
+func sketchCount(sk *[sketchBits / 64]uint64) int {
+	zeros := 0
+	for _, w := range sk {
+		zeros += 64 - popcount(w)
+	}
+	if zeros == 0 {
+		return sketchBits * 4 // saturated; far above any threshold
+	}
+	m := float64(sketchBits)
+	return int(math.Round(-m * math.Log(float64(zeros)/m)))
+}
+
+// unionCount estimates |a ∪ b| without allocating on the exact path.
+func unionCount(a, b *Distinct) int {
+	if a.sketch == nil && b.sketch == nil {
+		n := len(a.exact)
+		for _, x := range b.exact {
+			dup := false
+			for _, y := range a.exact {
+				if x == y {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				n++
+			}
+		}
+		return n
+	}
+	var sk [sketchBits / 64]uint64
+	for _, d := range []*Distinct{a, b} {
+		if d.sketch != nil {
+			for i, w := range d.sketch {
+				sk[i] |= w
+			}
+			continue
+		}
+		for _, x := range d.exact {
+			i := x % sketchBits
+			sk[i/64] |= 1 << (i % 64)
+		}
+	}
+	return sketchCount(&sk)
+}
+
+func popcount(x uint64) int {
+	n := 0
+	for x != 0 {
+		x &= x - 1
+		n++
+	}
+	return n
+}
+
+// distinctWindow keeps two generations so counts cover roughly the short
+// window without unbounded growth.
+type distinctWindow struct {
+	cur, prev Distinct
+	gen       int64
+}
+
+func (w *distinctWindow) add(h uint64, gen int64) {
+	switch {
+	case gen == w.gen:
+		w.cur.Add(h)
+	case gen == w.gen-1:
+		// A late event from the previous minute (overlapping requests
+		// complete out of order): record it there; never move backwards.
+		w.prev.Add(h)
+	case gen < w.gen-1:
+		// Older than both generations: outside the window, ignore.
+	default:
+		if gen == w.gen+1 {
+			w.prev = w.cur
+		} else {
+			w.prev = Distinct{}
+		}
+		w.cur = Distinct{}
+		w.gen = gen
+		w.cur.Add(h)
+	}
+}
+
+// count returns distinct items over the current and previous generation,
+// which covers at least the last minute and at most the last two.
+func (w *distinctWindow) count(gen int64) int {
+	switch gen - w.gen {
+	case 0:
+		return unionCount(&w.cur, &w.prev)
+	case 1:
+		return w.cur.Count()
+	default:
+		return 0
+	}
+}
+
+// Window is the per-key behavioural state.
+type Window struct {
+	short [shortBuckets]Bucket
+	long  [longBuckets]Bucket
+
+	paths     distinctWindow
+	sigs      distinctWindow
+	queryKeys distinctWindow
+	ips       distinctWindow
+	sessions  distinctWindow // established sessions only (see Event.SessionEstablished)
+	allSess   distinctWindow // every session key, for the churn guard
+	uas       distinctWindow
+	estUAs    distinctWindow // user agents seen with established sessions
+	notFound  distinctWindow // distinct paths that returned 404
+
+	gaps    [gapRing]int64 // inter-arrival nanos
+	gapAt   [gapRing]int64 // when each gap ended
+	gapN    int
+	recent  [recentRing]recent
+	recentN int
+
+	// Rolling detector state (short window semantics via decay).
+	retryLoops     float64 // probe-mutate-retry transitions
+	encodingShifts float64 // encoding changes between failures
+	seqWalk        float64 // sequential id steps
+	lastDecay      int64
+
+	FirstSeen int64
+	LastSeen  int64
+}
+
+// Summary is a read-only snapshot of a Window used by detectors.
+type Summary struct {
+	Key            Key
+	ShortRequests  int // last 60 s
+	ShortErrors    int
+	ShortNotFound  int
+	Short4xx       int
+	Short5xx       int
+	ShortDecoy     int
+	LongRequests   int // last 30 min
+	LongErrors     int
+	DistinctPaths  int
+	DistinctSigs   int
+	DistinctQKeys  int
+	DistinctIPs    int
+	DistinctSess   int // distinct established sessions
+	DistinctUAs    int
+	DistinctEstUAs int // user agents seen with established sessions
+	Distinct404    int
+	RetryLoops     float64
+	EncodingShifts float64
+	SeqWalk        float64
+	Gaps           []time.Duration // recent inter-arrival gaps, oldest first
+	Recent         []RecentRequest // recent requests, oldest first
+	gapBuf         [gapRing]time.Duration
+	recentBuf      [recentRing]RecentRequest
+	FirstSeen      time.Time
+	LastSeen       time.Time
+}
+
+// RecentRequest is a recent request as seen by detectors.
+type RecentRequest struct {
+	At       time.Time
+	PathHash uint64
+	Sig      uint64
+	Status   int
+	Encoding EncodingFlags
+	Asset    bool
+	HTML     bool
+}
+
+// shortGen is the distinct-set generation (one per minute).
+func shortGen(nanos int64) int64 { return nanos / int64(time.Minute) }
+
+const decayHalfLife = 60 * time.Second
+
+func (w *Window) decay(now int64) {
+	if w.lastDecay == 0 {
+		w.lastDecay = now
+		return
+	}
+	dt := now - w.lastDecay
+	if dt <= 0 {
+		return
+	}
+	f := math.Exp2(-float64(dt) / float64(decayHalfLife))
+	w.retryLoops *= f
+	w.encodingShifts *= f
+	w.seqWalk *= f
+	w.lastDecay = now
+}
+
+// bucket returns the bucket for slot, or nil when the ring position
+// already holds a newer slot (a late event older than the window).
+func (w *Window) bucket(b []Bucket, slot int64) *Bucket {
+	x := &b[int(slot%int64(len(b)))]
+	if x.slot > slot {
+		return nil
+	}
+	if x.slot != slot {
+		*x = Bucket{slot: slot}
+	}
+	return x
+}
+
+// observe folds an event into the window. methodCode and ctHash are small
+// hashes used for switching detection.
+func (w *Window) observe(ev *Event, now int64, seed maphash.Seed) {
+	w.decay(now)
+	if w.FirstSeen == 0 {
+		w.FirstSeen = now
+	}
+	// Events can arrive slightly out of order (concurrent responses
+	// complete in any order). Time never moves backwards for a window: a
+	// late event is folded in without rewinding LastSeen or adding a gap.
+	if w.LastSeen != 0 && now > w.LastSeen {
+		w.gaps[w.gapN%gapRing] = now - w.LastSeen
+		w.gapAt[w.gapN%gapRing] = now
+		w.gapN++
+	}
+	if now > w.LastSeen {
+		w.LastSeen = now
+	}
+
+	isErr := ev.Status >= 400
+	for _, b := range []*Bucket{w.bucket(w.short[:], now/int64(time.Second)), w.bucket(w.long[:], now/int64(time.Minute))} {
+		if b == nil {
+			continue
+		}
+		b.Requests++
+		if isErr {
+			b.Errors++
+		}
+		switch {
+		case ev.Status == 404:
+			b.NotFound++
+			b.Client4x++
+		case ev.Status >= 400 && ev.Status < 500:
+			b.Client4x++
+		case ev.Status >= 500:
+			b.Server5x++
+		}
+		if ev.Decoy {
+			b.Decoy++
+		}
+	}
+
+	gen := shortGen(now)
+	ph := maphash.String(seed, ev.Method+" "+ev.Path)
+	w.paths.add(ph, gen)
+	w.sigs.add(ev.PayloadHash^ph, gen)
+	for _, k := range ev.QueryKeys {
+		w.queryKeys.add(maphash.String(seed, k), gen)
+	}
+	if ev.Client.IP.IsValid() {
+		b := ev.Client.IP.As16()
+		w.ips.add(maphash.Bytes(seed, b[:]), gen)
+	}
+	if ev.SessionKey != "" {
+		h := maphash.String(seed, ev.SessionKey)
+		w.allSess.add(h, gen)
+		if ev.SessionEstablished {
+			w.sessions.add(h, gen)
+		}
+	}
+	if ev.Client.UserAgent != "" {
+		ua := maphash.String(seed, ev.Client.UserAgent)
+		w.uas.add(ua, gen)
+		if ev.SessionEstablished {
+			w.estUAs.add(ua, gen)
+		}
+	}
+	if ev.Status == 404 {
+		w.notFound.add(ph, gen)
+	}
+
+	cur := recent{
+		at: now, pathHash: ph, sig: ev.PayloadSig, status: uint16(min(ev.Status, 999)), enc: ev.Encoding,
+		method: methodCode(ev.Method), ctHash: uint32(maphash.String(seed, ev.ContentType)),
+		id: ev.IDValue, asset: ev.IsAsset, html: ev.AcceptsHTML,
+	}
+	if w.recentN > 0 {
+		prev := w.recent[(w.recentN-1)%recentRing]
+		gap := time.Duration(now - prev.at)
+		if gap < 0 {
+			gap = -gap // late event: still a near-simultaneous transition
+		}
+		// Probe-mutate-retry: previous attempt failed and the next targets
+		// the same endpoint with a materially different payload, quickly.
+		if prev.status >= 400 && prev.pathHash == cur.pathHash && gap <= retryGap && SignaturesDiffer(prev.sig, cur.sig) {
+			w.retryLoops++
+		}
+		// Error-feedback chasing: after a failure the client changes how
+		// it encodes or structures the payload.
+		if prev.status >= 400 && gap <= retryGap {
+			if prev.enc != cur.enc || prev.method != cur.method || (prev.ctHash != cur.ctHash && cur.ctHash != 0) {
+				w.encodingShifts++
+			}
+		}
+		// Sequential id walk on the same templated endpoint.
+		if prev.pathHash == cur.pathHash && prev.id != 0 && cur.id != 0 {
+			if d := cur.id - prev.id; d == 1 || d == -1 {
+				w.seqWalk++
+			}
+		}
+	}
+	w.recent[w.recentN%recentRing] = cur
+	w.recentN++
+}
+
+// retryGap is the longest gap between a failure and a retry that counts as
+// part of an automated loop.
+const retryGap = 10 * time.Second
+
+func methodCode(m string) uint8 {
+	switch m {
+	case "GET":
+		return 1
+	case "POST":
+		return 2
+	case "PUT":
+		return 3
+	case "DELETE":
+		return 4
+	case "PATCH":
+		return 5
+	case "HEAD":
+		return 6
+	case "OPTIONS":
+		return 7
+	}
+	return 8
+}
+
+func (w *Window) summary(k Key, now int64) Summary {
+	s := Summary{Key: k, FirstSeen: time.Unix(0, w.FirstSeen), LastSeen: time.Unix(0, w.LastSeen)}
+	sec := now / int64(time.Second)
+	for i := range w.short {
+		b := &w.short[i]
+		if b.slot > sec-shortBuckets && b.slot <= sec {
+			s.ShortRequests += int(b.Requests)
+			s.ShortErrors += int(b.Errors)
+			s.ShortNotFound += int(b.NotFound)
+			s.Short4xx += int(b.Client4x)
+			s.Short5xx += int(b.Server5x)
+			s.ShortDecoy += int(b.Decoy)
+		}
+	}
+	mn := now / int64(time.Minute)
+	for i := range w.long {
+		b := &w.long[i]
+		if b.slot > mn-longBuckets && b.slot <= mn {
+			s.LongRequests += int(b.Requests)
+			s.LongErrors += int(b.Errors)
+		}
+	}
+	gen := shortGen(now)
+	s.DistinctPaths = w.paths.count(gen)
+	s.DistinctSigs = w.sigs.count(gen)
+	s.DistinctQKeys = w.queryKeys.count(gen)
+	s.DistinctIPs = w.ips.count(gen)
+	s.DistinctSess = w.sessions.count(gen)
+	s.DistinctUAs = w.uas.count(gen)
+	s.DistinctEstUAs = w.estUAs.count(gen)
+	s.Distinct404 = w.notFound.count(gen)
+
+	f := 1.0
+	if w.lastDecay != 0 && now > w.lastDecay {
+		f = math.Exp2(-float64(now-w.lastDecay) / float64(decayHalfLife))
+	}
+	s.RetryLoops = w.retryLoops * f
+	s.EncodingShifts = w.encodingShifts * f
+	s.SeqWalk = w.seqWalk * f
+
+	return s
+}
+
+// fill copies gaps and recent requests into the summary's own buffers.
+// Only gaps from the last minute count, so an old burst does not keep a
+// client looking machine-fast.
+func (w *Window) fill(s *Summary, now int64) {
+	n := min(w.gapN, gapRing)
+	s.Gaps = s.gapBuf[:0]
+	cutoff := now - int64(time.Minute)
+	for i := w.gapN - n; i < w.gapN; i++ {
+		if w.gapAt[i%gapRing] < cutoff {
+			continue // only gaps that ended in the last minute count
+		}
+		s.Gaps = append(s.Gaps, time.Duration(w.gaps[i%gapRing]))
+	}
+	rn := min(w.recentN, recentRing)
+	s.Recent = s.recentBuf[:0]
+	for i := w.recentN - rn; i < w.recentN; i++ {
+		r := w.recent[i%recentRing]
+		if r.at < cutoff {
+			continue
+		}
+		s.Recent = append(s.Recent, RecentRequest{At: time.Unix(0, r.at), PathHash: r.pathHash, Sig: r.sig, Status: int(r.status), Encoding: r.enc, Asset: r.asset, HTML: r.html})
+	}
+}
+
+// approxWindowBytes is a conservative upper bound on a Window's footprint,
+// including map and list overhead, measured at the worst case (every exact
+// distinct set just below the sketch switch, in both generations, about
+// 10 KB), plus a share of the established-session set. TestStoreMemoryBound checks it.
+const approxWindowBytes = 11 * 1024
+
+// StoreOptions configure a Store.
+type StoreOptions struct {
+	// MaxSessionsPerIP stops new session keys being created for an IP that
+	// already carries this many distinct sessions in the short window, so
+	// one client churning session tokens cannot flush the store. Zero
+	// means 64.
+	MaxSessionsPerIP int
+	MaxEntries       int           // hard cap on tracked keys
+	MaxMemory        int64         // bytes; caps MaxEntries further
+	IdleTTL          time.Duration // entries idle longer are swept
+	Shards           int
+}
+
+// StoreStats are counters for metrics.
+type StoreStats struct {
+	Entries   int
+	Evictions uint64
+	Expired   uint64
+	ByKind    map[KeyKind]int
+}
+
+// MemStore is the sharded, bounded, LRU state store.
+type MemStore struct {
+	maxSessPerIP int
+	shards       []*shard
+	perShard     int
+	idle         time.Duration
+	seed         maphash.Seed
+	evictions    atomic.Uint64
+	expired      atomic.Uint64
+	now          func() time.Time
+}
+
+type shard struct {
+	mu  sync.Mutex
+	m   map[Key]*list.Element
+	lru *list.List // front = most recent
+}
+
+type entry struct {
+	key Key
+	w   Window
+}
+
+// NewStore returns a store bounded by both MaxEntries and MaxMemory.
+func NewStore(o StoreOptions) *MemStore {
+	if o.Shards <= 0 {
+		o.Shards = 64
+	}
+	limit := o.MaxEntries
+	if o.MaxMemory > 0 {
+		if byMem := int(o.MaxMemory / approxWindowBytes); limit <= 0 || byMem < limit {
+			limit = byMem
+		}
+	}
+	if limit < o.Shards {
+		limit = o.Shards
+	}
+	if o.IdleTTL <= 0 {
+		o.IdleTTL = 30 * time.Minute
+	}
+	if o.MaxSessionsPerIP <= 0 {
+		o.MaxSessionsPerIP = 64
+	}
+	s := &MemStore{maxSessPerIP: o.MaxSessionsPerIP, perShard: limit / o.Shards, idle: o.IdleTTL, seed: maphash.MakeSeed(), now: time.Now}
+	for i := 0; i < o.Shards; i++ {
+		s.shards = append(s.shards, &shard{m: map[Key]*list.Element{}, lru: list.New()})
+	}
+	return s
+}
+
+// Capacity returns the maximum number of entries.
+func (s *MemStore) Capacity() int { return s.perShard * len(s.shards) }
+
+func (s *MemStore) shardFor(k Key) *shard {
+	h := maphash.String(s.seed, k.Val) ^ uint64(k.Kind)*0x9e3779b97f4a7c15
+	return s.shards[h%uint64(len(s.shards))]
+}
+
+// Observe folds an event into the window of each key. Keys are processed
+// in KeyKind order, so the IP window is updated before any session key.
+func (s *MemStore) Observe(ev *Event, keys []Key) {
+	now := ev.Time.UnixNano()
+	ipSessions := 0
+	for _, k := range keys {
+		if k.Val == "" {
+			continue
+		}
+		sh := s.shardFor(k)
+		sh.mu.Lock()
+		el, ok := sh.m[k]
+		if ok {
+			sh.lru.MoveToFront(el)
+		} else if k.Kind == KeySession && ipSessions >= s.maxSessPerIP {
+			// The IP is churning sessions: do not create more windows.
+			sh.mu.Unlock()
+			continue
+		} else {
+			for sh.lru.Len() >= s.perShard {
+				back := sh.lru.Back()
+				delete(sh.m, back.Value.(*entry).key)
+				sh.lru.Remove(back)
+				s.evictions.Add(1)
+			}
+			el = sh.lru.PushFront(&entry{key: k})
+			sh.m[k] = el
+		}
+		w := &el.Value.(*entry).w
+		w.observe(ev, now, s.seed)
+		if k.Kind == KeyIP {
+			ipSessions = w.allSess.count(shortGen(now))
+		}
+		sh.mu.Unlock()
+	}
+}
+
+// Get returns a summary for k.
+func (s *MemStore) Get(k Key) (Summary, bool) {
+	return s.GetAt(k, s.now())
+}
+
+// GetAt returns a summary for k as of t.
+func (s *MemStore) GetAt(k Key, t time.Time) (Summary, bool) {
+	var out Summary
+	ok := s.GetInto(k, t, &out)
+	return out, ok
+}
+
+// GetInto fills out with the summary for k as of t, reusing its buffers.
+func (s *MemStore) GetInto(k Key, t time.Time, out *Summary) bool {
+	sh := s.shardFor(k)
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	el, ok := sh.m[k]
+	if !ok {
+		return false
+	}
+	w := &el.Value.(*entry).w
+	now := t.UnixNano()
+	*out = w.summary(k, now)
+	w.fill(out, now)
+	return true
+}
+
+// Len returns the number of tracked keys.
+func (s *MemStore) Len() int {
+	n := 0
+	for _, sh := range s.shards {
+		sh.mu.Lock()
+		n += len(sh.m)
+		sh.mu.Unlock()
+	}
+	return n
+}
+
+// Stats returns store counters.
+func (s *MemStore) Stats() StoreStats {
+	st := StoreStats{Evictions: s.evictions.Load(), Expired: s.expired.Load(), ByKind: map[KeyKind]int{}}
+	for _, sh := range s.shards {
+		sh.mu.Lock()
+		for k := range sh.m {
+			st.ByKind[k.Kind]++
+		}
+		st.Entries += len(sh.m)
+		sh.mu.Unlock()
+	}
+	return st
+}
+
+// Sweep removes entries idle longer than the idle TTL. Because each shard
+// is in LRU order, the sweep stops at the first live entry.
+func (s *MemStore) Sweep(now time.Time) int {
+	cutoff := now.Add(-s.idle).UnixNano()
+	removed := 0
+	for _, sh := range s.shards {
+		sh.mu.Lock()
+		for {
+			back := sh.lru.Back()
+			if back == nil || back.Value.(*entry).w.LastSeen >= cutoff {
+				break
+			}
+			delete(sh.m, back.Value.(*entry).key)
+			sh.lru.Remove(back)
+			removed++
+		}
+		sh.mu.Unlock()
+	}
+	s.expired.Add(uint64(removed))
+	return removed
+}
+
+// Top returns up to n keys of the given kind with the most requests in the
+// short window. Used by the admin API.
+func (s *MemStore) Top(kind KeyKind, n int) []Summary {
+	now := s.now().UnixNano()
+	var out []Summary
+	for _, sh := range s.shards {
+		sh.mu.Lock()
+		for k, el := range sh.m {
+			if k.Kind == kind {
+				out = append(out, el.Value.(*entry).w.summary(k, now))
+			}
+		}
+		sh.mu.Unlock()
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ShortRequests > out[j].ShortRequests })
+	if len(out) > n {
+		out = out[:n]
+	}
+	return out
+}
