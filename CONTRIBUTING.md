@@ -4,7 +4,7 @@ Thanks for helping. Bindii is a security tool, so correctness, small dependencie
 
 ## Getting started
 
-1. Install Go (the version in `go.mod` or newer).
+1. Install Go 1.27 or newer (the version in `go.mod`).
 2. Install the tools CI uses:
 
    ```sh

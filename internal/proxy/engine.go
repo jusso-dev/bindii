@@ -124,6 +124,7 @@ type Engine struct {
 	stages     atomic.Pointer[[]Stage]
 	observers  atomic.Pointer[[]Observer]
 	resolver   atomic.Pointer[Resolver]
+	strip      atomic.Pointer[func(*http.Request)]
 	responders sync.Map // ActionKind -> Responder
 	breaker    *breaker
 	limiter    *logging.ErrorLimiter
@@ -194,6 +195,16 @@ func (e *Engine) SetResolver(r Resolver) {
 	}
 }
 
+// SetHeaderStripper registers a function that removes headers which must
+// never be forwarded (for example a load balancer's JA4 header). It runs on
+// every request after identity resolution, including when inspection is
+// skipped.
+func (e *Engine) SetHeaderStripper(f func(*http.Request)) {
+	if f != nil {
+		e.strip.Store(&f)
+	}
+}
+
 // SetResponder registers how an enforced action kind is answered.
 func (e *Engine) SetResponder(k ActionKind, r Responder) { e.responders.Store(k, r) }
 
@@ -261,6 +272,9 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request, next http.Handler
 		e.resolve(r, rc)
 	}
 
+	if f := e.strip.Load(); f != nil {
+		(*f)(r)
+	}
 	r = r.WithContext(context.WithValue(logging.WithRequestID(r.Context(), rc.RequestID), rcKey{}, rc.holder))
 	rc.Request = r
 

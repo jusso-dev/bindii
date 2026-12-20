@@ -17,6 +17,42 @@ type Config struct {
 	Proxy      Proxy      `yaml:"proxy"`
 	Inspection Inspection `yaml:"inspection"`
 	TLS        TLS        `yaml:"tls"`
+	Identity   Identity   `yaml:"identity"`
+}
+
+// Identity configures client identity resolution and enrichment.
+type Identity struct {
+	GeoIP              GeoIP  `yaml:"geoip"`
+	DatacenterASNsFile string `yaml:"datacenter_asns_file"`
+	TorExitsFile       string `yaml:"tor_exits_file"`
+	PrefixesFile       string `yaml:"prefixes_file"` // "CIDR ASN" per line
+	JA4Header          string `yaml:"ja4_header"`
+	// ForwardedHeaders lists, in priority order, the forwarding headers
+	// trusted proxies set: x_forwarded_for and/or forwarded.
+	ForwardedHeaders []string    `yaml:"forwarded_headers"`
+	Correlation      Correlation `yaml:"correlation"`
+	DebugCapture     bool        `yaml:"debug_capture"`
+	RefreshInterval  Duration    `yaml:"refresh_interval"` // enrichment file change checks
+}
+
+// GeoIP names optional MMDB databases.
+type GeoIP struct {
+	ASNDB     string `yaml:"asn_db"`
+	CountryDB string `yaml:"country_db"`
+}
+
+// Correlation configures the cross-IP correlation key.
+type Correlation struct {
+	IncludeUserAgent      bool     `yaml:"include_user_agent"`
+	IncludeAcceptLanguage bool     `yaml:"include_accept_language"`
+	SaltRotation          Duration `yaml:"salt_rotation"`
+	// SecretFile holds the per-deployment secret the daily salt is derived
+	// from. Replicas that share it produce the same correlation keys. When
+	// empty, Bindii creates "<state.data_dir>/correlation.secret" (0600).
+	SecretFile      string   `yaml:"secret_file"`
+	CommonThreshold int      `yaml:"common_threshold"` // distinct IPs
+	CommonWindow    Duration `yaml:"common_window"`
+	MaxKeys         int      `yaml:"max_keys"`
 }
 
 // Proxy configures the standalone reverse proxy.
@@ -95,6 +131,9 @@ type Server struct {
 	AdminListen     string   `yaml:"admin_listen"`
 	ShutdownTimeout Duration `yaml:"shutdown_timeout"`
 	TrustedProxies  []string `yaml:"trusted_proxies"`
+	// ProxyProtocol accepts PROXY protocol v1/v2 headers on the proxy
+	// listeners, only from trusted_proxies.
+	ProxyProtocol bool `yaml:"proxy_protocol"`
 }
 
 // Admin holds admin listener exposure settings.
@@ -185,6 +224,24 @@ func Defaults() Config {
 				HTTPListen: ":80",
 			},
 			MinVersion: "1.2",
+		},
+		Identity: Identity{
+			GeoIP: GeoIP{
+				ASNDB:     "/var/lib/bindii/geo/asn.mmdb",
+				CountryDB: "/var/lib/bindii/geo/country.mmdb",
+			},
+			DatacenterASNsFile: "/etc/bindii/lists/datacenter-asns.txt",
+			TorExitsFile:       "/var/lib/bindii/lists/tor-exit-nodes.txt",
+			ForwardedHeaders:   []string{"x_forwarded_for"},
+			Correlation: Correlation{
+				IncludeUserAgent:      true,
+				IncludeAcceptLanguage: true,
+				SaltRotation:          Duration(24 * 3600e9),
+				CommonThreshold:       50,
+				CommonWindow:          Duration(600e9),
+				MaxKeys:               100000,
+			},
+			RefreshInterval: Duration(60e9),
 		},
 	}
 }

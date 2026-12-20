@@ -34,13 +34,14 @@ type Server struct {
 	prov   config.Provider
 	log    *slog.Logger
 	engine *Engine
+	ident  *IdentityService
 	active *config.Config // configuration the router was built from
 	router atomic.Pointer[Router]
 	tlsMgr *TLSManager
 
-	// WrapListener wraps the raw TCP listener for the TLS listener, below
-	// crypto/tls. It is the ClientHello capture hook.
-	WrapListener func(net.Listener) net.Listener
+	// Capture configures the identity capture listeners (ClientHello
+	// beneath crypto/tls, first client bytes above it, PROXY protocol).
+	Capture identity.CaptureOptions
 	// ConnContext is passed to every http.Server so per-connection data
 	// (such as TLS fingerprints) can reach handlers.
 	ConnContext func(ctx context.Context, c net.Conn) context.Context
@@ -60,19 +61,37 @@ func NewServer(prov config.Provider, engine *Engine, log *slog.Logger) (*Server,
 		log = slog.Default()
 	}
 	s := &Server{
-		prov:         prov,
-		log:          log.With("component", "proxy"),
-		engine:       engine,
-		failed:       make(chan error, 4),
-		WrapListener: func(ln net.Listener) net.Listener { return identity.NewHelloCaptureListener(ln) },
+		prov:        prov,
+		log:         log.With("component", "proxy"),
+		engine:      engine,
+		failed:      make(chan error, 4),
+		ConnContext: identity.ConnContext,
 	}
 	cfg := prov.Current().Config()
+	trusted, err := ParseTrusted(cfg.Server.TrustedProxies)
+	if err != nil {
+		return nil, err
+	}
+	pp := &atomic.Bool{}
+	pp.Store(cfg.Server.ProxyProtocol)
+	s.Capture = identity.CaptureOptions{
+		ProxyProtocol: pp,
+		Trusted:       identity.NewTrustSet(trusted),
+		DebugCapture:  cfg.Identity.DebugCapture,
+	}
 	r, err := s.buildRouter(cfg)
 	if err != nil {
 		return nil, err
 	}
 	s.router.Store(r)
 	s.active = cfg
+	ident, err := NewIdentityService(cfg, log)
+	if err != nil {
+		return nil, err
+	}
+	s.ident = ident
+	engine.SetResolver(ident.Func())
+	engine.SetHeaderStripper(ident.Strip())
 	if cfg.TLS.Enabled {
 		m, err := NewTLSManager(cfg.TLS)
 		if err != nil {
@@ -202,10 +221,11 @@ func (s *Server) listen(ctx context.Context, lc *net.ListenConfig, addr string, 
 		return fmt.Errorf("listen %s: %w", addr, err)
 	}
 	if tlsCfg != nil {
-		if s.WrapListener != nil {
-			ln = s.WrapListener(ln)
-		}
-		ln = tls.NewListener(ln, tlsCfg)
+		// ClientHello capture sits beneath crypto/tls and HTTP/2 or
+		// HTTP/1 header capture above it.
+		ln = identity.NewTLSPlainCaptureListener(tls.NewListener(identity.NewHelloCaptureListener(ln, s.Capture), tlsCfg))
+	} else {
+		ln = identity.NewPlainCaptureListener(ln, s.Capture)
 	}
 	srv := &http.Server{
 		Handler:           h,
@@ -238,6 +258,13 @@ func (s *Server) listen(ctx context.Context, lc *net.ListenConfig, addr string, 
 }
 
 func (s *Server) reload(cfg *config.Config) {
+	s.ident.Apply(cfg)
+	// Listeners share these, so a proxy removed from trusted_proxies stops
+	// being able to set PROXY headers on the next connection.
+	if trusted, err := ParseTrusted(cfg.Server.TrustedProxies); err == nil {
+		s.Capture.Trusted.Store(trusted)
+	}
+	s.Capture.ProxyProtocol.Store(cfg.Server.ProxyProtocol)
 	if s.tlsMgr != nil {
 		if err := s.tlsMgr.Reload(cfg.TLS); err != nil {
 			s.log.Error("certificate reload failed, keeping previous certificates", "error", err.Error())
@@ -308,6 +335,9 @@ func (s *Server) Stop(ctx context.Context) error {
 	}
 	if r := s.router.Load(); r != nil {
 		r.CloseIdle()
+	}
+	if err := s.ident.Close(ctx); err != nil {
+		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }

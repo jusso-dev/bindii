@@ -67,6 +67,7 @@ func Validate(c *Config) Errors {
 
 	validateProxy(c, add)
 	validateTLS(c, add)
+	validateIdentity(c, add)
 
 	if c.State.DataDir == "" {
 		add("state.data_dir", "must not be empty")
@@ -257,5 +258,51 @@ func validateTLS(c *Config, add func(path, format string, args ...any)) {
 		} else if t.ACME.HTTPListen == c.Server.Listen && !strings.HasSuffix(t.ACME.HTTPListen, ":0") {
 			add("tls.acme.http_listen", "must differ from server.listen")
 		}
+	}
+}
+
+func validateIdentity(c *Config, add func(path, format string, args ...any)) {
+	id := c.Identity
+	if h := id.JA4Header; h != "" {
+		for _, r := range h {
+			if r != '-' && (r < '0' || r > '9') && (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') {
+				add("identity.ja4_header", "invalid header name %q", h)
+				break
+			}
+		}
+		if len(c.Server.TrustedProxies) == 0 {
+			add("identity.ja4_header", "requires server.trusted_proxies (the header is only accepted from trusted proxies)")
+		}
+	}
+	if c.Server.ProxyProtocol && len(c.Server.TrustedProxies) == 0 {
+		add("server.proxy_protocol", "requires server.trusted_proxies (PROXY headers are only accepted from trusted proxies)")
+	}
+	if len(id.ForwardedHeaders) == 0 {
+		add("identity.forwarded_headers", "must list at least one of x_forwarded_for, forwarded")
+	}
+	seenFH := map[string]bool{}
+	for i, h := range id.ForwardedHeaders {
+		if h != "x_forwarded_for" && h != "forwarded" {
+			add(fmt.Sprintf("identity.forwarded_headers[%d]", i), "must be x_forwarded_for or forwarded (got %q)", h)
+		} else if seenFH[h] {
+			add(fmt.Sprintf("identity.forwarded_headers[%d]", i), "duplicate %q", h)
+		}
+		seenFH[h] = true
+	}
+	co := id.Correlation
+	if co.SaltRotation.D() < 3600e9 {
+		add("identity.correlation.salt_rotation", "must be at least 1h")
+	}
+	if co.CommonThreshold < 0 || co.CommonThreshold > 1000 {
+		add("identity.correlation.common_threshold", "must be between 0 (disabled) and 1000")
+	}
+	if co.CommonWindow.D() <= 0 {
+		add("identity.correlation.common_window", "must be greater than zero")
+	}
+	if co.MaxKeys < 1000 || co.MaxKeys > 10000000 {
+		add("identity.correlation.max_keys", "must be between 1000 and 10000000")
+	}
+	if id.RefreshInterval.D() < 1e9 {
+		add("identity.refresh_interval", "must be at least 1s")
 	}
 }

@@ -165,3 +165,58 @@ func BenchmarkMiddlewareAllow(b *testing.B) {
 		h.ServeHTTP(rec, req)
 	}
 }
+
+func TestIdentityInEmbeddedMode(t *testing.T) {
+	c := DefaultConfig()
+	c.Server.TrustedProxies = []string{"192.0.2.0/24"}
+	c.Identity.GeoIP.ASNDB, c.Identity.GeoIP.CountryDB = "", ""
+	b, err := New(Options{Config: &c, Logger: quiet(), UpstreamIsLocal: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Close(context.Background()) }()
+	var got string
+	var key string
+	b.Engine().AddObserver(proxy.ObserverFunc(func(rc *proxy.RequestContext) { got = rc.Client.IP.String(); key = rc.Client.CorrelationKey }))
+	h := b.Handler(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	req := httptest.NewRequest(http.MethodGet, "/", nil) // RemoteAddr 192.0.2.1
+	req.Header.Set("X-Forwarded-For", "198.51.100.5")
+	h.ServeHTTP(httptest.NewRecorder(), req)
+	if got != "198.51.100.5" || len(key) != 16 {
+		t.Fatalf("ip %q key %q", got, key)
+	}
+}
+
+func TestEmbeddedModeWritesNoSecret(t *testing.T) {
+	dir := t.TempDir()
+	c := DefaultConfig()
+	c.State.DataDir = dir
+	b, err := New(Options{Config: &c, Logger: quiet(), UpstreamIsLocal: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = b.Close(context.Background())
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Fatalf("middleware wrote %d files to the data dir", len(entries))
+	}
+}
+
+func TestSharedSecretKeysAgree(t *testing.T) {
+	keyFor := func() string {
+		c := DefaultConfig()
+		b, err := New(Options{Config: &c, Logger: quiet(), UpstreamIsLocal: true, CorrelationSecret: []byte("shared-deployment-secret")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = b.Close(context.Background()) }()
+		var key string
+		b.Engine().AddObserver(proxy.ObserverFunc(func(rc *proxy.RequestContext) { key = rc.Client.CorrelationKey }))
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set("User-Agent", "curl/8.11.1")
+		b.Handler(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).ServeHTTP(httptest.NewRecorder(), req)
+		return key
+	}
+	if a, b := keyFor(), keyFor(); a == "" || a != b {
+		t.Fatalf("replicas disagree: %q %q", a, b)
+	}
+}

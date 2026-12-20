@@ -29,6 +29,8 @@ linters:
         - serialize
         - marshaling
         - canceled
+        # MaxMind database field names.
+        - organization
     revive:
       rules:
         - name: exported

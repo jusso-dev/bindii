@@ -32,12 +32,13 @@ Bindii watches the configuration file's directory (so editor renames and Kuberne
 Not every key can change while running. Keys that are applied on reload today:
 
 - `logging.level`, `mode`
-- `upstream.*`, `server.trusted_proxies`
+- `upstream.*`, `server.trusted_proxies`, `server.proxy_protocol`
 - `proxy.routes`, `proxy.max_request_body_inspect`, `proxy.response_header_timeout`, `proxy.idle_conn_timeout`
 - `inspection.*`
+- `identity.ja4_header`, `identity.forwarded_headers`, `identity.correlation.include_user_agent`, `identity.correlation.include_accept_language`; enrichment files reload when they change
 - `tls.certificates`, `tls.min_version`
 
-Other keys (listeners, `tls.enabled`, ACME, `proxy.h2c`, `proxy.redirect_http`, shutdown timeout, log format and file) need a restart. When a reload changes one of them, Bindii logs a warning listing the keys. See [proxy.md](proxy.md) for the proxy, inspection and TLS settings.
+Other keys (listeners, `tls.enabled`, ACME, `proxy.h2c`, `proxy.redirect_http`, shutdown timeout, log format and file) need a restart. When a reload changes one of them, Bindii logs a warning listing the keys. See [proxy.md](proxy.md) for the proxy, inspection and TLS settings and [identity.md](identity.md) for identity, enrichment and correlation.
 
 YAML anchors and aliases work. Merge keys (`<<:`) are not supported by the strict schema check and are reported as errors.
 
@@ -49,6 +50,7 @@ YAML anchors and aliases work. Merge keys (`<<:`) are not supported by the stric
 | `server.admin_listen` | `127.0.0.1:9876` | Admin and metrics listener. Non-loopback requires `admin.allow_remote: true` and `admin.tls` |
 | `server.shutdown_timeout` | `15s` | Drain deadline on `SIGINT`/`SIGTERM`. Exit code 1 if exceeded |
 | `server.trusted_proxies` | `[]` | CIDRs or addresses allowed to set forwarding headers |
+| `server.proxy_protocol` | `false` | Accept PROXY protocol v1/v2 from trusted proxies |
 | `admin.allow_remote` | `false` | Opt-in for a non-loopback admin listener |
 | `admin.tls.cert_file`, `admin.tls.key_file` | empty | Admin TLS. When set, the admin listener serves HTTPS and the key pair must load at startup. Required off loopback |
 | `upstream.url` | `http://127.0.0.1:3000` | `http` or `https` with a host |

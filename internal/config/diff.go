@@ -8,7 +8,10 @@ import (
 // hotReloadable lists dotted keys whose changes take effect without a
 // restart. Later features add to this list as they subscribe to reloads.
 var hotReloadable = map[string]bool{
-	"mode":                           true,
+	"mode":                true,
+	"identity.ja4_header": true,
+	"identity.correlation.include_user_agent":      true,
+	"identity.correlation.include_accept_language": true,
 	"logging.level":                  true,
 	"upstream":                       true,
 	"proxy.routes":                   true,

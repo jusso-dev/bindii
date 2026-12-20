@@ -1,6 +1,6 @@
 module github.com/jusso-dev/bindii/pkg/middleware/echoadapter
 
-go 1.26.0
+go 1.27.0
 
 require (
 	github.com/jusso-dev/bindii v0.0.0-20261220133710-fcb4e7c92776
@@ -12,6 +12,7 @@ require (
 	github.com/labstack/gommon v0.5.0 // indirect
 	github.com/mattn/go-colorable v0.1.15 // indirect
 	github.com/mattn/go-isatty v0.0.22 // indirect
+	github.com/oschwald/maxminddb-golang/v2 v2.10.0 // indirect
 	github.com/valyala/bytebufferpool v1.0.0 // indirect
 	github.com/valyala/fasttemplate v1.2.2 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect

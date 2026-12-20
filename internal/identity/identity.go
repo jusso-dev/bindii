@@ -1,17 +1,32 @@
-// Package identity resolves client identity: IP, TLS and HTTP/2 fingerprints
-// and network enrichment.
+// Package identity resolves client identity: IP, TLS and HTTP/2 fingerprints,
+// header fingerprints, network enrichment and a cross-IP correlation key.
 package identity
 
 import (
-	"net"
 	"net/netip"
 )
 
 // Client is the resolved identity of the party sending a request. Fields
 // that could not be determined keep their zero value.
 type Client struct {
-	IP       netip.Addr
-	IPSource string // "remote_addr" | "x_forwarded_for" | "forwarded" | "proxy_protocol"
+	IP             netip.Addr
+	IPSource       string // "remote_addr" | "x_forwarded_for" | "forwarded" | "proxy_protocol"
+	JA4            string // e.g. t13d1516h2_8daaf6152771_e5627efa2ab1
+	JA4Raw         string // only when identity.debug_capture is enabled
+	H2Fingerprint  string // 12 hex chars of SHA-256 over the HTTP/2 fingerprint
+	HeaderFP       string // 12 hex chars of SHA-256 over header names, order and version
+	UserAgent      string // truncated to 256 bytes
+	ASN            uint32
+	ASNOrg         string
+	Country        string       // ISO 3166-1 alpha-2
+	Prefix         netip.Prefix // announced prefix if known, else /24 (IPv4) or /48 (IPv6)
+	IsDatacenter   bool
+	IsTorExit      bool
+	CorrelationKey string // stable, salted key for cross-IP correlation
+	// CommonKey reports that the correlation key is shared by many distinct
+	// IPs (typically a popular browser), so correlation signals must carry
+	// less weight.
+	CommonKey bool
 }
 
 // IP source values.
@@ -22,23 +37,39 @@ const (
 	SourceProxyProtocol = "proxy_protocol"
 )
 
+// MaxUserAgent bounds the stored User-Agent.
+const MaxUserAgent = 256
+
 // FromRemoteAddr returns a Client keyed by the TCP peer address only.
 func FromRemoteAddr(remoteAddr string) Client {
 	ap, err := netip.ParseAddrPort(remoteAddr)
 	if err != nil {
 		return Client{}
 	}
-	return Client{IP: ap.Addr().Unmap(), IPSource: SourceRemoteAddr}
+	ip := ap.Addr().Unmap()
+	return Client{IP: ip, IPSource: SourceRemoteAddr, Prefix: DefaultPrefix(ip)}
 }
 
-// HelloCaptureListener is the hook point for capturing TLS ClientHello
-// bytes beneath crypto/tls. It currently passes connections through
-// unchanged; ClientHello capture is added with TLS fingerprinting.
-type HelloCaptureListener struct {
-	net.Listener
+// DefaultPrefix is /24 for IPv4 and /48 for IPv6.
+func DefaultPrefix(ip netip.Addr) netip.Prefix {
+	if !ip.IsValid() {
+		return netip.Prefix{}
+	}
+	bits := 48
+	if ip.Is4() {
+		bits = 24
+	}
+	p, _ := ip.Prefix(bits)
+	return p
 }
 
-// NewHelloCaptureListener wraps ln.
-func NewHelloCaptureListener(ln net.Listener) *HelloCaptureListener {
-	return &HelloCaptureListener{Listener: ln}
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	// Do not split a UTF-8 sequence.
+	for n > 0 && s[n]&0xc0 == 0x80 {
+		n--
+	}
+	return s[:n]
 }

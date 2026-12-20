@@ -27,7 +27,7 @@ feeds (Ed25519 signed) ──> scenarios and indicators
 ## Planned features
 
 - Standalone L7 reverse proxy and embeddable `net/http` middleware
-- Client identity from TLS and HTTP/2 fingerprints, ASN and correlation keys that follow clients across rotating IPs
+- Client identity from JA4 TLS and HTTP/2 fingerprints, ASN and correlation keys that follow clients across rotating IPs
 - Stateful behavioural scoring and declarative YAML scenarios for agentic attack patterns
 - Decoy routes, canary values and slow-drip tarpits
 - Shadow, canary and enforce rollout modes with allowlists and automatic rollback
@@ -51,7 +51,7 @@ Early development. The build roadmap is tracked in the issues:
 
 1. [#1 Project bootstrap, Go layout, config schema and CI pipeline](https://github.com/jusso-dev/bindii/issues/1)
 2. [#2 Core L7 reverse proxy and embeddable net/http middleware](https://github.com/jusso-dev/bindii/issues/2)
-3. [#3 Client identity, TLS and HTTP/2 fingerprinting layer](https://github.com/jusso-dev/bindii/issues/3)
+3. [#3 Client identity, TLS/JA4 and HTTP/2 fingerprinting layer](https://github.com/jusso-dev/bindii/issues/3)
 4. [#4 Stateful L7 behavioural scoring engine](https://github.com/jusso-dev/bindii/issues/4)
 5. [#5 Declarative YAML behavioural scenario engine and starter AOF ruleset](https://github.com/jusso-dev/bindii/issues/5)
 6. [#6 Deception, canary routes and adaptive tarpit engine](https://github.com/jusso-dev/bindii/issues/6)
@@ -83,4 +83,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Report security issues privately as desc
 
 ## Licence
 
-Apache-2.0. See [LICENSE](LICENSE).
+Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). Licensing decisions for third-party methods, including JA4, are recorded in [docs/licensing.md](docs/licensing.md).

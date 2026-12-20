@@ -53,6 +53,12 @@ type Options struct {
 	// X-Forwarded-* headers from peers outside server.trusted_proxies are
 	// removed before it runs, preventing client IP spoofing downstream.
 	UpstreamIsLocal bool
+	// CorrelationSecret is the per-deployment secret the correlation salt
+	// is derived from. Give every replica the same value so they agree on
+	// correlation keys. When empty, identity.correlation.secret_file is
+	// used if set; otherwise a per-process secret is used and nothing is
+	// written to disk.
+	CorrelationSecret []byte
 }
 
 // Bindii is an embedded Bindii instance.
@@ -62,6 +68,7 @@ type Bindii struct {
 	local   bool
 	log     *slog.Logger
 	trusted atomic.Pointer[[]netip.Prefix]
+	ident   *proxy.IdentityService
 
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
@@ -105,6 +112,14 @@ func New(opts Options) (*Bindii, error) {
 	}
 
 	b.engine = proxy.NewEngine(proxy.SettingsFromConfig(b.prov.Current().Config()), log)
+	ident, err := proxy.NewIdentityServiceWith(b.prov.Current().Config(), log, proxy.IdentityOptions{Secret: opts.CorrelationSecret, NoCreate: true})
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	b.ident = ident
+	b.engine.SetResolver(ident.Func())
+	b.engine.SetHeaderStripper(ident.Strip())
 	b.setTrusted(b.prov.Current().Config())
 
 	if rel != nil {
@@ -126,6 +141,7 @@ func New(opts Options) (*Bindii, error) {
 				case s := <-snaps:
 					b.engine.Apply(proxy.SettingsFromConfig(s.Config()))
 					b.setTrusted(s.Config())
+					b.ident.Apply(s.Config())
 				}
 			}
 		}()
@@ -164,15 +180,16 @@ func (b *Bindii) Handler(next http.Handler) http.Handler {
 	})
 }
 
-// Close stops configuration watching. In-flight requests are unaffected.
+// Close stops configuration watching and enrichment refresh. Call it after
+// the wrapped server has stopped handling requests.
 func (b *Bindii) Close(ctx context.Context) error {
 	b.once.Do(b.cancel)
 	done := make(chan struct{})
 	go func() { b.wg.Wait(); close(done) }()
 	select {
 	case <-done:
-		return nil
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+	return b.ident.Close(ctx)
 }
