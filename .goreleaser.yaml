@@ -64,6 +64,7 @@ builds:
 
 archives:
   - id: bindii
+    ids: [bindii]
     formats: [tar.gz]
     format_overrides:
       - goos: windows
@@ -73,6 +74,26 @@ archives:
       - LICENSE
       - NOTICE
       - README.md
+  - id: bouncers
+    ids: [bindii-bouncer-http, bindii-bouncer-cloud]
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    name_template: "bindii-bouncers_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - NOTICE
+      - docs/decisions.md
+  - id: bouncer-nft
+    ids: [bindii-bouncer-nft]
+    formats: [tar.gz]
+    name_template: "bindii-bouncer-nft_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - NOTICE
+      - docs/decisions.md
+      - docs/examples/bindii-bouncer-nft.service
 
 checksum:
   name_template: checksums.txt
