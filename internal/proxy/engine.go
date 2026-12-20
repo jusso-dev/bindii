@@ -1,0 +1,448 @@
+package proxy
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/jusso-dev/bindii/internal/config"
+	"github.com/jusso-dev/bindii/internal/identity"
+	"github.com/jusso-dev/bindii/internal/logging"
+)
+
+// Stage is one step of request inspection. Stages run in order on the
+// request goroutine and must honour ctx, whose deadline is the end of the
+// request's inspection budget: the engine cannot pre-empt a stage, so a
+// stage that ignores ctx delays the request until it returns (its result is
+// then discarded as over budget). Stages must not block on I/O.
+type Stage interface {
+	Name() string
+	// Process may annotate rc, or return an Action. Returning a non-nil
+	// error counts as an internal inspection error.
+	Process(ctx context.Context, rc *RequestContext) (Action, error)
+}
+
+// BodyStage is implemented by stages that inspect the request body. When
+// any active stage needs the body, the engine reads the bounded body prefix
+// before the inspection budget starts, so slow uploads do not count against
+// the budget. Stages that call InspectBody without declaring this pay for
+// the read inside the budget.
+type BodyStage interface {
+	NeedsBody() bool
+}
+
+// StageFunc adapts a function to Stage.
+type StageFunc struct {
+	N    string
+	F    func(ctx context.Context, rc *RequestContext) (Action, error)
+	Body bool // the stage reads the request body
+}
+
+// NeedsBody implements BodyStage.
+func (s StageFunc) NeedsBody() bool { return s.Body }
+
+// Name implements Stage.
+func (s StageFunc) Name() string { return s.N }
+
+// Process implements Stage.
+func (s StageFunc) Process(ctx context.Context, rc *RequestContext) (Action, error) {
+	return s.F(ctx, rc)
+}
+
+// Observer is notified after each response completes. Observers run on the
+// request goroutine and must be fast; heavy work belongs on a queue. They
+// must not retain rc after returning.
+type Observer interface {
+	Observe(rc *RequestContext)
+}
+
+// ObserverFunc adapts a function to Observer.
+type ObserverFunc func(rc *RequestContext)
+
+// Observe implements Observer.
+func (f ObserverFunc) Observe(rc *RequestContext) { f(rc) }
+
+// Responder writes the response for an enforced action.
+type Responder func(w http.ResponseWriter, r *http.Request, rc *RequestContext)
+
+// Resolver computes the client identity for a request.
+type Resolver func(r *http.Request) identity.Client
+
+// Settings are the reloadable inspection settings. A request uses the
+// settings that were current when it arrived.
+type Settings struct {
+	Budget         time.Duration
+	FailClosed     bool
+	MaxBodyInspect int64
+	ErrorThreshold int
+	Window         time.Duration
+	Cooldown       time.Duration
+	// Shadow records enforcing actions without applying them. It mirrors
+	// mode: shadow until the rollout gate takes over this decision.
+	Shadow bool
+}
+
+// SettingsFromConfig derives engine settings from configuration.
+func SettingsFromConfig(c *config.Config) Settings {
+	cb := c.Inspection.CircuitBreaker
+	return Settings{
+		Budget:         c.Inspection.Budget.D(),
+		FailClosed:     c.Inspection.FailMode == config.FailClosed,
+		MaxBodyInspect: int64(c.Proxy.MaxRequestBodyInspect),
+		ErrorThreshold: cb.ErrorThreshold,
+		Window:         cb.Window.D(),
+		Cooldown:       cb.Cooldown.D(),
+		Shadow:         c.Mode == config.ModeShadow,
+	}
+}
+
+// Stats are counters exposed for metrics.
+type Stats struct {
+	Requests         uint64
+	BudgetExceeded   uint64
+	InspectionErrors uint64
+	Panics           uint64
+	BreakerTrips     uint64
+	CircuitOpen      bool
+	Enforced         uint64
+	ShadowActions    uint64
+}
+
+// Engine is the request pipeline shared by the reverse proxy and the
+// embeddable middleware.
+type Engine struct {
+	log        *slog.Logger
+	settings   atomic.Pointer[Settings]
+	stages     atomic.Pointer[[]Stage]
+	observers  atomic.Pointer[[]Observer]
+	resolver   atomic.Pointer[Resolver]
+	responders sync.Map // ActionKind -> Responder
+	breaker    *breaker
+	limiter    *logging.ErrorLimiter
+	now        func() time.Time
+
+	requests, budgetExceeded, inspectErrs, panics, enforced, shadowActs atomic.Uint64
+
+	idPrefix  string
+	idCounter atomic.Uint64
+}
+
+// NewEngine returns an engine with the given settings and no stages.
+func NewEngine(s Settings, log *slog.Logger) *Engine {
+	if log == nil {
+		log = slog.Default()
+	}
+	e := &Engine{
+		log:     log.With("component", "pipeline"),
+		breaker: newBreaker(s.ErrorThreshold, s.Window, s.Cooldown),
+		limiter: logging.NewErrorLimiter(10 * time.Second),
+		now:     time.Now,
+	}
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	e.idPrefix = fmt.Sprintf("%08x", binary.BigEndian.Uint32(b[:]))
+	e.Apply(s)
+	e.SetStages(nil)
+	e.observers.Store(&[]Observer{})
+	r := Resolver(func(r *http.Request) identity.Client { return identity.FromRemoteAddr(r.RemoteAddr) })
+	e.resolver.Store(&r)
+	return e
+}
+
+// Apply swaps in new settings atomically.
+func (e *Engine) Apply(s Settings) {
+	if s.Budget <= 0 {
+		s.Budget = time.Millisecond
+	}
+	cp := s
+	e.settings.Store(&cp)
+	e.breaker.configure(s.ErrorThreshold, s.Window, s.Cooldown)
+}
+
+// Settings returns the current settings.
+func (e *Engine) Settings() Settings { return *e.settings.Load() }
+
+// SetStages replaces the inspection stages.
+func (e *Engine) SetStages(stages []Stage) {
+	cp := append([]Stage(nil), stages...)
+	e.stages.Store(&cp)
+}
+
+// AddObserver registers a post-response observer.
+func (e *Engine) AddObserver(o Observer) {
+	for {
+		old := e.observers.Load()
+		next := append(append([]Observer(nil), (*old)...), o)
+		if e.observers.CompareAndSwap(old, &next) {
+			return
+		}
+	}
+}
+
+// SetResolver replaces the client identity resolver.
+func (e *Engine) SetResolver(r Resolver) {
+	if r != nil {
+		e.resolver.Store(&r)
+	}
+}
+
+// SetResponder registers how an enforced action kind is answered.
+func (e *Engine) SetResponder(k ActionKind, r Responder) { e.responders.Store(k, r) }
+
+// Stats returns a snapshot of the counters.
+func (e *Engine) Stats() Stats {
+	return Stats{
+		Requests:         e.requests.Load(),
+		BudgetExceeded:   e.budgetExceeded.Load(),
+		InspectionErrors: e.inspectErrs.Load(),
+		Panics:           e.panics.Load(),
+		BreakerTrips:     e.breaker.trips.Load(),
+		CircuitOpen:      e.breaker.isOpen(e.now()),
+		Enforced:         e.enforced.Load(),
+		ShadowActions:    e.shadowActs.Load(),
+	}
+}
+
+type rcKey struct{}
+
+// FromContext returns the RequestContext for a request being handled by
+// the engine. It returns false once the request has completed, even if
+// ctx is still referenced elsewhere.
+func FromContext(ctx context.Context) (*RequestContext, bool) {
+	h, ok := ctx.Value(rcKey{}).(*rcHolder)
+	if !ok {
+		return nil, false
+	}
+	rc := h.rc.Load()
+	return rc, rc != nil
+}
+
+// Handler wraps next with the inspection pipeline.
+func (e *Engine) Handler(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		e.serve(w, r, next)
+	})
+}
+
+func (e *Engine) newRequestID() string {
+	n := e.idCounter.Add(1)
+	var b [24]byte
+	out := append(b[:0], e.idPrefix...)
+	out = strconv.AppendUint(out, n, 16)
+	return string(out)
+}
+
+func (e *Engine) serve(w http.ResponseWriter, r *http.Request, next http.Handler) {
+	s := e.settings.Load()
+	start := e.now()
+	e.requests.Add(1)
+
+	rc := acquireContext()
+	defer releaseContext(rc)
+	rc.ReceivedAt = start
+	rc.RequestID = e.newRequestID()
+	rc.Request = r
+	rc.maxBody = s.MaxBodyInspect
+	rc.holder = &rcHolder{}
+	rc.holder.rc.Store(rc)
+	if e.breaker.isOpen(start) {
+		// Identity resolution is part of inspection: skip it with the rest.
+		rc.Client = identity.FromRemoteAddr(r.RemoteAddr)
+		rc.BreakerOpen = true
+	} else {
+		e.resolve(r, rc)
+	}
+
+	r = r.WithContext(context.WithValue(logging.WithRequestID(r.Context(), rc.RequestID), rcKey{}, rc.holder))
+	rc.Request = r
+
+	e.inspect(r.Context(), s, rc)
+	r = rc.Request // a stage may have replaced the body
+
+	// The writer is allocated per request, not pooled, because frameworks
+	// (and handlers) may keep a reference to it after serve returns.
+	rw := &respWriter{w: w}
+
+	switch {
+	case errors.Is(rc.InspectErr, ErrClientBody):
+		rc.Applied = Action{Kind: ActionBlock, Status: http.StatusBadRequest, Reason: "bad_request_body"}
+		writeGeneric(rw, http.StatusBadRequest)
+	case (rc.BreakerOpen || rc.BudgetExceeded || rc.InspectErr != nil) && s.FailClosed:
+		rc.Applied = Action{Kind: ActionBlock, Status: http.StatusServiceUnavailable, Reason: "inspection_unavailable"}
+		writeGeneric(rw, http.StatusServiceUnavailable)
+	case rc.Intended.Kind.Enforcing() && !rc.Intended.Shadow && !s.Shadow:
+		rc.Applied = rc.Intended
+		e.enforced.Add(1)
+		e.respond(rw, r, rc)
+	default:
+		if rc.Intended.Kind.Enforcing() {
+			e.shadowActs.Add(1)
+			rc.Applied = Action{Kind: ActionLog, Reason: rc.Intended.Reason, Scenario: rc.Intended.Scenario, Shadow: true}
+		} else {
+			rc.Applied = rc.Intended
+		}
+		next.ServeHTTP(rw, r)
+	}
+
+	rc.resp = ResponseMeta{Status: rw.finalStatus(), Bytes: rw.bytes, Duration: e.now().Sub(start)}
+	if rw.bytes == 0 {
+		if sz, ok := w.(interface{ Size() int }); ok && sz.Size() > 0 {
+			rc.resp.Bytes = int64(sz.Size())
+		}
+	}
+	for _, o := range *e.observers.Load() {
+		e.observe(o, rc)
+	}
+}
+
+// resolve fills rc.Client. Resolvers parse attacker-controlled input, so a
+// panic is contained and counted as an internal error.
+func (e *Engine) resolve(r *http.Request, rc *RequestContext) {
+	defer func() {
+		if p := recover(); p != nil {
+			e.panics.Add(1)
+			rc.Client = identity.FromRemoteAddr(r.RemoteAddr)
+			err := fmt.Errorf("%w: resolver: %v", errStagePanic, p)
+			rc.InspectErr = err
+			e.internalError(err, "resolver")
+		}
+	}()
+	rc.Client = (*e.resolver.Load())(r)
+}
+
+func (e *Engine) internalError(err error, where string) {
+	e.inspectErrs.Add(1)
+	s := e.settings.Load()
+	if e.breaker.record(e.now()) {
+		e.log.Error("inspection circuit breaker opened; inspection skipped until cooldown ends",
+			"threshold", s.ErrorThreshold, "window", s.Window.String(), "cooldown", s.Cooldown.String())
+	} else if e.limiter.Allow("stage-error") {
+		e.log.Warn("inspection stage failed", "stage", where, "error", err.Error())
+	}
+}
+
+func (e *Engine) observe(o Observer, rc *RequestContext) {
+	defer func() {
+		if p := recover(); p != nil {
+			e.panics.Add(1)
+			if e.limiter.Allow("observer-panic") {
+				e.log.Error("observer panicked", "panic", fmt.Sprint(p))
+			}
+		}
+	}()
+	o.Observe(rc)
+}
+
+// inspect runs the stages within the budget. It never panics.
+func (e *Engine) inspect(ctx context.Context, s *Settings, rc *RequestContext) {
+	stages := *e.stages.Load()
+	if len(stages) == 0 || rc.BreakerOpen || rc.InspectErr != nil {
+		return
+	}
+	for _, st := range stages {
+		if bs, ok := st.(BodyStage); ok && bs.NeedsBody() {
+			if _, err := rc.InspectBody(); err != nil {
+				rc.InspectErr = err
+				return
+			}
+			break
+		}
+	}
+	// The budget starts after any body prefix read.
+	deadline := e.now().Add(s.Budget)
+	sctx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	for _, st := range stages {
+		a, err := e.runStage(sctx, st, rc)
+		overran := !e.now().Before(deadline)
+		// Classify by cause first, timing second.
+		switch {
+		case err == nil:
+		case errors.Is(err, ErrClientBody):
+			rc.InspectErr = err
+			return
+		case ctx.Err() != nil:
+			// The client went away; nothing to enforce and nothing to count.
+			rc.Intended = Action{}
+			return
+		case errors.Is(err, context.DeadlineExceeded):
+			// Exceeding the budget is a budget event, not an internal error.
+			overran = true
+		default:
+			// Fail open means allow: an internal error discards any action
+			// from earlier stages, as an overrun does.
+			rc.InspectErr = err
+			rc.Intended = Action{}
+			e.internalError(err, st.Name())
+			return
+		}
+		if overran {
+			rc.BudgetExceeded = true
+			e.budgetExceeded.Add(1)
+			if e.limiter.Allow("budget") {
+				e.log.Warn("inspection budget exceeded; remaining stages skipped", "stage", st.Name(), "budget", s.Budget.String())
+			}
+			// Results of an overrunning pass are not trusted: allow.
+			rc.Intended = Action{}
+			return
+		}
+		if a.Kind > rc.Intended.Kind {
+			rc.Intended = a
+		} else if a.Kind == rc.Intended.Kind && a.Kind != ActionAllow && rc.Intended.Shadow && !a.Shadow {
+			rc.Intended = a
+		}
+	}
+}
+
+// errStagePanic wraps recovered panics.
+var errStagePanic = errors.New("stage panicked")
+
+func (e *Engine) runStage(ctx context.Context, st Stage, rc *RequestContext) (a Action, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			e.panics.Add(1)
+			a = Action{}
+			err = fmt.Errorf("%w: %s: %v", errStagePanic, st.Name(), p)
+		}
+	}()
+	return st.Process(ctx, rc)
+}
+
+func (e *Engine) respond(w *respWriter, r *http.Request, rc *RequestContext) {
+	if v, ok := e.responders.Load(rc.Applied.Kind); ok {
+		defer func() {
+			if p := recover(); p != nil {
+				e.panics.Add(1)
+				e.internalError(fmt.Errorf("%w: responder: %v", errStagePanic, p), "responder")
+				if !w.wroteHeader && !w.hijacked {
+					writeGeneric(w, http.StatusForbidden)
+				}
+			}
+		}()
+		v.(Responder)(w, r, rc)
+		return
+	}
+	status := rc.Applied.Status
+	if status == 0 {
+		status = http.StatusForbidden
+	}
+	writeGeneric(w, status)
+}
+
+// writeGeneric writes a uniform body that reveals nothing about the reason.
+func writeGeneric(w http.ResponseWriter, status int) {
+	h := w.Header()
+	h.Set("Content-Type", "text/plain; charset=utf-8")
+	h.Set("Cache-Control", "no-store")
+	h.Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(status)
+	_, _ = w.Write([]byte(http.StatusText(status) + "\n"))
+}

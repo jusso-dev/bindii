@@ -1,0 +1,284 @@
+package proxy
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/netip"
+	"net/url"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/jusso-dev/bindii/internal/config"
+)
+
+// Router routes requests by host and path prefix to upstream reverse
+// proxies. It is immutable; reloads build a new Router.
+type Router struct {
+	routes     []*route
+	transports []*http.Transport
+}
+
+type route struct {
+	host     string // "" for any, "*.example.com" suffix form stored as ".example.com"
+	wildcard bool
+	prefix   string
+	proxy    *httputil.ReverseProxy
+}
+
+// RouterOptions configure a Router.
+type RouterOptions struct {
+	Routes                []config.Route
+	DefaultUpstream       string
+	ResponseHeaderTimeout time.Duration
+	IdleConnTimeout       time.Duration
+	TrustedProxies        []netip.Prefix
+	Log                   *slog.Logger
+	// ErrorObserver is told about upstream failures. Upstream errors are
+	// never inspection errors and never trip the breaker.
+	ErrorObserver func(r *http.Request, err error)
+}
+
+// NewRouter builds a router. With no routes every request goes to the
+// default upstream.
+func NewRouter(o RouterOptions) (*Router, error) {
+	if o.Log == nil {
+		o.Log = slog.Default()
+	}
+	routes := o.Routes
+	if len(routes) == 0 {
+		routes = []config.Route{{Host: "*", PathPrefix: "/", Upstream: o.DefaultUpstream}}
+	}
+	rt := &Router{}
+	cache := map[string]*http.Transport{}
+	for _, cr := range routes {
+		u, err := url.Parse(cr.Upstream)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return nil, fmt.Errorf("invalid upstream %q", cr.Upstream)
+		}
+		key := fmt.Sprintf("%s|%t", u.Scheme+"://"+u.Host, cr.H2C)
+		tr := cache[key]
+		if tr == nil {
+			tr = newTransport(o, cr.H2C)
+			cache[key] = tr
+			rt.transports = append(rt.transports, tr)
+		}
+		r := &route{prefix: cr.PathPrefix}
+		switch {
+		case cr.Host == "*" || cr.Host == "":
+		case strings.HasPrefix(cr.Host, "*."):
+			r.wildcard = true
+			r.host = strings.ToLower(cr.Host[1:])
+		default:
+			r.host = strings.ToLower(cr.Host)
+		}
+		r.proxy = newReverseProxy(u, tr, cr.PreserveHost, o)
+		rt.routes = append(rt.routes, r)
+	}
+	// Most specific first: exact host, wildcard host, any host; then the
+	// longest path prefix.
+	sort.SliceStable(rt.routes, func(i, j int) bool {
+		a, b := rt.routes[i], rt.routes[j]
+		if ra, rb := hostRank(a), hostRank(b); ra != rb {
+			return ra < rb
+		}
+		if a.wildcard && b.wildcard && len(a.host) != len(b.host) {
+			return len(a.host) > len(b.host)
+		}
+		return len(a.prefix) > len(b.prefix)
+	})
+	return rt, nil
+}
+
+func hostRank(r *route) int {
+	switch {
+	case r.host != "" && !r.wildcard:
+		return 0
+	case r.wildcard:
+		return 1
+	}
+	return 2
+}
+
+func newTransport(o RouterOptions, h2c bool) *http.Transport {
+	d := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+	tr := &http.Transport{
+		Proxy:                 nil, // never route upstream traffic through environment proxies
+		DialContext:           d.DialContext,
+		MaxIdleConns:          512,
+		MaxIdleConnsPerHost:   128,
+		IdleConnTimeout:       o.IdleConnTimeout,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: time.Second,
+		ResponseHeaderTimeout: o.ResponseHeaderTimeout,
+		ForceAttemptHTTP2:     true,
+		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
+	}
+	if h2c {
+		// The transport speaks only cleartext HTTP/2 to this upstream; with
+		// HTTP/1 also enabled Go would pick HTTP/1 for http:// URLs. HTTP/1
+		// Upgrade (WebSocket) cannot ride h2c, so WebSocket routes must not
+		// set h2c (documented in docs/proxy.md).
+		var p http.Protocols
+		p.SetUnencryptedHTTP2(true)
+		tr.Protocols = &p
+	}
+	return tr
+}
+
+func newReverseProxy(target *url.URL, tr *http.Transport, preserveHost bool, o RouterOptions) *httputil.ReverseProxy {
+	trusted := o.TrustedProxies
+	log := o.Log
+	return &httputil.ReverseProxy{
+		Transport: tr,
+		// Flush immediately for streaming responses (SSE, chunked) while
+		// letting ReverseProxy batch ordinary bodies.
+		FlushInterval: -1,
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(target)
+			if preserveHost {
+				pr.Out.Host = pr.In.Host
+			}
+			// Rewrite starts from a copy without Forwarded or X-Forwarded-*.
+			// Keep the inbound chain only from a trusted peer.
+			if PeerTrusted(pr.In.RemoteAddr, trusted) {
+				if v := pr.In.Header.Values("X-Forwarded-For"); len(v) > 0 {
+					pr.Out.Header["X-Forwarded-For"] = append([]string(nil), v...)
+				}
+				if v := pr.In.Header.Values("Forwarded"); len(v) > 0 {
+					pr.Out.Header["Forwarded"] = append([]string(nil), v...)
+				}
+				pr.SetXForwarded()
+				if v := pr.In.Header.Get("X-Forwarded-Proto"); v == "http" || v == "https" {
+					pr.Out.Header.Set("X-Forwarded-Proto", v)
+				}
+				if v := pr.In.Header.Get("X-Forwarded-Host"); v != "" {
+					pr.Out.Header.Set("X-Forwarded-Host", v)
+				}
+				return
+			}
+			pr.SetXForwarded()
+		},
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			if o.ErrorObserver != nil {
+				o.ErrorObserver(r, err)
+			}
+			status := http.StatusBadGateway
+			if isTimeout(err) {
+				status = http.StatusGatewayTimeout
+			}
+			if r.Context().Err() == nil {
+				log.Warn("upstream request failed", "component", "proxy", "upstream", target.Host, "method", r.Method, "error", err.Error())
+			}
+			writeGeneric(w, status)
+		},
+		ErrorLog: slog.NewLogLogger(log.With("component", "proxy").Handler(), slog.LevelWarn),
+	}
+}
+
+func isTimeout(err error) bool {
+	var ne net.Error
+	if ok := asNetError(err, &ne); ok && ne.Timeout() {
+		return true
+	}
+	return errors.Is(err, context.DeadlineExceeded)
+}
+
+// ServeHTTP routes the request.
+func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if p := rt.match(r); p != nil {
+		p.ServeHTTP(w, r)
+		return
+	}
+	writeGeneric(w, http.StatusNotFound)
+}
+
+func (rt *Router) match(r *http.Request) *httputil.ReverseProxy {
+	host := strings.ToLower(hostOnly(r.Host))
+	path := r.URL.Path
+	if path == "" {
+		path = "/"
+	}
+	for _, rr := range rt.routes {
+		switch {
+		case rr.host == "":
+		case rr.wildcard:
+			if !strings.HasSuffix(host, rr.host) || len(host) == len(rr.host) {
+				continue
+			}
+		default:
+			if host != rr.host {
+				continue
+			}
+		}
+		if prefixMatch(path, rr.prefix) {
+			return rr.proxy
+		}
+	}
+	return nil
+}
+
+// prefixMatch matches a path prefix on a segment boundary: "/v2" matches
+// "/v2" and "/v2/x" but not "/v20". A prefix ending in "/" matches any path
+// beneath it.
+func prefixMatch(path, prefix string) bool {
+	if !strings.HasPrefix(path, prefix) {
+		return false
+	}
+	if len(path) == len(prefix) || strings.HasSuffix(prefix, "/") {
+		return true
+	}
+	return path[len(prefix)] == '/'
+}
+
+// CloseIdle releases idle upstream connections. Called after a reload
+// replaces this router.
+func (rt *Router) CloseIdle() {
+	for _, t := range rt.transports {
+		t.CloseIdleConnections()
+	}
+}
+
+func hostOnly(h string) string {
+	if host, _, err := net.SplitHostPort(h); err == nil {
+		return host
+	}
+	return strings.Trim(h, "[]")
+}
+
+// PeerTrusted reports whether remoteAddr is inside one of the prefixes.
+func PeerTrusted(remoteAddr string, trusted []netip.Prefix) bool {
+	if len(trusted) == 0 {
+		return false
+	}
+	ap, err := netip.ParseAddrPort(remoteAddr)
+	if err != nil {
+		return false
+	}
+	a := ap.Addr().Unmap()
+	for _, p := range trusted {
+		if p.Contains(a) {
+			return true
+		}
+	}
+	return false
+}
+
+// ParseTrusted parses configured trusted proxy entries.
+func ParseTrusted(entries []string) ([]netip.Prefix, error) {
+	out := make([]netip.Prefix, 0, len(entries))
+	for _, e := range entries {
+		p, err := config.ParsePrefixOrAddr(e)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, nil
+}

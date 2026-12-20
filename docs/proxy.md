@@ -1,0 +1,131 @@
+# Reverse proxy and middleware
+
+Bindii runs one request pipeline in two shapes:
+
+1. **Standalone reverse proxy** (`bindii serve`): terminates or forwards HTTP(S) in front of upstream apps.
+2. **Embeddable middleware** (`pkg/middleware`): wraps a Go `net/http` handler in the same process.
+
+Both use the same `proxy.Engine`, so every detection stage is written once.
+
+## Pipeline
+
+Stages run in order on the request goroutine: identity, decision lookup, deception, behavioural scoring, scenarios and the rollout gate, then the request is forwarded. Later features register their stages; this release ships the engine with identity resolution only.
+
+- **Identity** is resolved first, under panic recovery, and is skipped (falling back to the TCP peer address) while the circuit breaker is open.
+- **Inspection budget** (`inspection.budget`, default `1ms`): every stage shares one deadline. If the budget is exceeded the remaining stages are skipped, any action from the overrunning pass is discarded, and the request is allowed (or answered with 503 under `fail_mode: closed`). The counter `bindii_inspection_budget_exceeded_total` increments.
+- **Stages must honour their context.** The engine cannot pre-empt a stage; a stage that ignores the deadline delays the request until it returns, and its result is discarded as over budget. Stages must not block on I/O. Stages that read the request body declare it, and the bounded body prefix is read before the budget starts so slow uploads do not count against it.
+- **Panics** in a stage are recovered, counted as internal errors, and handled according to `fail_mode`.
+- **Circuit breaker**: `error_threshold` internal errors within `window` open the breaker for `cooldown`. While open, inspection is skipped and traffic is forwarded (or answered with 503 under `fail_mode: closed`), and the gauge `bindii_circuit_open` is 1. Upstream errors are not inspection errors and never trip the breaker.
+- **Enforcement**: the strongest action from the stages is the intended action. In `mode: shadow` enforcing actions are recorded as shadow log entries and the request proceeds. Enforced responses use a generic body that does not reveal the reason.
+
+## Configuration
+
+```yaml
+proxy:
+  routes:
+    - host: "api.example.com"     # exact host, "*.example.com" or "*"
+      path_prefix: "/"
+      upstream: "http://127.0.0.1:3000"
+      preserve_host: false        # send the client's Host header upstream
+    - host: "*"
+      path_prefix: "/static/"
+      upstream: "http://127.0.0.1:3001"
+      h2c: false                  # HTTP/2 over cleartext to this upstream
+  max_request_body_inspect: 64KiB # buffer at most this much for inspection; the rest streams
+  response_header_timeout: 30s
+  idle_conn_timeout: 90s
+  h2c: false                      # accept HTTP/2 over cleartext on server.listen
+  redirect_http: false            # redirect server.listen to HTTPS when TLS is enabled
+inspection:
+  budget: 1ms
+  fail_mode: open                 # open | closed
+  circuit_breaker:
+    error_threshold: 20
+    window: 30s
+    cooldown: 60s
+tls:
+  enabled: false
+  listen: ":443"
+  certificates:
+    - cert_file: /etc/bindii/tls.crt
+      key_file: /etc/bindii/tls.key
+  acme:
+    enabled: false
+    email: ""
+    domains: []
+    cache_dir: "/var/lib/bindii/acme"
+    staging: false
+    http_listen: ":80"            # HTTP-01 challenges; everything else redirects to HTTPS
+  min_version: "1.2"
+```
+
+With no routes, every request goes to `upstream.url`. Route matching prefers an exact host, then the longest wildcard host, then any host; within a host the longest path prefix wins. Unmatched requests get a generic 404.
+
+## Forwarding headers
+
+`httputil.ReverseProxy` with `Rewrite` removes inbound `Forwarded` and `X-Forwarded-*` headers. Bindii keeps the inbound chain only when the TCP peer is inside `server.trusted_proxies`, then appends the peer address. Hop-by-hop headers (including any listed in `Connection`) are never forwarded. Request smuggling defences rely on Go's HTTP parser, which rejects conflicting `Content-Length` and `Transfer-Encoding`.
+
+## Timeouts
+
+| Setting | Value | Why |
+| --- | --- | --- |
+| `ReadHeaderTimeout` | 5 s | Slowloris protection |
+| `ReadTimeout` | 60 s | Bounds slow request bodies. Uploads that take longer than 60 s are cut off. Hijacked (WebSocket) connections are not affected because Go clears connection deadlines on hijack; `TestWebSocketOutlivesReadTimeout` covers this |
+| `WriteTimeout` | 0 | A write timeout would cut off server-sent events, long downloads and streaming APIs. WebSocket connections are hijacked and have deadlines cleared. Slow clients are bounded by the upstream and idle timeouts instead |
+| `IdleTimeout` | 120 s | Keep-alive reuse |
+| `MaxHeaderBytes` | 32 KiB | Header size limit |
+
+Upstream connections use `response_header_timeout` (capped by `upstream.timeout`) and `idle_conn_timeout`, and never use environment proxy settings.
+
+## Protocols
+
+- HTTP/1.1 and HTTP/2 (over TLS, negotiated with ALPN) from clients.
+- HTTP/2 to `https://` upstreams when they offer it; `h2c: true` per route for cleartext HTTP/2 upstreams. An `h2c` route speaks only HTTP/2, so do not set it on routes that carry WebSocket upgrades.
+- WebSocket and other `Upgrade` requests pass through.
+- `proxy.h2c: true` accepts cleartext HTTP/2 on `server.listen`; it is off by default.
+
+## TLS and ACME
+
+Static certificates are chosen per handshake by SNI and key type. ACME support is **experimental**: the wiring is unit tested but has not yet been exercised end to end against a live certificate authority. With `tls.acme.enabled`, `golang.org/x/crypto/acme/autocert` obtains certificates for `tls.acme.domains` with the HTTP-01 challenge on `tls.acme.http_listen` (which also redirects other requests to HTTPS) and the TLS-ALPN-01 challenge on the TLS listener. Certificates are cached in `tls.acme.cache_dir`. `staging: true` uses the Let's Encrypt staging directory.
+
+The TLS listener is wrapped by `identity.HelloCaptureListener` beneath `crypto/tls`; ClientHello fingerprinting hooks in there.
+
+## Hot reload
+
+Routes, upstreams, trusted proxies, inspection settings, body limit and timeouts, static certificates and the minimum TLS version reload without dropping connections. In-flight requests finish with the router they started with; new TLS handshakes use the new certificates. Listener addresses, `tls.enabled`, ACME settings, `proxy.h2c` and `proxy.redirect_http` need a restart, and Bindii logs a warning naming the keys.
+
+## Embedding
+
+```go
+b, err := middleware.New(middleware.Options{
+    ConfigPath:      "/etc/bindii/bindii.yaml", // or Config: &cfg
+    UpstreamIsLocal: true,                      // the wrapped handler serves requests itself
+})
+if err != nil {
+    log.Fatal(err)
+}
+defer b.Close(context.Background())
+
+mux := http.NewServeMux()
+http.ListenAndServe(":8080", b.Handler(mux))
+```
+
+`Handler` has the shape `func(http.Handler) http.Handler`, so it works with Chi (`r.Use(b.Handler)`) directly. The wrapped `http.ResponseWriter` keeps `http.Flusher`, `http.Hijacker` and `io.ReaderFrom`, and supports `http.ResponseController`.
+
+Gin and Echo adapters live in separate Go modules so the core module does not pull in those frameworks:
+
+```go
+import "github.com/jusso-dev/bindii/pkg/middleware/ginadapter"
+r := gin.New()
+r.Use(ginadapter.New(b))
+
+import "github.com/jusso-dev/bindii/pkg/middleware/echoadapter"
+e := echo.New()
+e.Use(echoadapter.New(b))
+```
+
+When `UpstreamIsLocal` is false, the wrapped handler is assumed to forward requests elsewhere, so forwarding headers from untrusted peers are removed before it runs.
+
+## Performance
+
+`BenchmarkEngineAllow` and `BenchmarkMiddlewareAllow` measure the pipeline fast path. `BenchmarkProxyAllow` proxies a GET to a local upstream and reports the added p50 and p99 latency against a direct request. On an Apple M-series host the fast path is about 230 ns and 7 allocations per request, with added p99 latency of about 0.2 ms, well inside the 2 ms target. Under concurrency, `test/bench/loadtest.sh` (oha, 32 connections, about 23k requests per second on the same host) measured added p50 of about 1.05 ms and added p99 of about 0.77 ms against a direct request. CI runs the benchmarks and the load test as a non-blocking job and uploads the results.

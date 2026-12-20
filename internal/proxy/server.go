@@ -1,0 +1,322 @@
+package proxy
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/jusso-dev/bindii/internal/config"
+	"github.com/jusso-dev/bindii/internal/identity"
+)
+
+// Server timeouts. WriteTimeout is deliberately zero: a non-zero write
+// timeout would cut off long-lived streams (server-sent events, large
+// downloads, gRPC streaming), and WebSocket connections are hijacked and
+// have their deadlines cleared anyway. Slow readers are bounded by the
+// upstream and idle timeouts instead.
+const (
+	readHeaderTimeout = 5 * time.Second
+	readTimeout       = 60 * time.Second
+	idleTimeout       = 120 * time.Second
+	maxHeaderBytes    = 32 << 10
+)
+
+// Server is the standalone reverse proxy. It implements the lifecycle
+// Component and Failer interfaces.
+type Server struct {
+	prov   config.Provider
+	log    *slog.Logger
+	engine *Engine
+	active *config.Config // configuration the router was built from
+	router atomic.Pointer[Router]
+	tlsMgr *TLSManager
+
+	// WrapListener wraps the raw TCP listener for the TLS listener, below
+	// crypto/tls. It is the ClientHello capture hook.
+	WrapListener func(net.Listener) net.Listener
+	// ConnContext is passed to every http.Server so per-connection data
+	// (such as TLS fingerprints) can reach handlers.
+	ConnContext func(ctx context.Context, c net.Conn) context.Context
+
+	servers []*http.Server
+	lns     []net.Listener
+	wg      sync.WaitGroup
+	failed  chan error
+	stop    context.CancelFunc
+
+	upstreamErrors atomic.Uint64
+}
+
+// NewServer builds the proxy from the current configuration.
+func NewServer(prov config.Provider, engine *Engine, log *slog.Logger) (*Server, error) {
+	if log == nil {
+		log = slog.Default()
+	}
+	s := &Server{
+		prov:         prov,
+		log:          log.With("component", "proxy"),
+		engine:       engine,
+		failed:       make(chan error, 4),
+		WrapListener: func(ln net.Listener) net.Listener { return identity.NewHelloCaptureListener(ln) },
+	}
+	cfg := prov.Current().Config()
+	r, err := s.buildRouter(cfg)
+	if err != nil {
+		return nil, err
+	}
+	s.router.Store(r)
+	s.active = cfg
+	if cfg.TLS.Enabled {
+		m, err := NewTLSManager(cfg.TLS)
+		if err != nil {
+			return nil, err
+		}
+		s.tlsMgr = m
+	}
+	return s, nil
+}
+
+func (s *Server) buildRouter(cfg *config.Config) (*Router, error) {
+	trusted, err := ParseTrusted(cfg.Server.TrustedProxies)
+	if err != nil {
+		return nil, err
+	}
+	return NewRouter(RouterOptions{
+		Routes:                cfg.Proxy.Routes,
+		DefaultUpstream:       cfg.Upstream.URL,
+		ResponseHeaderTimeout: min(cfg.Proxy.ResponseHeaderTimeout.D(), cfg.Upstream.Timeout.D()),
+		IdleConnTimeout:       cfg.Proxy.IdleConnTimeout.D(),
+		TrustedProxies:        trusted,
+		Log:                   s.log,
+		ErrorObserver:         func(*http.Request, error) { s.upstreamErrors.Add(1) },
+	})
+}
+
+// Engine returns the request pipeline.
+func (s *Server) Engine() *Engine { return s.engine }
+
+// UpstreamErrors returns the number of failed upstream requests.
+func (s *Server) UpstreamErrors() uint64 { return s.upstreamErrors.Load() }
+
+// Name implements lifecycle.Component.
+func (s *Server) Name() string { return "proxy" }
+
+// Failed implements lifecycle.Failer.
+func (s *Server) Failed() <-chan error { return s.failed }
+
+// Handler returns the full proxy handler: pipeline plus router. The router
+// is resolved per request so reloads apply to new requests while in-flight
+// requests keep the router they started with.
+func (s *Server) Handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Capture the router on entry so a reload during a slow upload does
+		// not retarget a request that has already started.
+		s.engine.serve(w, r, s.router.Load())
+	})
+}
+
+// Addrs returns the bound listener addresses (after Start).
+func (s *Server) Addrs() []net.Addr {
+	out := make([]net.Addr, 0, len(s.lns))
+	for _, ln := range s.lns {
+		out = append(out, ln.Addr())
+	}
+	return out
+}
+
+// Start binds listeners and begins serving.
+func (s *Server) Start(ctx context.Context) error {
+	cfg := s.prov.Current().Config()
+	h := s.Handler()
+	var lc net.ListenConfig
+
+	runCtx, cancel := context.WithCancel(context.Background())
+	s.stop = cancel
+
+	// Plain listener on server.listen.
+	plain := h
+	if cfg.TLS.Enabled && cfg.Proxy.RedirectHTTP {
+		_, port, _ := net.SplitHostPort(cfg.TLS.Listen)
+		plain = RedirectHTTPS(port)
+	}
+	if s.tlsMgr != nil {
+		plain = s.tlsMgr.ACMEHandler(plain)
+	}
+	var protos http.Protocols
+	protos.SetHTTP1(true)
+	if cfg.Proxy.H2C {
+		protos.SetUnencryptedHTTP2(true)
+	}
+	if err := s.listen(ctx, &lc, cfg.Server.Listen, plain, &protos, nil); err != nil {
+		s.closeAll()
+		return err
+	}
+
+	if cfg.TLS.Enabled {
+		var tp http.Protocols
+		tp.SetHTTP1(true)
+		tp.SetHTTP2(true)
+		tlsCfg := s.tlsMgr.Config([]string{"h2", "http/1.1"})
+		if err := s.listen(ctx, &lc, cfg.TLS.Listen, h, &tp, tlsCfg); err != nil {
+			s.closeAll()
+			return err
+		}
+		if cfg.TLS.ACME.Enabled && cfg.TLS.ACME.HTTPListen != cfg.Server.Listen {
+			_, port, _ := net.SplitHostPort(cfg.TLS.Listen)
+			var hp http.Protocols
+			hp.SetHTTP1(true)
+			if err := s.listen(ctx, &lc, cfg.TLS.ACME.HTTPListen, s.tlsMgr.ACMEHandler(RedirectHTTPS(port)), &hp, nil); err != nil {
+				s.closeAll()
+				return err
+			}
+		}
+	}
+
+	snaps, unsub := s.prov.Subscribe()
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		defer unsub()
+		for {
+			select {
+			case <-runCtx.Done():
+				return
+			case snap := <-snaps:
+				s.reload(snap.Config())
+			}
+		}
+	}()
+	return nil
+}
+
+func (s *Server) listen(ctx context.Context, lc *net.ListenConfig, addr string, h http.Handler, protos *http.Protocols, tlsCfg *tls.Config) error {
+	ln, err := lc.Listen(ctx, "tcp", addr)
+	if err != nil {
+		return fmt.Errorf("listen %s: %w", addr, err)
+	}
+	if tlsCfg != nil {
+		if s.WrapListener != nil {
+			ln = s.WrapListener(ln)
+		}
+		ln = tls.NewListener(ln, tlsCfg)
+	}
+	srv := &http.Server{
+		Handler:           h,
+		ReadHeaderTimeout: readHeaderTimeout,
+		ReadTimeout:       readTimeout,
+		WriteTimeout:      0,
+		IdleTimeout:       idleTimeout,
+		MaxHeaderBytes:    maxHeaderBytes,
+		Protocols:         protos,
+		TLSConfig:         tlsCfg,
+		ConnContext:       s.ConnContext,
+		// TLS handshake noise from scanners is common, so server errors log
+		// at warn and are rate limited by the handler's level filtering.
+		ErrorLog: slog.NewLogLogger(s.log.Handler(), slog.LevelWarn),
+	}
+	s.servers = append(s.servers, srv)
+	s.lns = append(s.lns, ln)
+	s.log.Info("listening", "addr", ln.Addr().String(), "tls", tlsCfg != nil)
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			select {
+			case s.failed <- fmt.Errorf("serve %s: %w", ln.Addr(), err):
+			default:
+			}
+		}
+	}()
+	return nil
+}
+
+func (s *Server) reload(cfg *config.Config) {
+	if s.tlsMgr != nil {
+		if err := s.tlsMgr.Reload(cfg.TLS); err != nil {
+			s.log.Error("certificate reload failed, keeping previous certificates", "error", err.Error())
+		}
+	}
+	if !routerChanged(s.active, cfg) {
+		s.engine.Apply(SettingsFromConfig(cfg))
+		s.log.Info("proxy configuration applied")
+		return
+	}
+	r, err := s.buildRouter(cfg)
+	if err != nil {
+		s.log.Error("route reload failed, keeping previous routes", "error", err.Error())
+	} else {
+		s.active = cfg
+		old := s.router.Swap(r)
+		// Idle connections of the old router are released; in-flight
+		// requests finish on their existing connections.
+		go func() {
+			time.Sleep(time.Second)
+			old.CloseIdle()
+		}()
+	}
+	s.engine.Apply(SettingsFromConfig(cfg))
+	s.log.Info("proxy configuration applied")
+}
+
+// routerChanged reports whether any key the router depends on changed, so
+// unrelated reloads keep warm upstream connections.
+func routerChanged(a, b *config.Config) bool {
+	for _, k := range config.ChangedKeys(a, b) {
+		for _, p := range []string{"upstream.", "proxy.routes", "proxy.response_header_timeout", "proxy.idle_conn_timeout", "server.trusted_proxies"} {
+			if k == p || len(k) > len(p) && k[:len(p)] == p {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Stop stops accepting connections and drains in-flight requests.
+func (s *Server) Stop(ctx context.Context) error {
+	if s.stop != nil {
+		s.stop()
+	}
+	var errs []error
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for _, srv := range s.servers {
+		wg.Add(1)
+		go func(srv *http.Server) {
+			defer wg.Done()
+			if err := srv.Shutdown(ctx); err != nil {
+				_ = srv.Close()
+				mu.Lock()
+				errs = append(errs, err)
+				mu.Unlock()
+			}
+		}(srv)
+	}
+	wg.Wait()
+	done := make(chan struct{})
+	go func() { s.wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		errs = append(errs, ctx.Err())
+	}
+	if r := s.router.Load(); r != nil {
+		r.CloseIdle()
+	}
+	return errors.Join(errs...)
+}
+
+func (s *Server) closeAll() {
+	if s.stop != nil {
+		s.stop()
+	}
+	for _, ln := range s.lns {
+		_ = ln.Close()
+	}
+}

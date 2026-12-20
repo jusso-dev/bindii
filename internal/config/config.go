@@ -8,12 +8,85 @@ package config
 
 // Config is the full Bindii configuration. Later features extend it.
 type Config struct {
-	Server   Server   `yaml:"server"`
-	Admin    Admin    `yaml:"admin"`
-	Upstream Upstream `yaml:"upstream"`
-	Mode     string   `yaml:"mode"`
-	Logging  Logging  `yaml:"logging"`
-	State    State    `yaml:"state"`
+	Server     Server     `yaml:"server"`
+	Admin      Admin      `yaml:"admin"`
+	Upstream   Upstream   `yaml:"upstream"`
+	Mode       string     `yaml:"mode"`
+	Logging    Logging    `yaml:"logging"`
+	State      State      `yaml:"state"`
+	Proxy      Proxy      `yaml:"proxy"`
+	Inspection Inspection `yaml:"inspection"`
+	TLS        TLS        `yaml:"tls"`
+}
+
+// Proxy configures the standalone reverse proxy.
+type Proxy struct {
+	// Routes map host and path prefix to upstreams. When empty, every
+	// request goes to upstream.url.
+	Routes                []Route  `yaml:"routes"`
+	MaxRequestBodyInspect ByteSize `yaml:"max_request_body_inspect"`
+	ResponseHeaderTimeout Duration `yaml:"response_header_timeout"`
+	IdleConnTimeout       Duration `yaml:"idle_conn_timeout"`
+	// H2C accepts HTTP/2 over cleartext on server.listen.
+	H2C bool `yaml:"h2c"`
+	// RedirectHTTP sends plain HTTP requests on server.listen to HTTPS when
+	// TLS is enabled.
+	RedirectHTTP bool `yaml:"redirect_http"`
+}
+
+// Route maps requests to an upstream.
+type Route struct {
+	Host         string `yaml:"host"`        // exact host, "*.example.com" or "*"
+	PathPrefix   string `yaml:"path_prefix"` // must start with "/"
+	Upstream     string `yaml:"upstream"`
+	PreserveHost bool   `yaml:"preserve_host"`
+	// H2C speaks HTTP/2 over cleartext to an http:// upstream.
+	H2C bool `yaml:"h2c"`
+}
+
+// Inspection configures the shared request pipeline.
+type Inspection struct {
+	Budget         Duration       `yaml:"budget"`
+	FailMode       string         `yaml:"fail_mode"`
+	CircuitBreaker CircuitBreaker `yaml:"circuit_breaker"`
+}
+
+// CircuitBreaker trips inspection off after repeated internal errors.
+type CircuitBreaker struct {
+	ErrorThreshold int      `yaml:"error_threshold"`
+	Window         Duration `yaml:"window"`
+	Cooldown       Duration `yaml:"cooldown"`
+}
+
+// Fail modes.
+const (
+	FailOpen   = "open"
+	FailClosed = "closed"
+)
+
+// TLS configures TLS termination for the proxy.
+type TLS struct {
+	Enabled      bool          `yaml:"enabled"`
+	Listen       string        `yaml:"listen"`
+	Certificates []Certificate `yaml:"certificates"`
+	ACME         ACME          `yaml:"acme"`
+	MinVersion   string        `yaml:"min_version"`
+}
+
+// Certificate is a PEM certificate and key pair on disk.
+type Certificate struct {
+	CertFile string `yaml:"cert_file"`
+	KeyFile  string `yaml:"key_file"`
+}
+
+// ACME configures automatic certificates with the HTTP-01 challenge.
+type ACME struct {
+	Enabled    bool     `yaml:"enabled"`
+	Email      string   `yaml:"email"`
+	Domains    []string `yaml:"domains"`
+	CacheDir   string   `yaml:"cache_dir"`
+	Staging    bool     `yaml:"staging"`
+	HTTPListen string   `yaml:"http_listen"` // challenge and redirect listener
 }
 
 // Server holds listener settings.
@@ -87,6 +160,31 @@ func Defaults() Config {
 		State: State{
 			DataDir:     "/var/lib/bindii",
 			MaxMemoryMB: 256,
+		},
+		Proxy: Proxy{
+			Routes:                []Route{},
+			MaxRequestBodyInspect: 64 << 10,
+			ResponseHeaderTimeout: Duration(30e9),
+			IdleConnTimeout:       Duration(90e9),
+		},
+		Inspection: Inspection{
+			Budget:   Duration(1e6),
+			FailMode: FailOpen,
+			CircuitBreaker: CircuitBreaker{
+				ErrorThreshold: 20,
+				Window:         Duration(30e9),
+				Cooldown:       Duration(60e9),
+			},
+		},
+		TLS: TLS{
+			Listen:       ":443",
+			Certificates: []Certificate{},
+			ACME: ACME{
+				Domains:    []string{},
+				CacheDir:   "/var/lib/bindii/acme",
+				HTTPListen: ":80",
+			},
+			MinVersion: "1.2",
 		},
 	}
 }

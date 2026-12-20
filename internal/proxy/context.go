@@ -1,0 +1,180 @@
+package proxy
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/jusso-dev/bindii/internal/identity"
+)
+
+// ActionKind is the outcome an inspection stage asks for.
+type ActionKind int
+
+// Action kinds, ordered by severity.
+const (
+	ActionAllow ActionKind = iota
+	ActionLog
+	ActionChallenge
+	ActionTarpit
+	ActionBlock
+)
+
+var actionNames = [...]string{"allow", "log", "challenge", "tarpit", "block"}
+
+// String implements fmt.Stringer.
+func (k ActionKind) String() string {
+	if k < 0 || int(k) >= len(actionNames) {
+		return "unknown"
+	}
+	return actionNames[k]
+}
+
+// ParseActionKind maps a name to an ActionKind.
+func ParseActionKind(s string) (ActionKind, bool) {
+	for i, n := range actionNames {
+		if n == s {
+			return ActionKind(i), true
+		}
+	}
+	return ActionAllow, false
+}
+
+// Enforcing reports whether the action changes the response for the client.
+func (k ActionKind) Enforcing() bool { return k >= ActionChallenge }
+
+// Action is a decision about the current request.
+type Action struct {
+	Kind     ActionKind
+	Status   int
+	Reason   string
+	Scenario string
+	Duration time.Duration
+	Shadow   bool // decision recorded but not enforced
+}
+
+// ResponseMeta describes the response sent to the client.
+type ResponseMeta struct {
+	Status   int
+	Bytes    int64
+	Duration time.Duration
+}
+
+// RequestContext carries per-request state through the pipeline. It is
+// pooled; stages and observers must not retain it after they return.
+type RequestContext struct {
+	RequestID   string
+	ReceivedAt  time.Time
+	Client      identity.Client
+	Request     *http.Request
+	Response    *ResponseMeta
+	Annotations map[string]any
+
+	// Intended is the strongest action any stage asked for. Applied is what
+	// was actually done after shadow and fail-mode handling.
+	Intended Action
+	Applied  Action
+
+	// Inspection outcome flags.
+	BudgetExceeded bool
+	BreakerOpen    bool
+	InspectErr     error
+
+	resp        ResponseMeta
+	holder      *rcHolder
+	maxBody     int64
+	bodyPrefix  []byte
+	bodyRead    bool
+	bodyErr     error
+	annotations map[string]any
+}
+
+var rcPool = sync.Pool{New: func() any {
+	return &RequestContext{annotations: make(map[string]any, 4)}
+}}
+
+func acquireContext() *RequestContext {
+	rc := rcPool.Get().(*RequestContext)
+	rc.Annotations = rc.annotations
+	rc.Response = &rc.resp
+	return rc
+}
+
+func releaseContext(rc *RequestContext) {
+	if rc.holder != nil {
+		// Anything that kept r.Context() (for example a goroutine started by
+		// an embedded app) now sees no RequestContext instead of a recycled
+		// one.
+		rc.holder.rc.Store(nil)
+	}
+	ann := rc.annotations
+	if len(ann) > 64 {
+		ann = make(map[string]any, 4) // do not keep oversized maps in the pool
+	} else {
+		clear(ann)
+	}
+	*rc = RequestContext{annotations: ann}
+	rcPool.Put(rc)
+}
+
+// InspectBody returns up to the configured inspection limit of the request
+// body. The full body, including the inspected prefix, is replayed to the
+// upstream unchanged. The prefix buffer is owned by the request (it is not
+// pooled) because the upstream transport may still be reading the replayed
+// body after the handler returns. The body is read at most once per request; later
+// calls return the same prefix. A nil slice with a nil error means the
+// request has no body.
+func (rc *RequestContext) InspectBody() ([]byte, error) {
+	if rc.bodyRead {
+		return rc.bodyPrefix, rc.bodyErr
+	}
+	rc.bodyRead = true
+	r := rc.Request
+	if r == nil || r.Body == nil || r.Body == http.NoBody || rc.maxBody <= 0 {
+		return nil, nil
+	}
+	limit := rc.maxBody
+	if r.ContentLength >= 0 && r.ContentLength < limit {
+		limit = r.ContentLength
+	}
+	var buf bytes.Buffer
+	buf.Grow(int(min(limit, 64<<10)))
+	_, err := io.CopyN(&buf, r.Body, limit)
+	if err != nil && !errors.Is(err, io.EOF) {
+		rc.bodyErr = fmt.Errorf("%w: %w", ErrClientBody, err)
+	}
+	if rc.bodyErr != nil {
+		// The client body failed mid-read. The request is answered with 400
+		// and never forwarded, so the original body is left in place rather
+		// than splicing a partial prefix onto it.
+		rc.bodyPrefix = nil
+		return nil, rc.bodyErr
+	}
+	rc.bodyPrefix = buf.Bytes()
+	orig := r.Body
+	r.Body = &replayBody{Reader: io.MultiReader(bytes.NewReader(rc.bodyPrefix), orig), closer: orig}
+	return rc.bodyPrefix, rc.bodyErr
+}
+
+// ErrClientBody marks failures reading the client's request body. They
+// are client faults, not internal inspection errors: the request is answered
+// with 400 and the circuit breaker is not affected.
+var ErrClientBody = errors.New("reading client request body")
+
+// rcHolder lets the context value be cleared when the RequestContext is
+// recycled.
+type rcHolder struct {
+	rc atomic.Pointer[RequestContext]
+}
+
+type replayBody struct {
+	io.Reader
+	closer io.Closer
+}
+
+func (b *replayBody) Close() error { return b.closer.Close() }

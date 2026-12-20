@@ -31,9 +31,13 @@ Bindii watches the configuration file's directory (so editor renames and Kuberne
 
 Not every key can change while running. Keys that are applied on reload today:
 
-- `logging.level`
+- `logging.level`, `mode`
+- `upstream.*`, `server.trusted_proxies`
+- `proxy.routes`, `proxy.max_request_body_inspect`, `proxy.response_header_timeout`, `proxy.idle_conn_timeout`
+- `inspection.*`
+- `tls.certificates`, `tls.min_version`
 
-Other keys (listeners, upstream, shutdown timeout, log format and file) need a restart. When a reload changes one of them, Bindii logs a warning listing the keys. Later features extend the hot-reloadable set (for example routes and TLS certificates in issue #2).
+Other keys (listeners, `tls.enabled`, ACME, `proxy.h2c`, `proxy.redirect_http`, shutdown timeout, log format and file) need a restart. When a reload changes one of them, Bindii logs a warning listing the keys. See [proxy.md](proxy.md) for the proxy, inspection and TLS settings.
 
 YAML anchors and aliases work. Merge keys (`<<:`) are not supported by the strict schema check and are reported as errors.
 

@@ -402,14 +402,14 @@ func TestChangedKeysAndRestartRequired(t *testing.T) {
 	b := Defaults()
 	b.Logging.Level = "debug"
 	b.Upstream.URL = "http://127.0.0.1:4000"
-	b.Server.TrustedProxies = []string{"10.0.0.0/8"}
+	b.Server.Listen = ":9999"
 	got := ChangedKeys(&a, &b)
-	want := []string{"logging.level", "server.trusted_proxies", "upstream.url"}
+	want := []string{"logging.level", "server.listen", "upstream.url"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("changed = %v", got)
 	}
 	rr := RestartRequired(&a, &b)
-	if strings.Join(rr, ",") != "server.trusted_proxies,upstream.url" {
+	if strings.Join(rr, ",") != "server.listen" {
 		t.Fatalf("restart required = %v", rr)
 	}
 	if len(ChangedKeys(&a, &a)) != 0 {

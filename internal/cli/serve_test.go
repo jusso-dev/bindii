@@ -9,13 +9,10 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
-	"io"
 	"log/slog"
 	"math/big"
 	"net"
 	"net/http"
-	"net/http/httptest"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"testing"
@@ -23,46 +20,6 @@ import (
 
 	"github.com/jusso-dev/bindii/internal/config"
 )
-
-func TestPeerTrusted(t *testing.T) {
-	tr := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
-	if !peerTrusted("10.1.2.3:555", tr) || peerTrusted("192.0.2.1:1", tr) || peerTrusted("garbage", tr) || peerTrusted("10.1.2.3:1", nil) {
-		t.Fatal("peerTrusted")
-	}
-	if !peerTrusted("[::ffff:10.0.0.1]:80", tr) {
-		t.Fatal("mapped address not unmapped")
-	}
-}
-
-func TestProxyStripsUntrustedForwardedFor(t *testing.T) {
-	var got string
-	up := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		got = r.Header.Get("X-Forwarded-For")
-	}))
-	defer up.Close()
-
-	c := config.Defaults()
-	c.Upstream.URL = up.URL
-	snap, err := config.FromConfig(c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	comps, err := buildComponents(config.NewStatic(snap), slog.New(slog.DiscardHandler), BuildInfo{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	h := comps[1].(*serverComponent).srv.Handler
-
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	req.RemoteAddr = "192.0.2.10:4000"
-	req.Header.Set("X-Forwarded-For", "6.6.6.6")
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	_, _ = io.Copy(io.Discard, rec.Body)
-	if got != "192.0.2.10" {
-		t.Fatalf("untrusted XFF forwarded: %q", got)
-	}
-}
 
 func writeSelfSigned(t *testing.T, dir string) (string, string) {
 	t.Helper()

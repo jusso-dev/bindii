@@ -1,0 +1,178 @@
+// Package middleware embeds Bindii in a Go net/http application. It runs
+// the same inspection pipeline as the standalone proxy.
+//
+//	b, err := middleware.New(middleware.Options{ConfigPath: "/etc/bindii/bindii.yaml"})
+//	if err != nil { ... }
+//	defer b.Close(context.Background())
+//	http.ListenAndServe(":8080", b.Handler(appHandler))
+//
+// Handler has the standard func(http.Handler) http.Handler shape, so it
+// works with Chi and any other net/http router directly. Gin and Echo
+// adapters live in the separate modules
+// github.com/jusso-dev/bindii/pkg/middleware/ginadapter and
+// github.com/jusso-dev/bindii/pkg/middleware/echoadapter so this module
+// does not depend on those frameworks.
+package middleware
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/netip"
+	"os"
+	"sync"
+	"sync/atomic"
+
+	"github.com/jusso-dev/bindii/internal/config"
+	"github.com/jusso-dev/bindii/internal/proxy"
+)
+
+// Config is the Bindii configuration. Only the inspection, mode, logging
+// and trusted proxy settings apply in embedded mode; listener and upstream
+// settings are ignored.
+type Config = config.Config
+
+// DefaultConfig returns the built-in defaults, for callers that build the
+// configuration in code.
+func DefaultConfig() Config { return config.Defaults() }
+
+// Options configure New. Set exactly one of ConfigPath or Config, or
+// neither to use the defaults.
+type Options struct {
+	// ConfigPath is a YAML configuration file. It is watched and reloaded
+	// like the daemon's configuration. BINDII_ environment overrides apply.
+	ConfigPath string
+	// Config is used instead of a file. It is validated and never reloaded.
+	Config *Config
+	// Logger receives Bindii's logs. Defaults to slog.Default().
+	Logger *slog.Logger
+	// UpstreamIsLocal reports that the wrapped handler serves the request
+	// in process (the common case). When false the wrapped handler is
+	// assumed to forward requests elsewhere, so Forwarded and
+	// X-Forwarded-* headers from peers outside server.trusted_proxies are
+	// removed before it runs, preventing client IP spoofing downstream.
+	UpstreamIsLocal bool
+}
+
+// Bindii is an embedded Bindii instance.
+type Bindii struct {
+	engine  *proxy.Engine
+	prov    config.Provider
+	local   bool
+	log     *slog.Logger
+	trusted atomic.Pointer[[]netip.Prefix]
+
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+	once   sync.Once
+}
+
+// New validates the configuration and builds the pipeline.
+func New(opts Options) (*Bindii, error) {
+	if opts.ConfigPath != "" && opts.Config != nil {
+		return nil, errors.New("middleware: set ConfigPath or Config, not both")
+	}
+	log := opts.Logger
+	if log == nil {
+		log = slog.Default()
+	}
+	b := &Bindii{local: opts.UpstreamIsLocal, log: log.With("component", "middleware")}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	b.cancel = cancel
+	var rel *config.Reloadable
+	switch {
+	case opts.ConfigPath != "":
+		r, err := config.NewReloadable(opts.ConfigPath, os.Environ(), nil, log)
+		if err != nil {
+			cancel()
+			return nil, err
+		}
+		rel = r
+		b.prov = r
+	default:
+		c := config.Defaults()
+		if opts.Config != nil {
+			c = *opts.Config
+		}
+		snap, err := config.FromConfig(c)
+		if err != nil {
+			cancel()
+			return nil, err
+		}
+		b.prov = config.NewStatic(snap)
+	}
+
+	b.engine = proxy.NewEngine(proxy.SettingsFromConfig(b.prov.Current().Config()), log)
+	b.setTrusted(b.prov.Current().Config())
+
+	if rel != nil {
+		snaps, unsub := rel.Subscribe()
+		b.wg.Add(2)
+		go func() {
+			defer b.wg.Done()
+			if err := config.Watch(ctx, rel); err != nil {
+				b.log.Error("configuration watcher stopped", "error", err.Error())
+			}
+		}()
+		go func() {
+			defer b.wg.Done()
+			defer unsub()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case s := <-snaps:
+					b.engine.Apply(proxy.SettingsFromConfig(s.Config()))
+					b.setTrusted(s.Config())
+				}
+			}
+		}()
+	}
+	return b, nil
+}
+
+func (b *Bindii) setTrusted(c *config.Config) {
+	t, err := proxy.ParseTrusted(c.Server.TrustedProxies)
+	if err != nil {
+		t = nil // validated configuration never fails here
+	}
+	b.trusted.Store(&t)
+}
+
+// Engine exposes the pipeline so later Bindii features can register
+// stages and observers. It is not part of the stable API.
+func (b *Bindii) Engine() *proxy.Engine { return b.engine }
+
+// Handler wraps next with Bindii. Streaming (http.Flusher), WebSocket
+// upgrades (http.Hijacker) and io.ReaderFrom keep working through it.
+func (b *Bindii) Handler(next http.Handler) http.Handler {
+	inner := b.engine.Handler(next)
+	if b.local {
+		return inner
+	}
+	// Strip spoofable forwarding headers before inspection, so neither the
+	// stages nor the wrapped handler see values from untrusted peers.
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !proxy.PeerTrusted(r.RemoteAddr, *b.trusted.Load()) {
+			for _, h := range []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"} {
+				r.Header.Del(h)
+			}
+		}
+		inner.ServeHTTP(w, r)
+	})
+}
+
+// Close stops configuration watching. In-flight requests are unaffected.
+func (b *Bindii) Close(ctx context.Context) error {
+	b.once.Do(b.cancel)
+	done := make(chan struct{})
+	go func() { b.wg.Wait(); close(done) }()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}

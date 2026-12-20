@@ -8,7 +8,17 @@ import (
 // hotReloadable lists dotted keys whose changes take effect without a
 // restart. Later features add to this list as they subscribe to reloads.
 var hotReloadable = map[string]bool{
-	"logging.level": true,
+	"mode":                           true,
+	"logging.level":                  true,
+	"upstream":                       true,
+	"proxy.routes":                   true,
+	"proxy.max_request_body_inspect": true,
+	"proxy.response_header_timeout":  true,
+	"proxy.idle_conn_timeout":        true,
+	"inspection":                     true,
+	"server.trusted_proxies":         true,
+	"tls.certificates":               true,
+	"tls.min_version":                true,
 }
 
 // MarkHotReloadable records that a key prefix is applied on reload. Feature

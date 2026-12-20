@@ -8,9 +8,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/http/httputil"
-	"net/netip"
-	"net/url"
 	"os"
 	"time"
 
@@ -19,6 +16,7 @@ import (
 	"github.com/jusso-dev/bindii/internal/config"
 	"github.com/jusso-dev/bindii/internal/lifecycle"
 	"github.com/jusso-dev/bindii/internal/logging"
+	"github.com/jusso-dev/bindii/internal/proxy"
 )
 
 func newServeCmd(g *globalOptions, info BuildInfo) *cobra.Command {
@@ -108,40 +106,12 @@ func runServe(ctx context.Context, g *globalOptions, info BuildInfo) error {
 // buildComponents wires the daemon. Later features add components here.
 func buildComponents(prov config.Provider, logger *slog.Logger, info BuildInfo) ([]lifecycle.Component, error) {
 	cfg := prov.Current().Config()
-	up, err := url.Parse(cfg.Upstream.URL)
+
+	engine := proxy.NewEngine(proxy.SettingsFromConfig(cfg), logger)
+	proxySrv, err := proxy.NewServer(prov, engine, logger)
 	if err != nil {
 		return nil, err
 	}
-	trusted := make([]netip.Prefix, 0, len(cfg.Server.TrustedProxies))
-	for _, p := range cfg.Server.TrustedProxies {
-		pfx, err := config.ParsePrefixOrAddr(p)
-		if err != nil {
-			return nil, err
-		}
-		trusted = append(trusted, pfx)
-	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.ResponseHeaderTimeout = cfg.Upstream.Timeout.D()
-	rp := &httputil.ReverseProxy{
-		Transport: transport,
-		Rewrite: func(pr *httputil.ProxyRequest) {
-			pr.SetURL(up)
-			// Rewrite starts from a copy with X-Forwarded-* removed. Keep the
-			// inbound chain only when the peer is a trusted proxy.
-			if peerTrusted(pr.In.RemoteAddr, trusted) {
-				if v := pr.In.Header.Values("X-Forwarded-For"); len(v) > 0 {
-					pr.Out.Header["X-Forwarded-For"] = append([]string(nil), v...)
-				}
-			}
-			pr.SetXForwarded()
-		},
-		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			logger.Warn("upstream request failed", "component", "proxy", "method", r.Method, "error", err.Error())
-			http.Error(w, "bad gateway", http.StatusBadGateway)
-		},
-		ErrorLog: slog.NewLogLogger(logger.With("component", "proxy").Handler(), slog.LevelWarn),
-	}
-	proxySrv := newHTTPServer(cfg.Server.Listen, rp, logger, "proxy")
 
 	admin := http.NewServeMux()
 	admin.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -163,25 +133,8 @@ func buildComponents(prov config.Provider, logger *slog.Logger, info BuildInfo) 
 
 	return []lifecycle.Component{
 		&serverComponent{name: "admin", srv: adminSrv, log: logger},
-		&serverComponent{name: "proxy", srv: proxySrv, log: logger},
+		proxySrv,
 	}, nil
-}
-
-func peerTrusted(remoteAddr string, trusted []netip.Prefix) bool {
-	if len(trusted) == 0 {
-		return false
-	}
-	ap, err := netip.ParseAddrPort(remoteAddr)
-	if err != nil {
-		return false
-	}
-	a := ap.Addr().Unmap()
-	for _, p := range trusted {
-		if p.Contains(a) {
-			return true
-		}
-	}
-	return false
 }
 
 func newHTTPServer(addr string, h http.Handler, logger *slog.Logger, component string) *http.Server {

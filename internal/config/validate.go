@@ -65,6 +65,9 @@ func Validate(c *Config) Errors {
 		add("logging.format", "must be one of json, text, auto (got %q)", c.Logging.Format)
 	}
 
+	validateProxy(c, add)
+	validateTLS(c, add)
+
 	if c.State.DataDir == "" {
 		add("state.data_dir", "must not be empty")
 	}
@@ -146,4 +149,113 @@ func ParsePrefixOrAddr(s string) (netip.Prefix, error) {
 	}
 	a = a.Unmap()
 	return netip.PrefixFrom(a, a.BitLen()), nil
+}
+
+func validateProxy(c *Config, add func(path, format string, args ...any)) {
+	seen := map[string]int{}
+	for i, r := range c.Proxy.Routes {
+		p := fmt.Sprintf("proxy.routes[%d]", i)
+		if err := checkRouteHost(r.Host); err != nil {
+			add(p+".host", "%v", err)
+		}
+		if !strings.HasPrefix(r.PathPrefix, "/") {
+			add(p+".path_prefix", "must start with / (got %q)", r.PathPrefix)
+		}
+		if err := checkUpstreamURL(r.Upstream); err != nil {
+			add(p+".upstream", "%v", err)
+		} else if r.H2C && !strings.HasPrefix(r.Upstream, "http://") {
+			add(p+".h2c", "h2c requires an http:// upstream")
+		}
+		key := strings.ToLower(r.Host) + " " + r.PathPrefix
+		if j, dup := seen[key]; dup {
+			add(p, "duplicates proxy.routes[%d] (same host and path_prefix)", j)
+		} else {
+			seen[key] = i
+		}
+	}
+	if n := int64(c.Proxy.MaxRequestBodyInspect); n < 0 || n > 16<<20 {
+		add("proxy.max_request_body_inspect", "must be between 0 and 16MiB")
+	}
+	if c.Proxy.ResponseHeaderTimeout.D() <= 0 {
+		add("proxy.response_header_timeout", "must be greater than zero")
+	}
+	if c.Proxy.IdleConnTimeout.D() <= 0 {
+		add("proxy.idle_conn_timeout", "must be greater than zero")
+	}
+	if c.Proxy.RedirectHTTP && !c.TLS.Enabled {
+		add("proxy.redirect_http", "requires tls.enabled")
+	}
+
+	if b := c.Inspection.Budget.D(); b <= 0 || b > 10e9 {
+		add("inspection.budget", "must be greater than zero and at most 10s")
+	}
+	switch c.Inspection.FailMode {
+	case FailOpen, FailClosed:
+	default:
+		add("inspection.fail_mode", "must be one of open, closed (got %q)", c.Inspection.FailMode)
+	}
+	cb := c.Inspection.CircuitBreaker
+	if cb.ErrorThreshold < 1 || cb.ErrorThreshold > 1000000 {
+		add("inspection.circuit_breaker.error_threshold", "must be between 1 and 1000000")
+	}
+	if cb.Window.D() <= 0 {
+		add("inspection.circuit_breaker.window", "must be greater than zero")
+	}
+	if cb.Cooldown.D() <= 0 {
+		add("inspection.circuit_breaker.cooldown", "must be greater than zero")
+	}
+}
+
+func checkRouteHost(h string) error {
+	if h == "*" {
+		return nil
+	}
+	name := strings.TrimPrefix(h, "*.")
+	if name == "" || strings.ContainsAny(name, "*/: ") {
+		return fmt.Errorf("must be \"*\", a host name or \"*.domain\" (got %q)", h)
+	}
+	return nil
+}
+
+func validateTLS(c *Config, add func(path, format string, args ...any)) {
+	t := c.TLS
+	switch t.MinVersion {
+	case "1.2", "1.3":
+	default:
+		add("tls.min_version", "must be 1.2 or 1.3 (got %q)", t.MinVersion)
+	}
+	for i, cert := range t.Certificates {
+		if cert.CertFile == "" || cert.KeyFile == "" {
+			add(fmt.Sprintf("tls.certificates[%d]", i), "cert_file and key_file are both required")
+		}
+	}
+	if !t.Enabled {
+		return
+	}
+	if err := checkHostPort(t.Listen); err != nil {
+		add("tls.listen", "%v", err)
+	} else if t.Listen == c.Server.Listen && !strings.HasSuffix(t.Listen, ":0") {
+		add("tls.listen", "must differ from server.listen")
+	}
+	if len(t.Certificates) == 0 && !t.ACME.Enabled {
+		add("tls", "enabled TLS needs tls.certificates or tls.acme.enabled")
+	}
+	if t.ACME.Enabled {
+		if len(t.ACME.Domains) == 0 {
+			add("tls.acme.domains", "at least one domain is required")
+		}
+		for i, d := range t.ACME.Domains {
+			if d == "" || strings.ContainsAny(d, "*/: ") {
+				add(fmt.Sprintf("tls.acme.domains[%d]", i), "invalid domain %q (wildcards need DNS-01, which is not supported)", d)
+			}
+		}
+		if t.ACME.CacheDir == "" {
+			add("tls.acme.cache_dir", "must not be empty")
+		}
+		if err := checkHostPort(t.ACME.HTTPListen); err != nil {
+			add("tls.acme.http_listen", "%v", err)
+		} else if t.ACME.HTTPListen == c.Server.Listen && !strings.HasSuffix(t.ACME.HTTPListen, ":0") {
+			add("tls.acme.http_listen", "must differ from server.listen")
+		}
+	}
 }
