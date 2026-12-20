@@ -3,7 +3,7 @@ module github.com/jusso-dev/bindii/pkg/middleware/echoadapter
 go 1.26.0
 
 require (
-	github.com/jusso-dev/bindii v0.0.0
+	github.com/jusso-dev/bindii v0.0.0-20261220133710-fcb4e7c92776
 	github.com/labstack/echo/v4 v4.16.6
 )
 

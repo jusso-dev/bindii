@@ -43,6 +43,15 @@ jobs:
           for m in pkg/middleware/ginadapter pkg/middleware/echoadapter; do
             (cd "$m" && go vet ./... && go test -race -count=1 ./... && go mod tidy && git diff --exit-code -- go.mod go.sum)
           done
+      - name: Adapter modules build for consumers (no replace)
+        # Consumers ignore replace directives, so the pinned require must
+        # resolve to a published root version that builds.
+        run: |
+          for m in pkg/middleware/ginadapter pkg/middleware/echoadapter; do
+            tmp=$(mktemp -d)
+            cp -R "$m"/. "$tmp"/
+            (cd "$tmp" && go mod edit -dropreplace=github.com/jusso-dev/bindii && GOFLAGS=-mod=mod go build ./...)
+          done
 
   lint:
     runs-on: ubuntu-latest
