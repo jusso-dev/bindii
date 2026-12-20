@@ -72,3 +72,22 @@ feeds:
   ja4_weight: 15
   expired_grace: 0s
   revoked_keys: []
+
+collab:
+  enabled: false                   # opt-in only; see docs/collab.md for exactly what is shared
+  endpoint: ""                     # https base URL of the community service
+  share_signals: true
+  receive_community_feed: true
+  privacy:
+    hash_session_keys: true
+    truncate_paths: true
+    drop_query_strings: true
+    min_report_delay: 5m
+  node_key_file: ""                # default <state.data_dir>/collab/node.key
+  batch_interval: 5m
+  max_queue: 10000
+  min_score: 80
+  community_feed:
+    url: ""
+    trusted_keys: []
+    action: challenge              # non-blocking until you trust the feed

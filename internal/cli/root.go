@@ -66,6 +66,7 @@ func NewRoot(info BuildInfo) *cobra.Command {
 	root.AddCommand(newRolloutCmd(g))
 	root.AddCommand(newBouncersCmd(g))
 	root.AddCommand(newFeedsCmd(g, info))
+	root.AddCommand(newCollabCmd(g, info))
 	return root
 }
 

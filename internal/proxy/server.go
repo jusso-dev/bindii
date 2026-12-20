@@ -39,11 +39,14 @@ type Server struct {
 	score  *ScoringService
 	scen   *ScenarioService
 	decep  *DeceptionService
-	gate   *RolloutGate
-	db     *decision.DB
-	keys   *decision.Keys
-	chal   *Challenger
-	feeds  *FeedService
+	collab *CollabService
+	// collabEnabled is collab.enabled at start (restart-only).
+	collabEnabled bool
+	gate          *RolloutGate
+	db            *decision.DB
+	keys          *decision.Keys
+	chal          *Challenger
+	feeds         *FeedService
 	// Version is the running Bindii version (feed min_bindii_version).
 	Version string
 	// keysStop stops the bouncer key refresh.
@@ -138,6 +141,14 @@ func NewServerVersion(prov config.Provider, engine *Engine, log *slog.Logger, ve
 	}
 	s.feeds = fs
 	wireFeeds(gate, decep, fs)
+	s.collabEnabled = cfg.Collab.Enabled
+	// Collaboration failures never affect local detection: a node key or
+	// queue problem is logged and Bindii runs without sharing.
+	if cs, err := NewCollabService(cfg, engine, ident, decep, s.scen, gate, s.Version, log); err != nil {
+		log.Error("collaborative signal sharing disabled", "err", err)
+	} else {
+		s.collab = cs
+	}
 	if cfg.TLS.Enabled {
 		m, err := NewTLSManager(cfg.TLS)
 		if err != nil {
@@ -303,7 +314,8 @@ func (s *Server) Start(ctx context.Context) error {
 		}
 	}
 
-	s.feeds.Start(cfg.Feeds.Enabled)
+	s.feeds.Start(feedsActive(cfg))
+	s.collab.Start()
 	snaps, unsub := s.prov.Subscribe()
 	s.wg.Add(1)
 	go func() {
@@ -372,7 +384,12 @@ func (s *Server) reload(cfg *config.Config) {
 	s.decep.Apply(cfg)
 	s.gate.Reload(cfg)
 	s.chal.Apply(cfg)
-	s.feeds.Reload(cfg, FeedOptions{BindiiVersion: s.Version})
+	// collab.enabled needs a restart: the community feed follows the
+	// value the daemon started with, like signal sharing does.
+	fcfg := *cfg
+	fcfg.Collab.Enabled = s.collabEnabled
+	s.feeds.Reload(&fcfg, FeedOptions{BindiiVersion: s.Version})
+	s.collab.Reload(cfg)
 	// Listeners share these, so a proxy removed from trusted_proxies stops
 	// being able to set PROXY headers on the next connection.
 	if trusted, err := ParseTrusted(cfg.Server.TrustedProxies); err == nil {
@@ -462,6 +479,9 @@ func (s *Server) Stop(ctx context.Context) error {
 		errs = append(errs, err)
 	}
 	s.keysStop()
+	if err := s.collab.Close(ctx); err != nil {
+		errs = append(errs, err)
+	}
 	if err := s.feeds.Close(ctx); err != nil {
 		errs = append(errs, err)
 	}

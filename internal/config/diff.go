@@ -41,6 +41,9 @@ var hotReloadable = map[string]bool{
 	"rollback":                                     true,
 	"challenge":                                    true,
 	"feeds":                                        true,
+	"collab.community_feed":                        true,
+	"collab.receive_community_feed":                true,
+	"collab.min_score":                             true,
 }
 
 // MarkHotReloadable records that a key prefix is applied on reload. Feature

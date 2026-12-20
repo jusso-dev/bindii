@@ -30,6 +30,44 @@ type Config struct {
 	DecisionAPI DecisionAPI `yaml:"decision_api"`
 	Challenge   Challenge   `yaml:"challenge"`
 	Feeds       Feeds       `yaml:"feeds"`
+	Collab      Collab      `yaml:"collab"`
+}
+
+// Collab configures opt-in collaborative signal sharing.
+type Collab struct {
+	// Enabled must be set explicitly: collaboration is off by default.
+	Enabled              bool          `yaml:"enabled"`
+	Endpoint             string        `yaml:"endpoint"` // https base URL of the community service
+	ShareSignals         bool          `yaml:"share_signals"`
+	ReceiveCommunityFeed bool          `yaml:"receive_community_feed"`
+	Privacy              CollabPrivacy `yaml:"privacy"`
+	NodeKeyFile          string        `yaml:"node_key_file"`
+	BatchInterval        Duration      `yaml:"batch_interval"`
+	MaxQueue             int           `yaml:"max_queue"`
+	// MinScore is the behaviour score at or above which a request is
+	// shared as score_threshold evidence. Decoy and canary evidence, and
+	// scenario matches with an action other than log, are always shared.
+	MinScore float64 `yaml:"min_score"`
+	// CommunityFeed is the signed feed (issue #9 format) the community
+	// service publishes.
+	CommunityFeed CommunityFeed `yaml:"community_feed"`
+}
+
+// CollabPrivacy controls what leaves the node.
+type CollabPrivacy struct {
+	HashSessionKeys  bool     `yaml:"hash_session_keys"`
+	TruncatePaths    bool     `yaml:"truncate_paths"`
+	DropQueryStrings bool     `yaml:"drop_query_strings"`
+	MinReportDelay   Duration `yaml:"min_report_delay"`
+}
+
+// CommunityFeed is the community blocklist subscription.
+type CommunityFeed struct {
+	URL         string   `yaml:"url"`
+	TrustedKeys []string `yaml:"trusted_keys"`
+	// Action for community decisions; non-blocking by default until the
+	// operator trusts the feed.
+	Action string `yaml:"action"`
 }
 
 // Feeds configures signed threat intelligence and scenario feeds.
@@ -572,6 +610,12 @@ func Defaults() Config {
 			Enabled: false, PollInterval: Duration(15 * 60e9), Jitter: 0.2, Sources: []FeedSource{},
 			MaxBundleMB: 50, MaxEntries: 1000000, Activation: "staged", StagingPeriod: Duration(3600e9),
 			AllowScenarioActionsAbove: "tarpit", RevokedKeys: []string{}, IndicatorAction: "block", ASNAction: "challenge", JA4Weight: 15,
+		},
+		Collab: Collab{
+			Enabled: false, Endpoint: "", ShareSignals: true, ReceiveCommunityFeed: true,
+			Privacy:     CollabPrivacy{HashSessionKeys: true, TruncatePaths: true, DropQueryStrings: true, MinReportDelay: Duration(5 * 60e9)},
+			NodeKeyFile: "", BatchInterval: Duration(5 * 60e9), MaxQueue: 10000, MinScore: 80,
+			CommunityFeed: CommunityFeed{TrustedKeys: []string{}, Action: "challenge"},
 		},
 		DecisionAPI: DecisionAPI{Enabled: true, StreamKeepalive: Duration(15e9), MaxBouncers: 100, MaxDecisions: 200000, MaxStreams: 200},
 		Challenge:   Challenge{Difficulty: 16, PassDuration: Duration(3600e9), CookieName: "__bindii_pass"},

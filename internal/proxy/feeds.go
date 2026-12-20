@@ -64,18 +64,19 @@ type FeedService struct {
 	score   *ScoringService
 	scen    *ScenarioService
 
-	mu        sync.Mutex
-	action    string
-	asnAction string
-	weight    float64
-	capacity  int
-	live      map[string]*feedSlot
-	staged    map[string]*feedSlot
-	names     map[string][]string // source -> decision scenario names it produces
-	paused    atomic.Bool
-	sinkMu    sync.Map // source -> *sync.Mutex
-	cancel    context.CancelFunc
-	wg        sync.WaitGroup
+	mu              sync.Mutex
+	action          string
+	asnAction       string
+	communityAction string
+	weight          float64
+	capacity        int
+	live            map[string]*feedSlot
+	staged          map[string]*feedSlot
+	names           map[string][]string // source -> decision scenario names it produces
+	paused          atomic.Bool
+	sinkMu          sync.Map // source -> *sync.Mutex
+	cancel          context.CancelFunc
+	wg              sync.WaitGroup
 }
 
 // FeedOptions configure the feed service.
@@ -97,10 +98,27 @@ func feedSettings(c *config.Config, o FeedOptions) feeds.Settings {
 		BindiiVersion: o.BindiiVersion, Revoked: revoked}
 }
 
-// FeedSources maps configuration to sources.
+// FeedSources returns every configured source, plus the community feed
+// when collaboration receives it. The CLI uses all of them (an operator
+// may update a feed by hand while polling is off).
 func FeedSources(c *config.Config) ([]feeds.Source, error) {
+	return feedSources(c, true)
+}
+
+// activeFeedSources returns the sources the daemon runs: the configured
+// feeds only when feeds are enabled, and the community feed when
+// collaboration receives it.
+func activeFeedSources(c *config.Config) ([]feeds.Source, error) {
+	return feedSources(c, c.Feeds.Enabled)
+}
+
+func feedSources(c *config.Config, configured bool) ([]feeds.Source, error) {
 	var out []feeds.Source
-	for _, s := range c.Feeds.Sources {
+	var cfgSrcs []config.FeedSource
+	if configured {
+		cfgSrcs = c.Feeds.Sources
+	}
+	for _, s := range cfgSrcs {
 		src := feeds.Source{Name: s.Name, URL: s.URL, Path: s.Path, AllowBroad: s.AllowBroadCIDRs}
 		for _, k := range s.TrustedKeys {
 			pk, err := feeds.ParsePublicKey(k)
@@ -123,7 +141,28 @@ func FeedSources(c *config.Config) ([]feeds.Source, error) {
 		}
 		out = append(out, src)
 	}
+	// The community feed (collab, issue #10) is consumed like any signed
+	// feed, as source "community", only when collaboration is enabled and
+	// the operator chose to receive it.
+	if cc := c.Collab; cc.Enabled && cc.ReceiveCommunityFeed && cc.CommunityFeed.URL != "" {
+		src := feeds.Source{Name: config.CommunityFeedName, URL: cc.CommunityFeed.URL,
+			Subscribe: map[feeds.IndicatorKind]bool{feeds.KindIPv4: true, feeds.KindIPv6: true}}
+		for _, k := range cc.CommunityFeed.TrustedKeys {
+			pk, err := feeds.ParsePublicKey(k)
+			if err != nil {
+				return nil, fmt.Errorf("community feed: %w", err)
+			}
+			src.Trusted = append(src.Trusted, pk)
+		}
+		out = append(out, src)
+	}
 	return out, nil
+}
+
+// feedsActive reports whether any feed (including the community feed)
+// should run.
+func feedsActive(c *config.Config) bool {
+	return c.Feeds.Enabled || (c.Collab.Enabled && c.Collab.ReceiveCommunityFeed && c.Collab.CommunityFeed.URL != "")
 }
 
 // CLIFeedUpdater builds an updater for the CLI, with a sink that only
@@ -165,7 +204,7 @@ func NewFeedService(c *config.Config, store func() *decision.Store, score *Scori
 	if log == nil {
 		log = slog.Default()
 	}
-	srcs, err := FeedSources(c)
+	srcs, err := activeFeedSources(c)
 	if err != nil {
 		return nil, err
 	}
@@ -179,6 +218,7 @@ func NewFeedService(c *config.Config, store func() *decision.Store, score *Scori
 func (f *FeedService) applyConfig(c *config.Config) {
 	f.mu.Lock()
 	f.action, f.asnAction, f.weight, f.capacity = c.Feeds.IndicatorAction, c.Feeds.ASNAction, c.Feeds.JA4Weight, c.DecisionAPI.MaxDecisions
+	f.communityAction = c.Collab.CommunityFeed.Action
 	f.mu.Unlock()
 }
 
@@ -224,7 +264,7 @@ func (f *FeedService) sweep(enabled bool) {
 	if s == nil {
 		return
 	}
-	all, err := s.List(context.Background(), decision.Filter{IncludeShadow: true, Origins: []string{decision.OriginFeed}})
+	all, err := s.List(context.Background(), decision.Filter{IncludeShadow: true, Origins: []string{decision.OriginFeed, decision.OriginCollab}})
 	if err != nil {
 		return
 	}
@@ -243,16 +283,14 @@ func (f *FeedService) sweep(enabled bool) {
 // Reload applies configuration changes. Turning feeds off stops polling
 // and removes everything feeds contributed; turning them on starts again.
 func (f *FeedService) Reload(c *config.Config, o FeedOptions) {
-	srcs, err := FeedSources(c)
+	srcs, err := activeFeedSources(c)
 	if err != nil {
 		f.log.Error("feed configuration rejected; keeping the previous sources", "error", err.Error())
 		return
 	}
 	f.applyConfig(c)
 	was := f.running()
-	if !c.Feeds.Enabled {
-		srcs = nil
-	}
+	on := feedsActive(c)
 	// Sources removed from the configuration (or all, when disabled) are
 	// deactivated.
 	f.mu.Lock()
@@ -286,9 +324,9 @@ func (f *FeedService) Reload(c *config.Config, o FeedOptions) {
 	}
 	f.Updater.Apply(feedSettings(c, o), srcs)
 	switch {
-	case c.Feeds.Enabled && !was:
+	case on && !was:
 		f.Start(true)
-	case !c.Feeds.Enabled && was:
+	case !on && was:
 		f.stop()
 		f.sweep(false) // anything feeds left behind, persisted or not
 		f.log.Info("feeds disabled; polling stopped and feed content removed")
@@ -387,8 +425,17 @@ func (f *FeedService) sinkLock(source string) func() {
 // Activate implements feeds.Sink.
 func (f *FeedService) Activate(a feeds.Activation) error {
 	defer f.sinkLock(a.Source)()
+	community := a.Source == config.CommunityFeedName
+	if community {
+		// The community feed contributes addresses only, whatever the
+		// bundle carries: no scenarios, ASNs or fingerprints.
+		a.Scenarios = nil
+	}
 	byKind := map[feeds.IndicatorKind][]feeds.Indicator{}
 	for _, in := range a.Indicators {
+		if community && in.Kind != feeds.KindIPv4 && in.Kind != feeds.KindIPv6 {
+			continue
+		}
 		byKind[in.Kind] = append(byKind[in.Kind], in)
 	}
 	names := scenarioNames(a.Scenarios)
@@ -522,6 +569,12 @@ func (f *FeedService) syncDecisions(source string, staged bool) {
 		slot = f.staged[source]
 	}
 	action, asnAction := f.action, f.asnAction
+	origin := decision.OriginFeed
+	if source == config.CommunityFeedName {
+		// Community decisions are collaborative: their own origin, and a
+		// non-blocking action by default until the operator trusts them.
+		action, origin = f.communityAction, decision.OriginCollab
+	}
 	f.mu.Unlock()
 	if slot == nil {
 		return
@@ -563,7 +616,7 @@ func (f *FeedService) syncDecisions(source string, staged bool) {
 				reason = "feed " + source
 			}
 			d, err := s.Add(context.Background(), decision.Decision{Scope: scope, Value: value, Action: act,
-				Scenario: tag, Reason: reason, Origin: decision.OriginFeed, Shadow: staged,
+				Scenario: tag, Reason: reason, Origin: origin, Shadow: staged,
 				CreatedAt: now, ExpiresAt: exp})
 			if err != nil {
 				errs++
@@ -619,7 +672,7 @@ func (f *FeedService) deleteTagged(tag string, keep map[int64]bool) {
 	if s == nil {
 		return
 	}
-	all, err := s.List(context.Background(), decision.Filter{IncludeShadow: true, Origins: []string{decision.OriginFeed}})
+	all, err := s.List(context.Background(), decision.Filter{IncludeShadow: true, Origins: []string{decision.OriginFeed, decision.OriginCollab}})
 	if err != nil {
 		return
 	}
@@ -644,7 +697,7 @@ func (f *FeedService) deleteScenarioDecisions(source string, names []string, suf
 	for _, n := range names {
 		set[n+suffix] = true
 	}
-	all, err := s.List(context.Background(), decision.Filter{IncludeShadow: true, Origins: []string{decision.OriginFeed}})
+	all, err := s.List(context.Background(), decision.Filter{IncludeShadow: true, Origins: []string{decision.OriginFeed, decision.OriginCollab}})
 	if err != nil {
 		return
 	}

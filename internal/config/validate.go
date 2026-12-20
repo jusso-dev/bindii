@@ -75,6 +75,7 @@ func Validate(c *Config) Errors {
 	validateRollout(c, add)
 	validateDecisionAPI(c, add)
 	validateFeeds(c, add)
+	validateCollab(c, add)
 
 	if c.State.DataDir == "" {
 		add("state.data_dir", "must not be empty")
@@ -661,3 +662,54 @@ func validateFeeds(c *Config, add func(path, format string, args ...any)) {
 		}
 	}
 }
+
+func validateCollab(c *Config, add func(path, format string, args ...any)) {
+	k := c.Collab
+	switch k.CommunityFeed.Action {
+	case "log", "challenge", "tarpit", "block":
+	default:
+		add("collab.community_feed.action", "must be log, challenge, tarpit or block")
+	}
+	if k.MaxQueue < 1 || k.MaxQueue > 1_000_000 {
+		add("collab.max_queue", "must be between 1 and 1000000")
+	}
+	if b := k.BatchInterval.D(); b < 60e9 || b > 24*3600e9 {
+		add("collab.batch_interval", "must be between 1m and 24h")
+	}
+	if d := k.Privacy.MinReportDelay.D(); d < 0 || d > 24*3600e9 {
+		add("collab.privacy.min_report_delay", "must be between 0 and 24h")
+	}
+	if !k.Privacy.DropQueryStrings || !k.Privacy.HashSessionKeys {
+		add("collab.privacy", "query strings are never shared and session keys are always hashed; these settings cannot be turned off")
+	}
+	if k.MinScore < 0 || k.MinScore > 100 {
+		add("collab.min_score", "must be between 0 and 100")
+	}
+	if !k.Enabled {
+		return
+	}
+	if !strings.HasPrefix(k.Endpoint, "https://") {
+		add("collab.endpoint", "must be an https:// URL when collaboration is enabled")
+	}
+	if k.ReceiveCommunityFeed {
+		if !strings.HasPrefix(k.CommunityFeed.URL, "https://") {
+			add("collab.community_feed.url", "must be an https:// index URL to receive the community feed")
+		}
+		if len(k.CommunityFeed.TrustedKeys) == 0 {
+			add("collab.community_feed.trusted_keys", "at least one trusted key is required")
+		}
+		for i, key := range k.CommunityFeed.TrustedKeys {
+			if !strings.HasPrefix(key, "ed25519:") {
+				add(fmt.Sprintf("collab.community_feed.trusted_keys[%d]", i), `must be "ed25519:BASE64"`)
+			}
+		}
+	}
+	for _, s := range c.Feeds.Sources {
+		if s.Name == CommunityFeedName {
+			add("feeds.sources", "the source name %q is reserved for the community feed", CommunityFeedName)
+		}
+	}
+}
+
+// CommunityFeedName is the feed source name of the community feed.
+const CommunityFeedName = "community"
