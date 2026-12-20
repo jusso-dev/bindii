@@ -54,6 +54,8 @@ func (s *scoreRecorder) last() (float64, Action, int) {
 	return s.scores[len(s.scores)-1], s.applied[len(s.applied)-1], len(s.scores)
 }
 
+var fuzzClient = &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+
 // fuzz sends a probe-mutate-retry loop and waits for asynchronous
 // observation to catch up between requests.
 func fuzz(t *testing.T, url string, rec *scoreRecorder, n int) []int {
@@ -62,11 +64,11 @@ func fuzz(t *testing.T, url string, rec *scoreRecorder, n int) []int {
 	payloads := []string{`' OR 1=1--`, `%27%20OR%201%3D1--`, `%2527%2520OR`, `1/**/UNION/**/SELECT`, `SeLeCt * FrOm x`, `../../etc/passwd`, `..;/admin`, `<script>alert(1)</script>`}
 	for i := 0; i < n; i++ {
 		body := fmt.Sprintf(`{"q":%q,"n":"v%d"}`, payloads[i%len(payloads)], i)
-		resp, err := http.Post(url+"/api/search", "application/json", strings.NewReader(body))
+		// Tarpitted responses drip slowly; read only the status line.
+		resp, err := fuzzClient.Post(url+"/api/search", "application/json", strings.NewReader(body))
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, _ = io.Copy(io.Discard, resp.Body)
 		_ = resp.Body.Close()
 		codes = append(codes, resp.StatusCode)
 		deadline := time.Now().Add(2 * time.Second)
@@ -144,7 +146,7 @@ func TestScoringDoesNotAddResponseLatency(t *testing.T) {
 }
 
 func TestScoringReloadDisables(t *testing.T) {
-	cfg := config.Defaults()
+	cfg := testDefaults()
 	cfg.State.DataDir = t.TempDir()
 	e := NewEngine(SettingsFromConfig(&cfg), quietLog())
 	svc := NewScoringService(&cfg, e, []byte("salt"), quietLog())
@@ -157,7 +159,7 @@ func TestScoringReloadDisables(t *testing.T) {
 }
 
 func TestScoringConfigMapping(t *testing.T) {
-	cfg := config.Defaults()
+	cfg := testDefaults()
 	cfg.Scoring.Keys = []string{"ip", "ja4", "asn"}
 	cfg.Scoring.Weights.DecoyHit = 70
 	s := ScoringSettingsFromConfig(&cfg)

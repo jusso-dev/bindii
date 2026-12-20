@@ -125,6 +125,8 @@ type Engine struct {
 	observers  atomic.Pointer[[]Observer]
 	resolver   atomic.Pointer[Resolver]
 	strip      atomic.Pointer[func(*http.Request)]
+	decoy      atomic.Pointer[DecoyResponder]
+	failClosed atomic.Pointer[Responder]
 	responders sync.Map // ActionKind -> Responder
 	breaker    *breaker
 	limiter    *logging.ErrorLimiter
@@ -216,6 +218,34 @@ func (e *Engine) SetHeaderStripper(f func(*http.Request)) {
 	}
 }
 
+// DecoyResponder serves decoy content; shadow reports shadow mode.
+type DecoyResponder func(w http.ResponseWriter, r *http.Request, rc *RequestContext, shadow bool, next http.Handler)
+
+// SetDecoyResponder registers the decoy responder.
+func (e *Engine) SetDecoyResponder(f DecoyResponder) {
+	if f != nil {
+		e.decoy.Store(&f)
+	}
+}
+
+// SetFailClosedResponder sets the response for fail-closed rejections.
+func (e *Engine) SetFailClosedResponder(f Responder) {
+	if f != nil {
+		e.failClosed.Store(&f)
+	}
+}
+
+// AddStageFirst inserts a stage at the front of the pipeline.
+func (e *Engine) AddStageFirst(st Stage) {
+	for {
+		old := e.stages.Load()
+		next := append([]Stage{st}, (*old)...)
+		if e.stages.CompareAndSwap(old, &next) {
+			return
+		}
+	}
+}
+
 // SetResponder registers how an enforced action kind is answered.
 func (e *Engine) SetResponder(k ActionKind, r Responder) { e.responders.Store(k, r) }
 
@@ -302,7 +332,19 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request, next http.Handler
 		writeGeneric(rw, http.StatusBadRequest)
 	case (rc.BreakerOpen || rc.BudgetExceeded || rc.InspectErr != nil) && s.FailClosed:
 		rc.Applied = Action{Kind: ActionBlock, Status: http.StatusServiceUnavailable, Reason: "inspection_unavailable"}
-		writeGeneric(rw, http.StatusServiceUnavailable)
+		if f := e.failClosed.Load(); f != nil {
+			(*f)(rw, r, rc)
+		} else {
+			writeGeneric(rw, http.StatusServiceUnavailable)
+		}
+	case rc.Intended.Kind == ActionDecoy:
+		shadow := s.Shadow || rc.Intended.Shadow
+		rc.Applied = Action{Kind: ActionDecoy, Reason: rc.Intended.Reason, Scenario: rc.Intended.Scenario, Shadow: shadow}
+		if f := e.decoy.Load(); f != nil {
+			(*f)(rw, r, rc, shadow, next)
+		} else {
+			next.ServeHTTP(rw, r)
+		}
 	case rc.Intended.Kind.Enforcing() && !rc.Intended.Shadow && !s.Shadow:
 		rc.Applied = rc.Intended
 		e.enforced.Add(1)
@@ -426,10 +468,22 @@ func (e *Engine) inspect(ctx context.Context, s *Settings, rc *RequestContext) {
 			rc.Intended = Action{}
 			return
 		}
-		if a.Kind > rc.Intended.Kind {
+		if rc.Intended.Kind == ActionDecoy {
+			// Locked: later stages run for their side effects only.
+		} else if a.Kind > rc.Intended.Kind {
 			rc.Intended = a
 		} else if a.Kind == rc.Intended.Kind && a.Kind != ActionAllow && rc.Intended.Shadow && !a.Shadow {
 			rc.Intended = a
+		}
+		if a.Kind == ActionDecoy {
+			// The decoy is served whatever later stages say, but they still
+			// run so scoring records the decoy hit.
+			decoy := rc.Intended
+			defer func() {
+				if !rc.BudgetExceeded && rc.InspectErr == nil {
+					rc.Intended = decoy
+				}
+			}()
 		}
 	}
 }

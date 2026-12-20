@@ -1,0 +1,17 @@
+APP_ENV=production
+APP_DEBUG=false
+APP_URL=https://{{.Host}}
+LOG_LEVEL=warning
+
+DATABASE_URL=postgres://app_rw:{{.Canary 1}}@db-primary.internal:5432/app_production
+REDIS_URL=redis://:{{.Canary 2}}@cache-01.internal:6379/0
+
+AWS_ACCESS_KEY_ID=AKIA{{.Canary 3}}
+AWS_SECRET_ACCESS_KEY={{.Canary 4}}{{.Canary 5}}
+AWS_DEFAULT_REGION=ap-southeast-2
+S3_BUCKET=app-production-uploads
+
+OPENAI_API_KEY=sk-proj-{{.Canary 6}}{{.Canary 7}}
+STRIPE_SECRET_KEY=sk_live_{{.Canary 8}}
+SENDGRID_API_KEY=SG.{{.Canary 9}}.{{.Canary 10}}
+JWT_SECRET={{.Canary 11}}

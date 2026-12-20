@@ -25,12 +25,14 @@ import (
 	"sync/atomic"
 
 	"github.com/jusso-dev/bindii/internal/config"
+	"github.com/jusso-dev/bindii/internal/deception"
 	"github.com/jusso-dev/bindii/internal/proxy"
 )
 
-// Config is the Bindii configuration. Only the inspection, mode, logging
-// and trusted proxy settings apply in embedded mode; listener and upstream
-// settings are ignored.
+// Config is the Bindii configuration. In embedded mode the listener,
+// upstream, proxy route and TLS settings are ignored; everything else
+// (mode, inspection, identity, scoring, scenarios, deception, tarpit and
+// responses) applies.
 type Config = config.Config
 
 // DefaultConfig returns the built-in defaults, for callers that build the
@@ -71,6 +73,7 @@ type Bindii struct {
 	ident   *proxy.IdentityService
 	score   *proxy.ScoringService
 	scen    *proxy.ScenarioService
+	decep   *proxy.DeceptionService
 
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
@@ -126,6 +129,21 @@ func New(opts Options) (*Bindii, error) {
 	if b.prov.Current().Config().Scenarios.Enabled {
 		b.scen = proxy.NewScenarioService(b.prov.Current().Config(), b.engine, b.score, log)
 	}
+	// Embedded mode has no separate upstream to probe; decoys that the
+	// application serves must be removed from the configuration. The
+	// default decoys for API-shaped paths (/mcp, /v1/chat/completions) are
+	// left out in embedded mode unless configured explicitly, because an
+	// embedding application is likely to serve them itself.
+	decep, err := proxy.NewDeceptionService(b.prov.Current().Config(), b.engine, b.scen, false, ident.Secret, log)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	b.decep = decep
+	// Decided from the parsed configuration on every reload: if the decoy
+	// list is the built-in default, the API-shaped decoys are dropped.
+	decep.SetDecoyFilter(embeddedDecoyFilter)
+	decep.FeedScoring(b.score)
 	b.setTrusted(b.prov.Current().Config())
 
 	if rel != nil {
@@ -152,6 +170,7 @@ func New(opts Options) (*Bindii, error) {
 					if b.scen != nil {
 						b.scen.Reload(s.Config())
 					}
+					b.decep.Apply(s.Config())
 				}
 			}
 		}()
@@ -205,5 +224,27 @@ func (b *Bindii) Close(ctx context.Context) error {
 	if b.scen != nil {
 		scenErr = b.scen.Close(ctx)
 	}
-	return errors.Join(scenErr, b.score.Close(ctx), b.ident.Close(ctx))
+	return errors.Join(scenErr, b.decep.Close(ctx), b.score.Close(ctx), b.ident.Close(ctx))
+}
+
+// embeddedDecoyFilter drops /mcp and /v1/chat/completions when the decoy
+// list is exactly the built-in default; an explicit list is kept as is.
+func embeddedDecoyFilter(in []*deception.Decoy) []*deception.Decoy {
+	def := config.Defaults().Deception.Decoys
+	if len(in) != len(def) {
+		return in
+	}
+	for i := range in {
+		if in[i].Path != def[i].Path || in[i].Match != def[i].Match || in[i].Response != def[i].Response {
+			return in
+		}
+	}
+	out := make([]*deception.Decoy, 0, len(in))
+	for _, d := range in {
+		if d.Path == "/mcp" || d.Path == "/v1/chat/completions" {
+			continue
+		}
+		out = append(out, d)
+	}
+	return out
 }

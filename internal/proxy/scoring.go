@@ -85,6 +85,9 @@ func (s *ScoringStage) Process(_ context.Context, rc *RequestContext) (Action, e
 	res := s.engine.Score(ev)
 	rc.Annotations[AnnotationScoring] = res
 	rc.Annotations[annotationEvent] = ev
+	if ev.SessionKey != "" {
+		rc.Annotations[annotationSession] = ev.SessionKey
+	}
 	act := s.engine.Action(res.Score)
 	if act == "allow" {
 		return Action{}, nil
@@ -162,7 +165,7 @@ func buildEvent(rc *RequestContext, sessionKey func(*RequestContext) string) *sc
 		BrowserLike: scoring.IsBrowserLike(rc.Client.UserAgent),
 	}
 	ev.SessionKey = sessionKey(rc)
-	if d, ok := rc.Annotations["decoy"].(bool); ok && d {
+	if d, ok := rc.Annotations[annotationDecoy].(bool); ok && d {
 		ev.Decoy = true
 	}
 	return ev

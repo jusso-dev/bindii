@@ -70,6 +70,7 @@ func Validate(c *Config) Errors {
 	validateIdentity(c, add)
 	validateScoring(c, add)
 	validateScenarios(c, add)
+	validateDeception(c, add)
 
 	if c.State.DataDir == "" {
 		add("state.data_dir", "must not be empty")
@@ -393,5 +394,68 @@ func validateScenarios(c *Config, add func(path, format string, args ...any)) {
 				add(p+".decision.duration", "must not be negative")
 			}
 		}
+	}
+}
+
+func validateDeception(c *Config, add func(path, format string, args ...any)) {
+	d := c.Deception
+	templates := map[string]bool{"dotenv": true, "git_config": true, "wp_login": true, "actuator_env": true, "mcp_fake": true, "llm_fake": true, "listing": true, "generic_404": true}
+	seen := map[string]bool{}
+	for i, dc := range d.Decoys {
+		p := fmt.Sprintf("deception.decoys[%d]", i)
+		if !strings.HasPrefix(dc.Path, "/") || len(dc.Path) > 512 {
+			add(p+".path", "must start with / and be at most 512 characters")
+		}
+		if dc.Match != "exact" && dc.Match != "prefix" {
+			add(p+".match", "must be exact or prefix (got %q)", dc.Match)
+		}
+		if !templates[dc.Response] {
+			add(p+".response", "unknown template %q", dc.Response)
+		}
+		if dc.Path == "/" && dc.Match == "prefix" {
+			add(p+".path", "a prefix decoy on / would shadow the whole site")
+		}
+		key := dc.Match + " " + strings.ToLower(dc.Path)
+		if seen[key] {
+			add(p, "duplicate decoy")
+		}
+		seen[key] = true
+	}
+	switch d.HitAction {
+	case "log", "tarpit", "block":
+	default:
+		add("deception.hit_action", "must be one of log, tarpit, block (got %q)", d.HitAction)
+	}
+	if v := d.HitDecisionDuration.D(); v < 0 || v > 30*24*3600e9 {
+		add("deception.hit_decision_duration", "must be between 0 and 30 days")
+	}
+	if v := d.CanaryTTL.D(); v < 3600e9 || v > 90*24*3600e9 {
+		add("deception.canary_ttl", "must be between 1h and 90 days")
+	}
+	if d.MaxCanaries < 100 || d.MaxCanaries > 10000000 {
+		add("deception.max_canaries", "must be between 100 and 10000000")
+	}
+	t := c.Tarpit
+	if t.DripBytes < 1 || t.DripBytes > 4096 {
+		add("tarpit.drip_bytes", "must be between 1 and 4096")
+	}
+	if v := t.DripInterval.D(); v < 100e6 || v > 60e9 {
+		add("tarpit.drip_interval", "must be between 100ms and 60s")
+	}
+	if v := t.MaxDuration.D(); v < t.DripInterval.D() || v > 3600e9 {
+		add("tarpit.max_duration", "must be at least drip_interval and at most 1h")
+	}
+	if t.MaxConnections < 1 || t.MaxConnections > 100000 {
+		add("tarpit.max_connections", "must be between 1 and 100000")
+	}
+	if t.MaxConnectionsPerIP < 1 || t.MaxConnectionsPerIP > t.MaxConnections {
+		add("tarpit.max_connections_per_ip", "must be between 1 and max_connections")
+	}
+	if t.MaxTotalBufferMB < 1 || t.MaxTotalBufferMB > 4096 {
+		add("tarpit.max_total_buffer_mb", "must be between 1 and 4096")
+	}
+	j := c.Responses.JitterMS
+	if len(j) != 2 || j[0] < 0 || j[1] < j[0] || j[1] > 10000 {
+		add("responses.jitter_ms", "must be [min, max] with 0 <= min <= max <= 10000")
 	}
 }

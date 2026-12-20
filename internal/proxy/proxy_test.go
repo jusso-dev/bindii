@@ -622,7 +622,7 @@ func TestServerTLSReloadAndRoutes(t *testing.T) {
 	certA := writeCert(t, dir, "a", "cert-a")
 	certB := writeCert(t, dir, "b", "cert-b")
 
-	cfg := config.Defaults()
+	cfg := testDefaults()
 	cfg.Server.Listen = "127.0.0.1:0"
 	cfg.Upstream.URL = up1.URL
 	cfg.TLS.Enabled = true
@@ -715,7 +715,7 @@ func TestServerInvalidCertKeepsOld(t *testing.T) {
 func TestServerH2CListener(t *testing.T) {
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, r.Proto) }))
 	defer up.Close()
-	cfg := config.Defaults()
+	cfg := testDefaults()
 	cfg.Server.Listen = "127.0.0.1:0"
 	cfg.Upstream.URL = up.URL
 	cfg.Proxy.H2C = true
@@ -760,7 +760,7 @@ func TestServerDrainsInFlight(t *testing.T) {
 		_, _ = io.WriteString(w, "done")
 	}))
 	defer up.Close()
-	cfg := config.Defaults()
+	cfg := testDefaults()
 	cfg.Server.Listen = "127.0.0.1:0"
 	cfg.Upstream.URL = up.URL
 	srv, err := NewServer(newTestProvider(t, cfg), NewEngine(SettingsFromConfig(&cfg), quietLog()), quietLog())

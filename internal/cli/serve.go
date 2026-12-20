@@ -16,6 +16,7 @@ import (
 	"github.com/jusso-dev/bindii/internal/config"
 	"github.com/jusso-dev/bindii/internal/lifecycle"
 	"github.com/jusso-dev/bindii/internal/logging"
+	"github.com/jusso-dev/bindii/internal/observe"
 	"github.com/jusso-dev/bindii/internal/proxy"
 )
 
@@ -118,6 +119,7 @@ func buildComponents(prov config.Provider, logger *slog.Logger, info BuildInfo) 
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = w.Write([]byte("ok\n"))
 	})
+	admin.Handle("GET /metrics", observe.Default.Handler())
 	admin.HandleFunc("GET /version", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = fmt.Fprintf(w, "%s %s\n", orUnknown(info.Version), orUnknown(info.Commit))

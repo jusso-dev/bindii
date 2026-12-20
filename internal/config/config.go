@@ -20,6 +20,54 @@ type Config struct {
 	Identity   Identity   `yaml:"identity"`
 	Scoring    Scoring    `yaml:"scoring"`
 	Scenarios  Scenarios  `yaml:"scenarios"`
+	Deception  Deception  `yaml:"deception"`
+	Tarpit     Tarpit     `yaml:"tarpit"`
+	Responses  Responses  `yaml:"responses"`
+}
+
+// Deception configures decoy routes.
+type Deception struct {
+	Enabled                 bool        `yaml:"enabled"`
+	Decoys                  []DecoyConf `yaml:"decoys"`
+	ExcludeIfUpstreamServes bool        `yaml:"exclude_if_upstream_serves"`
+	HitAction               string      `yaml:"hit_action"` // log | tarpit | block
+	HitDecisionDuration     Duration    `yaml:"hit_decision_duration"`
+	// ShadowServeDecoys keeps serving decoy content in shadow mode (it does
+	// not block anyone). When false, shadow mode passes decoy requests to
+	// the upstream (or the wrapped handler) as usual.
+	ShadowServeDecoys bool     `yaml:"shadow_serve_decoys"`
+	CanaryTTL         Duration `yaml:"canary_ttl"`
+	MaxCanaries       int      `yaml:"max_canaries"`
+}
+
+// DecoyConf is one decoy route.
+type DecoyConf struct {
+	Path     string   `yaml:"path"`
+	Match    string   `yaml:"match"` // exact | prefix
+	Response string   `yaml:"response"`
+	Canary   bool     `yaml:"canary"`
+	Methods  []string `yaml:"methods"`
+}
+
+// Tarpit configures the slow-drip tarpit.
+type Tarpit struct {
+	Enabled             bool     `yaml:"enabled"`
+	DripBytes           int      `yaml:"drip_bytes"`
+	DripInterval        Duration `yaml:"drip_interval"`
+	MaxDuration         Duration `yaml:"max_duration"`
+	MaxConnections      int      `yaml:"max_connections"`
+	MaxConnectionsPerIP int      `yaml:"max_connections_per_ip"`
+	MaxTotalBufferMB    int      `yaml:"max_total_buffer_mb"`
+	LLMBait             bool     `yaml:"llm_bait"`
+}
+
+// Responses configures responses to inspection actions.
+type Responses struct {
+	// GenericErrors makes every inspection-generated response for flagged
+	// clients identical (status, body, headers) whatever the reason.
+	GenericErrors bool `yaml:"generic_errors"`
+	// JitterMS adds a random delay in [min, max] ms to inspection actions.
+	JitterMS []int `yaml:"jitter_ms"`
 }
 
 // Scenarios configures the declarative scenario engine.
@@ -344,5 +392,34 @@ func Defaults() Config {
 			QueueSize:     8192,
 			MaxKeys:       10000,
 		},
+		Deception: Deception{
+			Enabled: true,
+			Decoys: []DecoyConf{
+				{Path: "/.env", Match: "exact", Response: "dotenv", Canary: true},
+				{Path: "/.git/config", Match: "exact", Response: "git_config", Canary: true},
+				{Path: "/wp-login.php", Match: "exact", Response: "wp_login"},
+				{Path: "/actuator/env", Match: "exact", Response: "actuator_env", Canary: true},
+				{Path: "/mcp", Match: "prefix", Response: "mcp_fake", Canary: true},
+				{Path: "/v1/chat/completions", Match: "exact", Response: "llm_fake", Methods: []string{"POST"}, Canary: true},
+				{Path: "/admin-backup/", Match: "prefix", Response: "listing"},
+			},
+			ExcludeIfUpstreamServes: true,
+			HitAction:               "tarpit",
+			HitDecisionDuration:     Duration(24 * 3600e9),
+			ShadowServeDecoys:       true,
+			CanaryTTL:               Duration(7 * 24 * 3600e9),
+			MaxCanaries:             100000,
+		},
+		Tarpit: Tarpit{
+			Enabled:             true,
+			DripBytes:           8,
+			DripInterval:        Duration(5e9),
+			MaxDuration:         Duration(600e9),
+			MaxConnections:      500,
+			MaxConnectionsPerIP: 5,
+			MaxTotalBufferMB:    16,
+			LLMBait:             true,
+		},
+		Responses: Responses{GenericErrors: false, JitterMS: []int{0, 0}},
 	}
 }

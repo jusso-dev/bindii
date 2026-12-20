@@ -64,7 +64,7 @@ func identityConfig(t *testing.T, upstream string) config.Config {
 	t.Helper()
 	dir := t.TempDir()
 	certA := writeCert(t, dir, "a", "bindii-test")
-	cfg := config.Defaults()
+	cfg := testDefaults()
 	cfg.Server.Listen = "127.0.0.1:0"
 	cfg.Upstream.URL = upstream
 	cfg.TLS.Enabled = true
@@ -267,7 +267,7 @@ func TestJA4HeaderFromTrustedProxy(t *testing.T) {
 }
 
 func BenchmarkIdentityResolve(b *testing.B) {
-	cfg := config.Defaults()
+	cfg := testDefaults()
 	cfg.Identity.GeoIP = config.GeoIP{}
 	cfg.Identity.DatacenterASNsFile, cfg.Identity.TorExitsFile = "", ""
 	svc, err := NewIdentityService(&cfg, quietLog())

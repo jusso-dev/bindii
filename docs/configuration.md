@@ -35,12 +35,13 @@ Not every key can change while running. Keys that are applied on reload today:
 - `upstream.*`, `server.trusted_proxies`, `server.proxy_protocol`
 - `proxy.routes`, `proxy.max_request_body_inspect`, `proxy.response_header_timeout`, `proxy.idle_conn_timeout`
 - `inspection.*`
+- `deception.hit_action`, `deception.hit_decision_duration`, `deception.shadow_serve_decoys`, `responses.*` (decoy routes, canary settings and tarpit limits need a restart)
 - `scenarios.dirs`, `scenarios.feed_dirs`, `scenarios.bundled`, `scenarios.disabled`, `scenarios.overrides`, `scenarios.max_feed_action` (scenario files are also watched for changes); `scenarios.enabled`, `budget`, `queue_size` and `max_keys` need a restart
 - `scoring.enabled`, `scoring.keys`, `scoring.thresholds`, `scoring.weights`, `scoring.shared_ip`, `scoring.session_cookie`
 - `identity.ja4_header`, `identity.forwarded_headers`, `identity.correlation.include_user_agent`, `identity.correlation.include_accept_language`; enrichment files reload when they change
 - `tls.certificates`, `tls.min_version`
 
-Other keys (listeners, `tls.enabled`, ACME, `proxy.h2c`, `proxy.redirect_http`, shutdown timeout, log format and file) need a restart. When a reload changes one of them, Bindii logs a warning listing the keys. See [proxy.md](proxy.md) for the proxy, inspection and TLS settings [identity.md](identity.md) for identity, enrichment and correlation, [scoring.md](scoring.md) for behavioural scoring and [scenarios.md](scenarios.md) for declarative scenarios.
+Other keys (listeners, `tls.enabled`, ACME, `proxy.h2c`, `proxy.redirect_http`, shutdown timeout, log format and file) need a restart. When a reload changes one of them, Bindii logs a warning listing the keys. See [proxy.md](proxy.md) for the proxy, inspection and TLS settings [identity.md](identity.md) for identity, enrichment and correlation, [scoring.md](scoring.md) for behavioural scoring [scenarios.md](scenarios.md) for declarative scenarios and [deception.md](deception.md) for decoys, canaries and tarpits.
 
 YAML anchors and aliases work. Merge keys (`<<:`) are not supported by the strict schema check and are reported as errors.
 

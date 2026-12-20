@@ -23,9 +23,13 @@ const (
 	ActionChallenge
 	ActionTarpit
 	ActionBlock
+	// ActionDecoy serves decoy content. It ranks highest so a decoy hit is
+	// always answered with the decoy, and it is served in shadow mode too:
+	// serving fake content blocks no one.
+	ActionDecoy
 )
 
-var actionNames = [...]string{"allow", "log", "challenge", "tarpit", "block"}
+var actionNames = [...]string{"allow", "log", "challenge", "tarpit", "block", "decoy"}
 
 // String implements fmt.Stringer.
 func (k ActionKind) String() string {
@@ -46,7 +50,7 @@ func ParseActionKind(s string) (ActionKind, bool) {
 }
 
 // Enforcing reports whether the action changes the response for the client.
-func (k ActionKind) Enforcing() bool { return k >= ActionChallenge }
+func (k ActionKind) Enforcing() bool { return k >= ActionChallenge && k != ActionDecoy }
 
 // Action is a decision about the current request.
 type Action struct {

@@ -190,7 +190,7 @@ func TestRouterCapturedAtEntry(t *testing.T) {
 	b := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "b") }))
 	defer a.Close()
 	defer b.Close()
-	cfg := config.Defaults()
+	cfg := testDefaults()
 	cfg.Upstream.URL = a.URL
 	prov := newTestProvider(t, cfg)
 	srv, err := NewServer(prov, newTestEngine(Settings{}), quietLog())

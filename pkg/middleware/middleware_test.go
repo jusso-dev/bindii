@@ -220,3 +220,38 @@ func TestSharedSecretKeysAgree(t *testing.T) {
 		t.Fatalf("replicas disagree: %q %q", a, b)
 	}
 }
+
+func TestEmbeddedReloadKeepsAPIDecoysOut(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "bindii.yaml")
+	if err := os.WriteFile(p, []byte("mode: shadow\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b, err := New(Options{ConfigPath: p, Logger: quiet(), UpstreamIsLocal: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Close(context.Background()) }()
+	has := func(path string) bool {
+		for _, d := range b.decep.Svc.Decoys() {
+			if d.Path == path || d.Path == path+"/" {
+				return true
+			}
+		}
+		return false
+	}
+	if has("/mcp") || has("/v1/chat/completions") {
+		t.Fatal("API decoys present at start")
+	}
+	time.Sleep(100 * time.Millisecond)
+	if err := os.WriteFile(p, []byte("mode: enforce\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for b.Engine().Settings().Shadow && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if has("/mcp") || has("/v1/chat/completions") {
+		t.Fatal("reload brought the API decoys back")
+	}
+}
