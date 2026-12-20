@@ -22,6 +22,9 @@ func scoringConfig(t *testing.T, upstream string, mode string) config.Config {
 	cfg.Mode = mode
 	cfg.State.DataDir = t.TempDir()
 	cfg.Inspection.Budget = config.Duration(50 * time.Millisecond) // race detector headroom
+	// The scenario budget (200us by default) is easily exceeded on a slow
+	// CI runner under -race, which would skip scenarios this test expects.
+	cfg.Scenarios.Budget = config.Duration(50 * time.Millisecond)
 	return cfg
 }
 
