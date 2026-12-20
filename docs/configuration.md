@@ -1,0 +1,63 @@
+# Configuration
+
+Bindii reads one strict YAML file. Unknown keys, wrong types and invalid values are all reported together with their YAML path and, where known, the line number.
+
+```sh
+bindii config validate /etc/bindii/bindii.yaml
+```
+
+Exit codes: `0` valid, `2` validation failure.
+
+## Precedence
+
+Lowest to highest:
+
+1. Built-in defaults
+2. The YAML file (`--config`, or the `BINDII_CONFIG` environment variable)
+3. Environment variables with the `BINDII_` prefix
+4. CLI flags (for example `--log-level`)
+
+`BINDII_CONFIG` is reserved: it names the configuration file and is not treated as a key.
+
+Environment variable names map to YAML paths by lower-casing and replacing `__` with a dot: `BINDII_SERVER__LISTEN=:8443` sets `server.listen`. List values use YAML flow syntax: `BINDII_SERVER__TRUSTED_PROXIES='[10.0.0.0/8, 192.0.2.1]'`.
+
+## File permissions
+
+Configuration files may later hold references to secrets. Bindii refuses to start with a world-writable file and warns when the file is group-writable. Use mode `0640` or tighter.
+
+## Hot reload
+
+Bindii watches the configuration file's directory (so editor renames and Kubernetes ConfigMap swaps are seen), waits 500 ms for changes to settle, then parses and validates. A valid file is swapped in atomically. An invalid file is logged (rate-limited) and the last good configuration stays active. Sending `SIGHUP` triggers the same reload.
+
+Not every key can change while running. Keys that are applied on reload today:
+
+- `logging.level`
+
+Other keys (listeners, upstream, shutdown timeout, log format and file) need a restart. When a reload changes one of them, Bindii logs a warning listing the keys. Later features extend the hot-reloadable set (for example routes and TLS certificates in issue #2).
+
+YAML anchors and aliases work. Merge keys (`<<:`) are not supported by the strict schema check and are reported as errors.
+
+## Schema
+
+| Key | Default | Notes |
+| --- | --- | --- |
+| `server.listen` | `:8080` | Proxy listener, `host:port` |
+| `server.admin_listen` | `127.0.0.1:9876` | Admin and metrics listener. Non-loopback requires `admin.allow_remote: true` and `admin.tls` |
+| `server.shutdown_timeout` | `15s` | Drain deadline on `SIGINT`/`SIGTERM`. Exit code 1 if exceeded |
+| `server.trusted_proxies` | `[]` | CIDRs or addresses allowed to set forwarding headers |
+| `admin.allow_remote` | `false` | Opt-in for a non-loopback admin listener |
+| `admin.tls.cert_file`, `admin.tls.key_file` | empty | Admin TLS. When set, the admin listener serves HTTPS and the key pair must load at startup. Required off loopback |
+| `upstream.url` | `http://127.0.0.1:3000` | `http` or `https` with a host |
+| `upstream.timeout` | `30s` | |
+| `mode` | `shadow` | `shadow` or `enforce` |
+| `logging.level` | `info` | `debug`, `info`, `warn`, `error`. Reloadable |
+| `logging.format` | `auto` | `json`, `text`, or `auto` (text when stderr is a terminal, otherwise JSON) |
+| `logging.file` | empty | Empty means stderr |
+| `state.data_dir` | `/var/lib/bindii` | |
+| `state.max_memory_mb` | `256` | 32 to 65536 |
+
+Durations use Go syntax such as `15s`, `2m` or `1h30m`. Bare numbers are rejected to avoid unit confusion.
+
+## Logging
+
+Logs use `log/slog`, JSON by default. Every line carries a `component` attribute and request-scoped lines add `request_id`. Values of `Authorization`, `Cookie`, `Set-Cookie`, `X-Api-Key` and `Proxy-Authorization` are always redacted.

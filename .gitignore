@@ -1,0 +1,21 @@
+# Build output
+/bin/
+/dist/
+/bindii
+*.exe
+*.test
+*.out
+coverage.out
+
+# Local state and secrets
+/data/
+/var/
+*.key
+*.pem
+!testdata/**/*.pem
+.env
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store

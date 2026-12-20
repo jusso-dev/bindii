@@ -1,0 +1,17 @@
+# Example Bindii configuration. Unknown keys are errors.
+server:
+  listen: ":8080"                  # proxy listener
+  admin_listen: "127.0.0.1:9876"   # local admin and metrics, loopback by default
+  shutdown_timeout: 15s
+  trusted_proxies: []              # CIDRs allowed to set X-Forwarded-For
+upstream:
+  url: "http://127.0.0.1:3000"
+  timeout: 30s
+mode: shadow                       # shadow | enforce
+logging:
+  level: info                      # debug | info | warn | error
+  format: auto                     # json | text | auto
+  file: ""                         # empty means stderr
+state:
+  data_dir: "./data"
+  max_memory_mb: 256

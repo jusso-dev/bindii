@@ -1,0 +1,70 @@
+version: "2"
+
+run:
+  timeout: 5m
+  tests: true
+
+linters:
+  default: none
+  enable:
+    - errcheck
+    - govet
+    - staticcheck
+    - gosec
+    - revive
+    - bodyclose
+    - noctx
+    - errorlint
+    - ineffassign
+    - unused
+    - misspell
+  settings:
+    misspell:
+      # Australian English is the project convention.
+      locale: UK
+      ignore-rules:
+        # Standard library identifiers use US spelling.
+        - leveler
+        - initialize
+        - serialize
+        - marshaling
+        - canceled
+    revive:
+      rules:
+        - name: exported
+        - name: package-comments
+        - name: var-naming
+        - name: indent-error-flow
+        - name: errorf
+        - name: error-return
+        - name: error-strings
+        - name: receiver-naming
+        - name: increment-decrement
+        - name: unexported-return
+        - name: blank-imports
+        - name: context-as-argument
+        - name: time-naming
+    gosec:
+      excludes:
+        # Integer conversions are bounds-checked where they matter.
+        - G115
+  exclusions:
+    generated: lax
+    presets:
+      - std-error-handling
+    rules:
+      - path: _test\.go
+        linters:
+          - gosec
+          - noctx
+          - bodyclose
+          - errcheck
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/jusso-dev/bindii

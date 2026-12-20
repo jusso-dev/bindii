@@ -1,0 +1,456 @@
+package config
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+func writeFile(t *testing.T, dir, name, body string) string {
+	t.Helper()
+	p := filepath.Join(dir, name)
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func fieldErrors(t *testing.T, err error) Errors {
+	t.Helper()
+	var errs Errors
+	if !errors.As(err, &errs) {
+		t.Fatalf("expected config.Errors, got %T: %v", err, err)
+	}
+	return errs
+}
+
+func hasPath(errs Errors, path string) bool {
+	for _, e := range errs {
+		if e.Path == path {
+			return true
+		}
+	}
+	return false
+}
+
+func TestLoadDefaults(t *testing.T) {
+	s, err := Load("", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := s.Config()
+	if c.Server.Listen != ":8080" || c.Mode != ModeShadow || c.State.MaxMemoryMB != 256 {
+		t.Fatalf("unexpected defaults: %+v", c)
+	}
+	if c.Server.ShutdownTimeout.D() != 15*time.Second {
+		t.Fatalf("shutdown timeout = %v", c.Server.ShutdownTimeout)
+	}
+}
+
+func TestLoadValidFile(t *testing.T) {
+	p := writeFile(t, t.TempDir(), "bindii.yaml", `
+server:
+  listen: ":9090"
+  shutdown_timeout: 3s
+  trusted_proxies: ["10.0.0.0/8", "192.0.2.1"]
+upstream:
+  url: "https://app.internal:8443"
+mode: enforce
+logging:
+  level: debug
+  format: text
+state:
+  max_memory_mb: 512
+`)
+	s, err := Load(p, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := s.Config()
+	if c.Server.Listen != ":9090" || c.Mode != ModeEnforce || c.State.MaxMemoryMB != 512 {
+		t.Fatalf("unexpected: %+v", c)
+	}
+	if c.Server.AdminListen != "127.0.0.1:9876" {
+		t.Fatalf("defaults not merged: %q", c.Server.AdminListen)
+	}
+	if len(c.Server.TrustedProxies) != 2 {
+		t.Fatalf("trusted proxies: %v", c.Server.TrustedProxies)
+	}
+}
+
+func TestUnknownKeysReportedWithPaths(t *testing.T) {
+	p := writeFile(t, t.TempDir(), "bindii.yaml", `
+server:
+  listen: ":9090"
+  lisen: ":1"
+bogus: true
+`)
+	_, err := Load(p, nil, nil)
+	errs := fieldErrors(t, err)
+	if !hasPath(errs, "server.lisen") || !hasPath(errs, "bogus") {
+		t.Fatalf("missing unknown key errors: %v", errs)
+	}
+	for _, e := range errs {
+		if e.Line == 0 {
+			t.Fatalf("expected line numbers: %v", e)
+		}
+	}
+}
+
+func TestWrongTypes(t *testing.T) {
+	p := writeFile(t, t.TempDir(), "bindii.yaml", `
+server:
+  shutdown_timeout: 15
+  trusted_proxies: "10.0.0.0/8"
+state:
+  max_memory_mb: lots
+`)
+	_, err := Load(p, nil, nil)
+	errs := fieldErrors(t, err)
+	for _, want := range []string{"server.shutdown_timeout", "server.trusted_proxies", "state.max_memory_mb"} {
+		if !hasPath(errs, want) {
+			t.Errorf("missing error for %s in %v", want, errs)
+		}
+	}
+}
+
+func TestValidationReportsEveryError(t *testing.T) {
+	p := writeFile(t, t.TempDir(), "bindii.yaml", `
+server:
+  listen: "nope"
+  admin_listen: "0.0.0.0:9876"
+  trusted_proxies: ["10.0.0.0/33"]
+upstream:
+  url: "ftp://x"
+mode: yolo
+logging:
+  level: loud
+state:
+  max_memory_mb: 16
+`)
+	_, err := Load(p, nil, nil)
+	errs := fieldErrors(t, err)
+	for _, want := range []string{
+		"server.listen", "server.admin_listen", "server.trusted_proxies[0]",
+		"upstream.url", "mode", "logging.level", "state.max_memory_mb",
+	} {
+		if !hasPath(errs, want) {
+			t.Errorf("missing error for %s in %v", want, errs)
+		}
+	}
+}
+
+func TestOutOfRangeMemory(t *testing.T) {
+	for _, v := range []string{"31", "65537"} {
+		_, err := Load("", nil, map[string]string{"state.max_memory_mb": v})
+		if !hasPath(fieldErrors(t, err), "state.max_memory_mb") {
+			t.Fatalf("%s accepted", v)
+		}
+	}
+	for _, v := range []string{"32", "65536"} {
+		if _, err := Load("", nil, map[string]string{"state.max_memory_mb": v}); err != nil {
+			t.Fatalf("%s rejected: %v", v, err)
+		}
+	}
+}
+
+func TestAdminRemoteRequiresOptInAndTLS(t *testing.T) {
+	flags := map[string]string{"server.admin_listen": "0.0.0.0:9876"}
+	if _, err := Load("", nil, flags); err == nil {
+		t.Fatal("non-loopback admin accepted without opt-in")
+	}
+	flags["admin.allow_remote"] = "true"
+	if _, err := Load("", nil, flags); !hasPath(fieldErrors(t, err), "admin.tls") {
+		t.Fatal("non-loopback admin accepted without TLS")
+	}
+	flags["admin.tls.cert_file"] = "/c"
+	flags["admin.tls.key_file"] = "/k"
+	if _, err := Load("", nil, flags); err != nil {
+		t.Fatalf("remote admin with TLS rejected: %v", err)
+	}
+	for _, a := range []string{"127.0.0.1:1", "[::1]:1", "localhost:1"} {
+		if _, err := Load("", nil, map[string]string{"server.admin_listen": a}); err != nil {
+			t.Fatalf("loopback %s rejected: %v", a, err)
+		}
+	}
+}
+
+func TestEnvOverridesAndPrecedence(t *testing.T) {
+	p := writeFile(t, t.TempDir(), "bindii.yaml", `
+server:
+  listen: ":1111"
+logging:
+  level: warn
+mode: enforce
+`)
+	env := []string{
+		"BINDII_SERVER__LISTEN=:2222",
+		"BINDII_LOGGING__LEVEL=error",
+		"BINDII_SERVER__TRUSTED_PROXIES=[10.0.0.0/8, 172.16.0.0/12]",
+		"PATH=/usr/bin",
+	}
+	flags := map[string]string{"logging.level": "debug"}
+	s, err := Load(p, env, flags)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := s.Config()
+	if c.Server.Listen != ":2222" {
+		t.Errorf("env did not override file: %q", c.Server.Listen)
+	}
+	if c.Logging.Level != "debug" {
+		t.Errorf("flag did not override env: %q", c.Logging.Level)
+	}
+	if c.Mode != ModeEnforce {
+		t.Errorf("file did not override default: %q", c.Mode)
+	}
+	if len(c.Server.TrustedProxies) != 2 {
+		t.Errorf("list env override: %v", c.Server.TrustedProxies)
+	}
+}
+
+func TestEnvUnknownKey(t *testing.T) {
+	_, err := Load("", []string{"BINDII_SERVER__NOPE=1"}, nil)
+	if !hasPath(fieldErrors(t, err), "server.nope") {
+		t.Fatalf("unknown env key not reported: %v", err)
+	}
+}
+
+func TestEnvBadType(t *testing.T) {
+	_, err := Load("", []string{"BINDII_STATE__MAX_MEMORY_MB=abc"}, nil)
+	if !hasPath(fieldErrors(t, err), "state.max_memory_mb") {
+		t.Fatalf("bad env type not reported: %v", err)
+	}
+}
+
+func TestPermissionChecks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix permissions")
+	}
+	dir := t.TempDir()
+	p := writeFile(t, dir, "bindii.yaml", "mode: shadow\n")
+	if err := os.Chmod(p, 0o602); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(p, nil, nil); err == nil || !strings.Contains(err.Error(), "world-writable") {
+		t.Fatalf("world-writable accepted: %v", err)
+	}
+	if err := os.Chmod(p, 0o620); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Load(p, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Warnings) != 1 {
+		t.Fatalf("expected group-writable warning, got %v", s.Warnings)
+	}
+}
+
+func TestEmptyAndMultiDocument(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := Load(writeFile(t, dir, "empty.yaml", ""), nil, nil); err != nil {
+		t.Fatalf("empty file: %v", err)
+	}
+	if _, err := Load(writeFile(t, dir, "multi.yaml", "mode: shadow\n---\nmode: enforce\n"), nil, nil); err == nil {
+		t.Fatal("multi-document accepted")
+	}
+	if _, err := Load(writeFile(t, dir, "list.yaml", "- a\n"), nil, nil); err == nil {
+		t.Fatal("non-mapping root accepted")
+	}
+	if _, err := Load(writeFile(t, dir, "dup.yaml", "mode: shadow\nmode: enforce\n"), nil, nil); err == nil {
+		t.Fatal("duplicate key accepted")
+	}
+}
+
+func TestParseByteSize(t *testing.T) {
+	cases := map[string]int64{"64KiB": 65536, "1MB": 1000000, "10": 10, "2 MiB": 2 << 20, "0B": 0}
+	for in, want := range cases {
+		got, err := ParseByteSize(in)
+		if err != nil || got != want {
+			t.Errorf("%q = %d, %v; want %d", in, got, err, want)
+		}
+	}
+	for _, bad := range []string{"", "-1", "abc", "1.5MB", "99999999999999999GiB"} {
+		if _, err := ParseByteSize(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}
+
+func TestReloadKeepsLastGood(t *testing.T) {
+	old := DebounceInterval
+	DebounceInterval = 50 * time.Millisecond
+	t.Cleanup(func() { DebounceInterval = old })
+
+	dir := t.TempDir()
+	p := writeFile(t, dir, "bindii.yaml", "mode: shadow\n")
+	r, err := NewReloadable(p, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, unsub := r.Subscribe()
+	defer unsub()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() { _ = Watch(ctx, r); close(done) }()
+	time.Sleep(100 * time.Millisecond) // let the watcher register
+
+	writeFile(t, dir, "bindii.yaml", "mode: enforce\n")
+	select {
+	case s := <-ch:
+		if s.Config().Mode != ModeEnforce {
+			t.Fatalf("got mode %q", s.Config().Mode)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no snapshot after valid change")
+	}
+
+	writeFile(t, dir, "bindii.yaml", "mode: nonsense\n")
+	select {
+	case s := <-ch:
+		t.Fatalf("invalid config published: %q", s.Config().Mode)
+	case <-time.After(500 * time.Millisecond):
+	}
+	if r.Current().Config().Mode != ModeEnforce {
+		t.Fatalf("last good config lost: %q", r.Current().Config().Mode)
+	}
+	if err := r.Reload(); err == nil {
+		t.Fatal("manual reload of invalid file succeeded")
+	}
+	cancel()
+	<-done
+}
+
+func TestReloadAtomicRename(t *testing.T) {
+	old := DebounceInterval
+	DebounceInterval = 50 * time.Millisecond
+	t.Cleanup(func() { DebounceInterval = old })
+
+	dir := t.TempDir()
+	p := writeFile(t, dir, "bindii.yaml", "mode: shadow\n")
+	r, err := NewReloadable(p, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, unsub := r.Subscribe()
+	defer unsub()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = Watch(ctx, r) }()
+	time.Sleep(100 * time.Millisecond)
+
+	tmp := writeFile(t, dir, "bindii.yaml.tmp", "mode: enforce\n")
+	if err := os.Rename(tmp, p); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case s := <-ch:
+		if s.Config().Mode != ModeEnforce {
+			t.Fatalf("got %q", s.Config().Mode)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("rename not picked up")
+	}
+}
+
+func TestSubscribeUnsubscribe(t *testing.T) {
+	p := writeFile(t, t.TempDir(), "bindii.yaml", "mode: shadow\n")
+	r, err := NewReloadable(p, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, unsub := r.Subscribe()
+	unsub()
+	unsub() // idempotent
+	if len(r.subs) != 0 {
+		t.Fatal("subscriber not removed")
+	}
+}
+
+func TestStaticAndFromConfig(t *testing.T) {
+	c := Defaults()
+	s, err := FromConfig(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := NewStatic(s)
+	if st.Current() != s {
+		t.Fatal("static provider")
+	}
+	c.Mode = "bad"
+	if _, err := FromConfig(c); err == nil {
+		t.Fatal("invalid config accepted")
+	}
+}
+
+func TestReservedEnvIgnored(t *testing.T) {
+	if _, err := Load("", []string{"BINDII_CONFIG=/etc/bindii/bindii.yaml"}, nil); err != nil {
+		t.Fatalf("BINDII_CONFIG treated as a key: %v", err)
+	}
+}
+
+func TestChangedKeysAndRestartRequired(t *testing.T) {
+	a := Defaults()
+	b := Defaults()
+	b.Logging.Level = "debug"
+	b.Upstream.URL = "http://127.0.0.1:4000"
+	b.Server.TrustedProxies = []string{"10.0.0.0/8"}
+	got := ChangedKeys(&a, &b)
+	want := []string{"logging.level", "server.trusted_proxies", "upstream.url"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("changed = %v", got)
+	}
+	rr := RestartRequired(&a, &b)
+	if strings.Join(rr, ",") != "server.trusted_proxies,upstream.url" {
+		t.Fatalf("restart required = %v", rr)
+	}
+	if len(ChangedKeys(&a, &a)) != 0 {
+		t.Fatal("identical configs differ")
+	}
+}
+
+func TestAliasesAndMergeKeys(t *testing.T) {
+	dir := t.TempDir()
+	good := writeFile(t, dir, "alias.yaml", "server:\n  listen: &l \":7000\"\n  admin_listen: \"127.0.0.1:7001\"\nupstream:\n  url: \"http://127.0.0.1:7002\"\nlogging: &lg\n  level: debug\n")
+	s, err := Load(good, nil, nil)
+	if err != nil {
+		t.Fatalf("anchors rejected: %v", err)
+	}
+	if s.Config().Logging.Level != "debug" {
+		t.Fatal("alias value lost")
+	}
+	aliasUse := writeFile(t, dir, "alias2.yaml", "server:\n  listen: &l \"127.0.0.1:7000\"\n  admin_listen: *l\n")
+	s, err = Load(aliasUse, nil, nil)
+	if err != nil {
+		t.Fatalf("alias rejected: %v", err)
+	}
+	if s.Config().Server.AdminListen != "127.0.0.1:7000" {
+		t.Fatalf("alias not resolved: %q", s.Config().Server.AdminListen)
+	}
+	// Overrides beneath an aliased mapping must still apply.
+	viaAlias := writeFile(t, dir, "alias4.yaml", "server: &srv\n  listen: \":7100\"\nlogging: &lg\n  level: warn\n")
+	s, err = Load(viaAlias, []string{"BINDII_LOGGING__LEVEL=debug"}, nil)
+	if err != nil || s.Config().Logging.Level != "debug" {
+		t.Fatalf("override beneath anchored mapping: %v", err)
+	}
+	// An anchor on a pruned key must not break decoding of its alias users.
+	pruned := writeFile(t, dir, "alias5.yaml", "bogus: &a \"127.0.0.1:7200\"\nserver:\n  admin_listen: *a\n")
+	_, err = Load(pruned, nil, nil)
+	if errs := fieldErrors(t, err); !hasPath(errs, "bogus") || len(errs) != 1 {
+		t.Fatalf("pruned anchor: %v", errs)
+	}
+	merge := writeFile(t, dir, "merge.yaml", "server:\n  <<: {listen: \":1\"}\n")
+	_, err = Load(merge, nil, nil)
+	errs := fieldErrors(t, err)
+	if !strings.Contains(errs.Error(), "merge keys") {
+		t.Fatalf("merge key message: %v", errs)
+	}
+}

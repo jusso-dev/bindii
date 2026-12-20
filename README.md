@@ -8,10 +8,26 @@ Bindii is named after the bindii, the small Australian burr whose sharp spines c
 
 Signature WAFs inspect one request at a time. Autonomous offensive agents don't need a single perfect payload: they probe, mutate encodings, read error responses and retry at machine speed, often rotating through proxies. Bindii tracks behaviour across requests and identities instead.
 
+## Architecture
+
+```
+client ──> [ L7 proxy or net/http middleware ]
+              │  identity ─ decision lookup ─ deception ─ scoring ─ scenarios ─ rollout gate
+              ▼
+          upstream app
+
+decisions ──> Local Decision API ──> bouncers (nftables, Nginx, Caddy, Traefik, Cloudflare, AWS WAF)
+feeds (Ed25519 signed) ──> scenarios and indicators
+```
+
+- One request pipeline is shared by the standalone reverse proxy and the embeddable middleware, so detection logic is written once.
+- Inspection is time-budgeted and fails open by default, so Bindii never becomes the reason the protected app goes down.
+- Everything starts in shadow mode: decisions are logged, not enforced, until the operator promotes them.
+
 ## Planned features
 
 - Standalone L7 reverse proxy and embeddable `net/http` middleware
-- Client identity from JA4, HTTP/2 fingerprints, ASN and correlation keys that follow clients across rotating IPs
+- Client identity from TLS and HTTP/2 fingerprints, ASN and correlation keys that follow clients across rotating IPs
 - Stateful behavioural scoring and declarative YAML scenarios for agentic attack patterns
 - Decoy routes, canary values and slow-drip tarpits
 - Shadow, canary and enforce rollout modes with allowlists and automatic rollback
@@ -19,13 +35,23 @@ Signature WAFs inspect one request at a time. Autonomous offensive agents don't 
 - Ed25519-signed, self-updating threat intelligence and scenario feeds
 - Opt-in collaborative signals with anti-poisoning controls
 
+## Quick start
+
+```sh
+go install github.com/jusso-dev/bindii/cmd/bindii@latest
+bindii config validate docs/examples/bindii.yaml
+bindii serve --config docs/examples/bindii.yaml
+```
+
+Configuration is strict YAML. Unknown keys are errors. Any key can be overridden with an environment variable using the `BINDII_` prefix and `__` for nesting, for example `BINDII_SERVER__LISTEN=:8443`. Precedence is defaults, then file, then environment, then flags. See [docs/configuration.md](docs/configuration.md).
+
 ## Status
 
-Early development. Nothing is implemented yet. The build roadmap is tracked in the issues:
+Early development. The build roadmap is tracked in the issues:
 
 1. [#1 Project bootstrap, Go layout, config schema and CI pipeline](https://github.com/jusso-dev/bindii/issues/1)
 2. [#2 Core L7 reverse proxy and embeddable net/http middleware](https://github.com/jusso-dev/bindii/issues/2)
-3. [#3 Client identity, TLS/JA4 and HTTP/2 fingerprinting layer](https://github.com/jusso-dev/bindii/issues/3)
+3. [#3 Client identity, TLS and HTTP/2 fingerprinting layer](https://github.com/jusso-dev/bindii/issues/3)
 4. [#4 Stateful L7 behavioural scoring engine](https://github.com/jusso-dev/bindii/issues/4)
 5. [#5 Declarative YAML behavioural scenario engine and starter AOF ruleset](https://github.com/jusso-dev/bindii/issues/5)
 6. [#6 Deception, canary routes and adaptive tarpit engine](https://github.com/jusso-dev/bindii/issues/6)
@@ -37,6 +63,23 @@ Early development. Nothing is implemented yet. The build roadmap is tracked in t
 12. [#12 Observability, SIEM export and alerting](https://github.com/jusso-dev/bindii/issues/12)
 13. [#13 Adversarial AI-agent test harness and latency benchmark suite](https://github.com/jusso-dev/bindii/issues/13)
 14. [#14 Packaging, deployment, SBOM and security hardening](https://github.com/jusso-dev/bindii/issues/14)
+
+## Repository layout
+
+| Path | Purpose |
+| --- | --- |
+| `cmd/bindii` | Daemon and CLI entrypoint |
+| `internal/` | Private packages: config, logging, lifecycle, proxy, identity, scoring and so on |
+| `pkg/middleware` | Public embeddable `net/http` middleware |
+| `pkg/client` | Public Decision API client for third-party bouncers |
+| `scenarios/`, `decoys/` | Bundled scenarios and decoy templates |
+| `deploy/` | Container, Compose, Helm and systemd assets |
+| `test/` | Integration tests and the adversarial harness |
+| `docs/` | Documentation |
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Report security issues privately as described in [SECURITY.md](SECURITY.md).
 
 ## Licence
 

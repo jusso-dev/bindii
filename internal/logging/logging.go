@@ -1,0 +1,218 @@
+// Package logging configures structured logging with log/slog and provides
+// helpers for redacting sensitive values and limiting repeated errors.
+package logging
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"os"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Options configures the process logger.
+type Options struct {
+	Level  string // debug | info | warn | error
+	Format string // json | text | auto; auto (or empty) picks text for terminals, else json
+	File   string // empty means stderr
+}
+
+// Setup builds a logger from opts. The returned closer releases any opened
+// file and must be called on shutdown.
+func Setup(opts Options) (*slog.Logger, io.Closer, error) {
+	level, err := ParseLevel(opts.Level)
+	if err != nil {
+		return nil, nil, err
+	}
+	return SetupWithLevel(opts, level)
+}
+
+// SetupWithLevel is like Setup but takes a level that may change at run
+// time, such as a *slog.LevelVar updated on configuration reload.
+func SetupWithLevel(opts Options, level slog.Leveler) (*slog.Logger, io.Closer, error) {
+	var w io.Writer = os.Stderr
+	var closer io.Closer = nopCloser{}
+	isTTY := isTerminal(os.Stderr)
+	if opts.File != "" {
+		f, err := os.OpenFile(opts.File, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600) // #nosec G304 -- operator supplied path
+		if err != nil {
+			return nil, nil, fmt.Errorf("open log file: %w", err)
+		}
+		w, closer, isTTY = f, f, false
+	}
+	format := opts.Format
+	if format == "" || format == "auto" {
+		format = "json"
+		if isTTY {
+			format = "text"
+		}
+	}
+	return New(w, format, level), closer, nil
+}
+
+// New returns a logger writing to w in the given format.
+func New(w io.Writer, format string, level slog.Leveler) *slog.Logger {
+	ho := &slog.HandlerOptions{Level: level, ReplaceAttr: redactAttr}
+	var h slog.Handler
+	if format == "text" {
+		h = slog.NewTextHandler(w, ho)
+	} else {
+		h = slog.NewJSONHandler(w, ho)
+	}
+	return slog.New(h)
+}
+
+// ParseLevel maps a level name to a slog level.
+func ParseLevel(s string) (slog.Level, error) {
+	switch strings.ToLower(s) {
+	case "debug":
+		return slog.LevelDebug, nil
+	case "", "info":
+		return slog.LevelInfo, nil
+	case "warn", "warning":
+		return slog.LevelWarn, nil
+	case "error":
+		return slog.LevelError, nil
+	}
+	return 0, fmt.Errorf("unknown log level %q", s)
+}
+
+// Component returns a child logger tagged with a component name. Every log
+// line in Bindii carries a component.
+func Component(l *slog.Logger, name string) *slog.Logger {
+	if l == nil {
+		l = slog.Default()
+	}
+	return l.With("component", name)
+}
+
+type ctxKey struct{}
+
+// WithRequestID stores a request ID on ctx for request-scoped logging.
+func WithRequestID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, ctxKey{}, id)
+}
+
+// RequestID returns the request ID stored on ctx, if any.
+func RequestID(ctx context.Context) string {
+	s, _ := ctx.Value(ctxKey{}).(string)
+	return s
+}
+
+// ForRequest returns l with the request_id attribute from ctx, if present.
+func ForRequest(ctx context.Context, l *slog.Logger) *slog.Logger {
+	if id := RequestID(ctx); id != "" {
+		return l.With("request_id", id)
+	}
+	return l
+}
+
+// SensitiveHeaders lists header names whose values are never logged.
+var SensitiveHeaders = []string{
+	"Authorization",
+	"Cookie",
+	"Set-Cookie",
+	"X-Api-Key",
+	"Proxy-Authorization",
+}
+
+var sensitiveSet = func() map[string]struct{} {
+	m := make(map[string]struct{}, len(SensitiveHeaders))
+	for _, h := range SensitiveHeaders {
+		m[http.CanonicalHeaderKey(h)] = struct{}{}
+	}
+	return m
+}()
+
+// Redacted is the placeholder used in place of sensitive values.
+const Redacted = "[REDACTED]"
+
+// IsSensitiveHeader reports whether name is a sensitive header.
+func IsSensitiveHeader(name string) bool {
+	_, ok := sensitiveSet[http.CanonicalHeaderKey(name)]
+	return ok
+}
+
+// Redact returns a copy of h with sensitive header values replaced. The
+// input is never modified.
+func Redact(h http.Header) http.Header {
+	out := make(http.Header, len(h))
+	for k, v := range h {
+		if IsSensitiveHeader(k) {
+			out[k] = []string{Redacted}
+			continue
+		}
+		out[k] = append([]string(nil), v...)
+	}
+	return out
+}
+
+// redactAttr scrubs http.Header values and attributes named after
+// sensitive headers before they reach the handler.
+func redactAttr(_ []string, a slog.Attr) slog.Attr {
+	if IsSensitiveHeader(a.Key) || isSecretKey(a.Key) {
+		return slog.String(a.Key, Redacted)
+	}
+	if a.Value.Kind() == slog.KindAny {
+		switch v := a.Value.Any().(type) {
+		case http.Header:
+			return slog.Any(a.Key, Redact(v))
+		case *http.Header:
+			if v != nil {
+				return slog.Any(a.Key, Redact(*v))
+			}
+		}
+	}
+	return a
+}
+
+func isSecretKey(k string) bool {
+	switch strings.ToLower(k) {
+	case "password", "token", "secret", "api_key", "bearer", "cookie":
+		return true
+	}
+	return false
+}
+
+// ErrorLimiter suppresses repeated log lines with the same key within an
+// interval to avoid log floods.
+type ErrorLimiter struct {
+	interval time.Duration
+	mu       sync.Mutex
+	last     map[string]time.Time
+	now      func() time.Time
+}
+
+// NewErrorLimiter returns a limiter that allows one event per key per
+// interval.
+func NewErrorLimiter(interval time.Duration) *ErrorLimiter {
+	return &ErrorLimiter{interval: interval, last: map[string]time.Time{}, now: time.Now}
+}
+
+// Allow reports whether an event for key should be emitted now.
+func (l *ErrorLimiter) Allow(key string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	t := l.now()
+	if last, ok := l.last[key]; ok && t.Sub(last) < l.interval {
+		return false
+	}
+	l.last[key] = t
+	return true
+}
+
+type nopCloser struct{}
+
+func (nopCloser) Close() error { return nil }
+
+func isTerminal(f *os.File) bool {
+	st, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	return st.Mode()&os.ModeCharDevice != 0
+}
