@@ -2,15 +2,22 @@ package proxy
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"log/slog"
 	"net/http"
+	"net/netip"
+	"os"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/jusso-dev/bindii/internal/config"
+	"github.com/jusso-dev/bindii/internal/decision"
 	"github.com/jusso-dev/bindii/internal/identity"
 	"github.com/jusso-dev/bindii/internal/logging"
 	"github.com/jusso-dev/bindii/internal/observe"
@@ -76,9 +83,15 @@ type RolloutGate struct {
 	botCfg    config.VerifiedBots
 	wbaCfg    config.WebBotAuth
 	wbaCancel context.CancelFunc
-	ctx       context.Context
-	cancel    context.CancelFunc
-	wg        sync.WaitGroup
+	store     *decision.Store
+
+	dynMu    sync.RWMutex
+	dyn      map[netip.Addr]time.Time // remembered per-request allowlist verdicts
+	dynDirty bool
+	allowCfg config.Allowlist
+	ctx      context.Context
+	cancel   context.CancelFunc
+	wg       sync.WaitGroup
 }
 
 // GateOptions configure the gate.
@@ -121,6 +134,7 @@ func NewRolloutGate(cfg *config.Config, pipeline *Engine, o GateOptions, log *sl
 		persist:  o.Persist,
 	}
 	g.ctx, g.cancel = context.WithCancel(context.Background())
+	g.allowCfg = cfg.Allowlist
 	g.decisionLog = newLogSampler(decisionLogRate, o.Now)
 	g.decisionLog.log = func(n uint64) {
 		g.log.Info("rollout decision log lines suppressed", "count", n, "limit_per_second", decisionLogRate)
@@ -242,6 +256,14 @@ func (g *RolloutGate) stopWBALocked() {
 // Reload updates reloadable settings. An invalid allowlist file keeps the
 // previous allowlist.
 func (g *RolloutGate) Reload(c *config.Config) {
+	g.mu.Lock()
+	prevAllow := g.allowCfg
+	g.allowCfg = c.Allowlist
+	g.mu.Unlock()
+	if rememberFingerprint(prevAllow) != rememberFingerprint(c.Allowlist) {
+		// Remembered verdicts may no longer hold: start again.
+		g.forgetDynamic()
+	}
 	prev := g.settings.Load().mode
 	if err := g.applySettings(c); err != nil {
 		g.log.Error("allowlist reload failed, keeping the previous allowlist", "error", err.Error())
@@ -252,12 +274,23 @@ func (g *RolloutGate) Reload(c *config.Config) {
 	g.applyBucketer(c)
 	g.Breaker.Apply(breakerSettings(c))
 	g.applyBots(c, nil)
+	g.mu.Lock()
+	store := g.store
+	g.mu.Unlock()
+	if store != nil {
+		// Decisions on clients the new allowlist covers stop being
+		// enforced, by bouncers too.
+		if n := store.Reexempt(); n > 0 {
+			g.log.Info("allowlist change released stored decisions", "count", n)
+		}
+	}
 	if err := g.applyWebBotAuth(c, nil); err != nil {
 		g.log.Error("web bot auth reload failed", "error", err.Error())
 	}
 	if prev != c.Mode {
 		g.log.Info("rollout mode changed", "from", prev, "to", c.Mode)
 		g.modeChanged(c)
+		g.syncStore()
 	}
 }
 
@@ -341,6 +374,9 @@ func (g *RolloutGate) Apply(rc *RequestContext, a Action) Action {
 			outcome, allowReason = OutcomeAllowlisted, r
 		} else if s.mode == config.ModeShadow {
 			outcome = OutcomeShadow
+		} else if a.Manual {
+			// Operator decisions apply to every client and stay active
+			// during forced shadow, at L7 as at the bouncers.
 		} else if s.mode == config.ModeCanary && !g.inCanary(rc, s) {
 			outcome = OutcomeCanaryExcluded
 		} else if g.Breaker.Tripped() {
@@ -363,10 +399,10 @@ func (g *RolloutGate) Apply(rc *RequestContext, a Action) Action {
 	// decisions from an earlier shadow period are never enforced, so they
 	// count only while new decisions are themselves shadow decisions.
 	// Manual decisions are operator intent, not detection behaviour.
-	counted := !a.EnforceInShadow && outcome != OutcomeAllowlisted && (!a.Shadow || g.RecordShadow())
+	counted := !a.EnforceInShadow && !a.Manual && outcome != OutcomeAllowlisted && (!a.Shadow || g.RecordShadow())
 	g.Breaker.Record(counted, a.Scenario)
 	// The report records every detection, whatever the outcome.
-	if !a.EnforceInShadow {
+	if !a.EnforceInShadow && !a.Manual {
 		g.record(rc, a, outcome, allowReason)
 	}
 	return out
@@ -387,15 +423,25 @@ func (g *RolloutGate) allowlisted(rc *RequestContext, s *gateSettings) (string, 
 		path = rc.Request.URL.Path
 	}
 	if r, ok := s.allow.Match(rc.Client, path); ok {
+		// Verdicts the store cannot re-derive from the address alone (ASN,
+		// user agent from a network) are remembered so bouncers exempt the
+		// client too. CIDR matches are re-derived statically, so removing
+		// a network takes effect at once; path rules apply to requests,
+		// not clients, and stay L7-only.
+		if rs := string(r); !strings.HasPrefix(rs, "path ") && !strings.HasPrefix(rs, "cidr ") {
+			g.noteDynamic(rc.Client.IP)
+		}
 		return string(r), true
 	}
 	if v := g.bots.Load(); v != nil {
 		if p, ok := v.Verified(rc.Client.IP, rc.Client.UserAgent); ok {
+			g.noteDynamic(rc.Client.IP)
 			return "verified crawler " + p, true
 		}
 	}
 	if v := g.wba.Load(); v != nil && rc.Request != nil {
 		if origin, err := v.Verify(rc.Request, g.secure(rc)); err == nil {
+			g.noteDynamic(rc.Client.IP)
 			return "web bot auth " + origin, true
 		}
 	}
@@ -407,23 +453,7 @@ func (g *RolloutGate) allowlisted(rc *RequestContext, s *gateSettings) (string, 
 // trusted proxy's forwarding header counts (PROXY protocol passes client
 // headers through untouched), and only the last X-Forwarded-Proto value,
 // the one the nearest proxy appended.
-func (g *RolloutGate) secure(rc *RequestContext) bool {
-	r := rc.Request
-	if r.TLS != nil {
-		return true
-	}
-	switch rc.Client.IPSource {
-	case identity.SourceXForwardedFor, identity.SourceForwarded:
-	default:
-		return false
-	}
-	vals := r.Header.Values("X-Forwarded-Proto")
-	if len(vals) == 0 {
-		return false
-	}
-	parts := strings.Split(vals[len(vals)-1], ",")
-	return strings.EqualFold(strings.TrimSpace(parts[len(parts)-1]), "https")
-}
+func (g *RolloutGate) secure(rc *RequestContext) bool { return requestSecure(rc) }
 
 func (g *RolloutGate) inCanary(rc *RequestContext, s *gateSettings) bool {
 	key := ""
@@ -498,6 +528,222 @@ func (g *RolloutGate) observe(rc *RequestContext) {
 	}
 }
 
+// followStore keeps the decision store's enforcement visibility (what
+// external bouncers see) in step with the rollout mode and forced shadow,
+// and exempts allowlisted IPs and networks from automatic decisions.
+func (g *RolloutGate) followStore(s *decision.Store) {
+	g.mu.Lock()
+	g.store = s
+	g.mu.Unlock()
+	g.syncStore()
+	defer s.Reexempt() // restored decisions meet the current allowlist
+	s.SetExempt(func(d decision.Decision) (bool, []string) {
+		st := g.settings.Load()
+		switch d.Scope {
+		case decision.ScopeIP:
+			a, err := netip.ParseAddr(d.Value)
+			if err != nil {
+				return false, nil
+			}
+			if _, ok := st.allow.Match(identity.Client{IP: a}, ""); ok {
+				return true, nil
+			}
+			// Clients the gate has allowlisted per request (ASN matches,
+			// verified crawlers, Web Bot Auth) are exempt too, so bouncers
+			// never block what L7 lets through.
+			return g.dynamicallyAllowed(a), nil
+		case decision.ScopeASN:
+			n, err := strconv.ParseUint(d.Value, 10, 32)
+			if err != nil {
+				return false, nil
+			}
+			_, ok := st.allow.Match(identity.Client{ASN: uint32(n)}, "")
+			return ok, nil
+		case decision.ScopeCIDR:
+			// Bouncers block the CIDR minus the allowlisted networks inside
+			// it; a CIDR inside an allowlisted network is wholly exempt.
+			p, err := netip.ParsePrefix(d.Value)
+			if err != nil {
+				return false, nil
+			}
+			var except []string
+			for _, q := range st.allow.Overlapping(p) {
+				if q.Bits() <= p.Bits() {
+					return true, nil
+				}
+				except = append(except, q.String())
+			}
+			for _, a := range g.dynamicIn(p) {
+				except = append(except, netip.PrefixFrom(a, a.BitLen()).String())
+			}
+			return false, except
+		}
+		return false, nil
+	})
+}
+
+// dynamicallyAllowed reports whether ip was recently allowlisted as a
+// verified crawler or a Web Bot Auth signer.
+func (g *RolloutGate) dynamicallyAllowed(ip netip.Addr) bool {
+	g.dynMu.Lock()
+	defer g.dynMu.Unlock()
+	exp, ok := g.dyn[ip]
+	return ok && g.now().Before(exp)
+}
+
+// dynamicIn returns the live dynamically allowlisted addresses inside p.
+func (g *RolloutGate) dynamicIn(p netip.Prefix) []netip.Addr {
+	now := g.now()
+	g.dynMu.Lock()
+	defer g.dynMu.Unlock()
+	var out []netip.Addr
+	for a, exp := range g.dyn {
+		if now.Before(exp) && p.Contains(a) {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// sweepDynamic drops expired dynamic allowlist entries and re-evaluates
+// the decisions on them, so they reach bouncers again.
+func (g *RolloutGate) sweepDynamic() { g.sweepDynamicAt(g.now()) }
+
+func (g *RolloutGate) sweepDynamicAt(now time.Time) {
+	var expired []netip.Addr
+	g.dynMu.Lock()
+	for a, exp := range g.dyn {
+		if !now.Before(exp) {
+			delete(g.dyn, a)
+			expired = append(expired, a)
+		}
+	}
+	g.dynMu.Unlock()
+	g.mu.Lock()
+	s := g.store
+	g.mu.Unlock()
+	if s == nil {
+		return
+	}
+	for _, a := range expired {
+		s.ReexemptAddr(a)
+	}
+}
+
+// noteDynamic remembers an IP the gate allowlisted per request, and
+// exempts stored decisions on it from bouncers.
+func (g *RolloutGate) noteDynamic(ip netip.Addr) {
+	if !ip.IsValid() {
+		return
+	}
+	ip = ip.Unmap()
+	now := g.now()
+	g.dynMu.RLock()
+	exp, known := g.dyn[ip]
+	g.dynMu.RUnlock()
+	if known && exp.Sub(now) > rememberFor-time.Hour {
+		return // refreshed within the last hour: the hot path takes only a read lock
+	}
+	g.dynMu.Lock()
+	_, known = g.dyn[ip]
+	if g.dyn == nil {
+		g.dyn = map[netip.Addr]time.Time{}
+	}
+	var evicted netip.Addr
+	if len(g.dyn) >= maxRemembered && !known {
+		// Evict the entry closest to expiry among a sample, and treat it
+		// as lapsed: its decisions reach bouncers again.
+		var vexp time.Time
+		n := 0
+		for k, e := range g.dyn {
+			if !evicted.IsValid() || e.Before(vexp) {
+				evicted, vexp = k, e
+			}
+			if n++; n >= 32 {
+				break
+			}
+		}
+		delete(g.dyn, evicted)
+	}
+	g.dyn[ip] = now.Add(rememberFor)
+	g.dynDirty = true
+	g.dynMu.Unlock()
+	g.mu.Lock()
+	s := g.store
+	g.mu.Unlock()
+	if s == nil {
+		return
+	}
+	// Re-evaluate on first sight and on each hourly refresh, so decisions
+	// added since are exempted too.
+	go s.ReexemptAddr(ip)
+	if evicted.IsValid() {
+		go s.ReexemptAddr(evicted)
+	}
+}
+
+// Remembered allowlist addresses.
+const (
+	rememberFor   = 24 * time.Hour
+	maxRemembered = 100000
+)
+
+// rememberFingerprint identifies the rules remembered verdicts depend on
+// (ASNs including the contents of ASN files, user agent rules, crawler
+// and Web Bot Auth settings).
+func rememberFingerprint(a config.Allowlist) string {
+	h := sha256.New()
+	b, _ := json.Marshal(struct {
+		ASNs       []uint32
+		ASNFiles   []string
+		UserAgents []config.UAAllow
+		Bots       config.VerifiedBots
+		WBA        config.WebBotAuth
+	}{a.ASNs, a.ASNFiles, a.UserAgents, a.VerifiedBots, a.WebBotAuth})
+	h.Write(b)
+	for _, f := range a.ASNFiles {
+		if c, err := os.ReadFile(f); err == nil { // #nosec G304 -- operator supplied path
+			h.Write(c)
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil)[:16])
+}
+
+// forgetDynamic clears remembered addresses (after the ASN, user agent,
+// crawler or Web Bot Auth configuration changes) and re-evaluates them.
+func (g *RolloutGate) forgetDynamic() {
+	g.dynMu.Lock()
+	old := g.dyn
+	g.dyn = map[netip.Addr]time.Time{}
+	g.dynDirty = true
+	g.dynMu.Unlock()
+	g.mu.Lock()
+	s := g.store
+	g.mu.Unlock()
+	if s == nil || len(old) == 0 {
+		return
+	}
+	go func() {
+		for a := range old {
+			s.ReexemptAddr(a)
+		}
+	}()
+}
+
+// syncStore publishes the current mode and breaker state to the store.
+// In canary mode bouncers enforce every non-shadow decision. Decisions are
+// stored as shadow when their key falls outside the canary (ShadowForKey);
+// for IP-scoped decisions that matches L7 exactly only with
+// canary_key: ip, as documented.
+func (g *RolloutGate) syncStore() {
+	g.mu.Lock()
+	s := g.store
+	g.mu.Unlock()
+	if s != nil {
+		s.SetEnforcement(g.Mode() == config.ModeShadow, g.Breaker.Tripped())
+	}
+}
+
 // Resume clears forced shadow by operator action.
 func (g *RolloutGate) Resume() bool { return g.Breaker.Resume() }
 
@@ -517,6 +763,7 @@ func (g *RolloutGate) onBreaker(ev rollout.Event) {
 			Message: "Enforcement resumed (" + ev.By + ")", Fields: map[string]any{"by": ev.By}})
 	}
 	g.save()
+	g.syncStore()
 }
 
 // restore loads persisted state: a tripped breaker stays tripped across
@@ -530,6 +777,20 @@ func (g *RolloutGate) restore(c *config.Config) {
 		g.log.Error("rollback is still active from a previous run; enforcement stays in shadow until resumed", "reason", p.Breaker.Reason)
 	}
 	g.Breaker.Restore(p.Breaker)
+	now := g.now()
+	g.dynMu.Lock()
+	g.dyn = map[netip.Addr]time.Time{}
+	if p.RememberedFor != rememberFingerprint(c.Allowlist) {
+		// The rules the addresses were remembered under have changed
+		// since: start again.
+		p.Remembered = nil
+	}
+	for k, exp := range p.Remembered {
+		if a, err := netip.ParseAddr(k); err == nil && exp.After(now) && len(g.dyn) < maxRemembered {
+			g.dyn[a] = exp
+		}
+	}
+	g.dynMu.Unlock()
 	if rep, ok, err := rollout.LoadReport(g.dataDir); err == nil && ok {
 		g.Reporter.Seed(rep)
 	}
@@ -576,9 +837,18 @@ func (g *RolloutGate) save() {
 	if !g.persist {
 		return
 	}
+	g.dynMu.Lock()
+	rem := make(map[string]time.Time, len(g.dyn))
+	for a, exp := range g.dyn {
+		rem[a.String()] = exp
+	}
+	g.dynDirty = false
+	g.dynMu.Unlock()
 	g.mu.Lock()
 	p := g.persisted
 	p.Breaker = g.Breaker.State()
+	p.Remembered = rem
+	p.RememberedFor = rememberFingerprint(g.allowCfg)
 	p.UpdatedAt = g.now()
 	g.persisted = p
 	g.mu.Unlock()
@@ -607,6 +877,13 @@ func (g *RolloutGate) loop(ctx context.Context) {
 const evalInterval = 5 * time.Second
 
 func (g *RolloutGate) tick(lastSave *time.Time) {
+	g.sweepDynamic()
+	g.dynMu.Lock()
+	dirty := g.dynDirty
+	g.dynMu.Unlock()
+	if dirty && g.persist {
+		g.save()
+	}
 	if g.persist && rollout.TakeResume(g.dataDir) {
 		if g.Resume() {
 			g.log.Warn("forced shadow cleared by operator")
@@ -692,6 +969,7 @@ func (g *RolloutGate) registerMetrics() {
 // wireGate connects the gate to the services whose decisions it governs.
 func wireGate(g *RolloutGate, d *DeceptionService, score *ScoringService, scen *ScenarioService) {
 	d.SetGate(g)
+	g.followStore(d.DecisionStore())
 	if score != nil {
 		g.sessionKey = func(rc *RequestContext) string {
 			return score.Engine.SessionKey(sessionToken(rc.Request, score.cookie.Load()))

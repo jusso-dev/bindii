@@ -26,6 +26,32 @@ type Config struct {
 	Rollout    Rollout    `yaml:"rollout"`
 	Allowlist  Allowlist  `yaml:"allowlist"`
 	Rollback   Rollback   `yaml:"rollback"`
+	// DecisionAPI configures the decision store and the local Decision API.
+	DecisionAPI DecisionAPI `yaml:"decision_api"`
+	Challenge   Challenge   `yaml:"challenge"`
+}
+
+// DecisionAPI configures the local Decision API for bouncers. It is served
+// on server.admin_listen.
+type DecisionAPI struct {
+	Enabled         bool     `yaml:"enabled"`
+	StreamKeepalive Duration `yaml:"stream_keepalive"`
+	MaxBouncers     int      `yaml:"max_bouncers"`
+	// MaxDecisions caps active decisions; feed decisions with the
+	// shortest remaining expiry are evicted first, manual ones never.
+	MaxDecisions int `yaml:"max_decisions"`
+	MaxStreams   int `yaml:"max_streams"`
+}
+
+// Challenge configures the challenge page for challenge actions.
+type Challenge struct {
+	// Difficulty is the proof-of-work difficulty in leading zero bits.
+	Difficulty int `yaml:"difficulty"`
+	// PassDuration is how long a solved challenge exempts a client from
+	// challenge actions (blocks and tarpits still apply).
+	PassDuration Duration `yaml:"pass_duration"`
+	// CookieName is the pass cookie.
+	CookieName string `yaml:"cookie_name"`
 }
 
 // Rollout configures canary enforcement.
@@ -498,6 +524,8 @@ func Defaults() Config {
 			},
 			WebBotAuth: WebBotAuth{TrustedDirectories: []string{}, CacheTTL: Duration(3600e9), MaxClockSkew: Duration(60e9), MaxValidity: Duration(24 * 3600e9)},
 		},
+		DecisionAPI: DecisionAPI{Enabled: true, StreamKeepalive: Duration(15e9), MaxBouncers: 100, MaxDecisions: 200000, MaxStreams: 200},
+		Challenge:   Challenge{Difficulty: 16, PassDuration: Duration(3600e9), CookieName: "__bindii_pass"},
 		Rollback: Rollback{
 			Enabled: true, Window: Duration(600e9), MaxBlockRate: 0.05, MaxBlockRateMultiplier: 5,
 			MinRequests: 1000, Cooldown: Duration(3600e9), AutoResume: false, ScenarioShare: 0.8,

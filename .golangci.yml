@@ -31,6 +31,8 @@ linters:
         - canceled
         # MaxMind database field names.
         - organization
+        # CSS property names in the embedded challenge page.
+        - color
     revive:
       rules:
         - name: exported

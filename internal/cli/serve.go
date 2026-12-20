@@ -120,6 +120,9 @@ func buildComponents(prov config.Provider, logger *slog.Logger, info BuildInfo) 
 		_, _ = w.Write([]byte("ok\n"))
 	})
 	admin.Handle("GET /metrics", observe.Default.Handler())
+	if api := proxySrv.DecisionAPI(); api != nil {
+		api.Register(admin)
+	}
 	admin.HandleFunc("GET /version", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = fmt.Fprintf(w, "%s %s\n", orUnknown(info.Version), orUnknown(info.Commit))

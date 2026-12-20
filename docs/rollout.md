@@ -13,7 +13,7 @@ rollout:
   min_shadow_period: 72h
 ```
 
-- **shadow** (the default): scores, scenario matches and would-be decisions are computed and logged with `shadow: true`, but nothing is enforced. The only exception is an explicit manual decision marked `enforce_in_shadow` (the decision API arrives with issue #8). Decoys are still served (serving fake content blocks no one) unless `deception.shadow_serve_decoys` is off.
+- **shadow** (the default): scores, scenario matches and would-be decisions are computed and logged with `shadow: true`, but nothing is enforced. The only exception is an explicit manual decision marked `enforce_in_shadow` (see [decisions.md](decisions.md)). Decoys are still served (serving fake content blocks no one) unless `deception.shadow_serve_decoys` is off.
 - **canary**: enforcement applies to a stable subset of clients. Bindii computes an HMAC of the client's `canary_key` under a salt, maps it to a bucket from 0 to 99, and enforces when the bucket is below `canary_percent`. Everyone else is treated as shadow. The same client always lands in the same bucket, so it never flaps between enforced and shadow.
 - **enforce**: enforcement applies to everyone except allowlisted clients.
 
@@ -32,7 +32,7 @@ Canary selection is a rollout tool, not a security boundary. A client that can c
 - with `session`, by dropping or rotating its session;
 - with `correlation`, by shaping its fingerprints.
 
-For adversarial traffic, prefer `ip` or `correlation`. Either way, canary limits who is enforced while you gain confidence.
+For adversarial traffic, prefer `ip` or `correlation`. When bouncers enforce decisions (see [decisions.md](decisions.md)), use `ip`: bouncers act on addresses, and decisions are bucketed by their own key, so only with `ip` do the bouncers and L7 select the same canary clients. Either way, canary limits who is enforced while you gain confidence.
 
 The salt derives from the deployment secret (`correlation.secret`) and the rotation epoch: whole multiples of `canary_salt_rotation` since the Unix epoch, in UTC. Every replica therefore agrees on each client's bucket. When the salt rotates, buckets are reshuffled and some clients change between enforced and shadow. With the default 24 hours, rotation happens at 00:00 UTC. Choose a period that lines up with a quiet time for your traffic.
 
@@ -55,9 +55,10 @@ type Gate interface {
 For each request with an enforcing intended action, the gate checks these in order:
 
 1. An explicit manual decision marked `enforce_in_shadow` is always enforced, even for allowlisted clients, so an operator can block a compromised client inside an allowlisted range.
-2. A stored shadow decision is only reported.
-3. Allowlists (CIDR, ASN, path, user agent with networks, verified crawler, Web Bot Auth) skip enforcement.
-4. Shadow mode, then canary selection, then forced shadow.
+2. Other manual decisions are enforced in canary and enforce mode for every client: canary selection does not apply to them, and they stay active during forced shadow. Allowlists and shadow mode still apply to them.
+3. A stored shadow decision is only reported.
+4. Allowlists (CIDR, ASN, path, user agent with networks, verified crawler, Web Bot Auth) skip enforcement.
+5. Shadow mode, then canary selection, then forced shadow.
 
 The outcome recorded is one of:
 
@@ -90,7 +91,7 @@ allowlist:
   paths: ["/healthz", "/readyz"]   # exact, or a prefix when ending in /
 ```
 
-Explicit manual decisions still apply to allowlisted clients (see the precedence above). Allowlisted clients skip all other enforcement, but their detections are still recorded and appear in the rollout report as "allowlisted clients that would have been hit". That matters because an attacker may route through allowlisted infrastructure.
+Manual decisions marked `enforce_in_shadow` still apply to allowlisted clients (see the precedence above). Allowlisted clients skip all other enforcement, but their detections are still recorded and appear in the rollout report as "allowlisted clients that would have been hit". That matters because an attacker may route through allowlisted infrastructure.
 
 Notes on each kind of allowlist:
 

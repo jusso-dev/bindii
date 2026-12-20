@@ -227,6 +227,23 @@ func CleanPath(p string) string {
 	return c
 }
 
+// Overlapping returns the allowlisted networks that overlap p. User-agent
+// rules allowlist only matching agents from their networks, so a
+// network-wide block may still apply to everyone else there; they do not
+// count.
+func (a *Allowlist) Overlapping(p netip.Prefix) []netip.Prefix {
+	if a == nil {
+		return nil
+	}
+	var out []netip.Prefix
+	for q := range a.nets.set {
+		if q.Overlaps(p) {
+			out = append(out, q)
+		}
+	}
+	return out
+}
+
 // Reason explains why a request is allowlisted.
 type Reason string
 

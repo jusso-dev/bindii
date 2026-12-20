@@ -75,6 +75,7 @@ type Bindii struct {
 	scen    *proxy.ScenarioService
 	decep   *proxy.DeceptionService
 	gate    *proxy.RolloutGate
+	chal    *proxy.Challenger
 
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
@@ -154,6 +155,8 @@ func New(opts Options) (*Bindii, error) {
 	}
 	b.gate = gate
 	proxy.WireGate(gate, decep, b.score, b.scen)
+	b.chal = proxy.NewChallenger(ident.Secret, b.prov.Current().Config())
+	proxy.UseChallenger(b.engine, decep, b.chal)
 	b.setTrusted(b.prov.Current().Config())
 
 	if rel != nil {
@@ -182,6 +185,7 @@ func New(opts Options) (*Bindii, error) {
 					}
 					b.decep.Apply(s.Config())
 					b.gate.Reload(s.Config())
+					b.chal.Apply(s.Config())
 				}
 			}
 		}()

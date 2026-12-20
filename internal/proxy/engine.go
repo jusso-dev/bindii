@@ -130,6 +130,8 @@ type Engine struct {
 	decoy      atomic.Pointer[DecoyResponder]
 	failClosed atomic.Pointer[Responder]
 	gate       atomic.Pointer[Gate]
+	// challenge handles challenge passes and the solution endpoint.
+	challenge  atomic.Pointer[ChallengeHandler]
 	responders sync.Map // ActionKind -> Responder
 	breaker    *breaker
 	limiter    *logging.ErrorLimiter
@@ -231,6 +233,22 @@ func (e *Engine) SetDecoyResponder(f DecoyResponder) {
 	}
 }
 
+// ChallengeHandler lets clients pass challenge actions.
+type ChallengeHandler interface {
+	// Passed reports whether the request carries a valid challenge pass.
+	Passed(r *http.Request, rc *RequestContext) bool
+	// Intercept handles the challenge solution endpoint. It reports false
+	// for other requests.
+	Intercept(w http.ResponseWriter, r *http.Request, rc *RequestContext) bool
+}
+
+// SetChallengeHandler registers the challenge handler.
+func (e *Engine) SetChallengeHandler(h ChallengeHandler) {
+	if h != nil {
+		e.challenge.Store(&h)
+	}
+}
+
 // SetGate registers the rollout gate, the final decision step.
 func (e *Engine) SetGate(g Gate) {
 	if g != nil {
@@ -328,6 +346,10 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request, next http.Handler
 	}
 	r = r.WithContext(context.WithValue(logging.WithRequestID(r.Context(), rc.RequestID), rcKey{}, rc.holder))
 	rc.Request = r
+	ch := e.challenge.Load()
+	if ch != nil && (*ch).Intercept(w, r, rc) {
+		return
+	}
 
 	e.inspect(r.Context(), s, rc)
 	r = rc.Request // a stage may have replaced the body
@@ -357,6 +379,11 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request, next http.Handler
 			} else {
 				next.ServeHTTP(rw, r)
 			}
+		case gated.Kind == ActionChallenge && !gated.Shadow && ch != nil && (*ch).Passed(r, rc):
+			// A solved challenge lets the client through; the decision is
+			// still recorded.
+			rc.Applied = Action{Kind: ActionLog, Reason: "challenge_passed", Scenario: gated.Scenario}
+			next.ServeHTTP(rw, r)
 		case gated.Kind.Enforcing() && !gated.Shadow:
 			rc.Applied = gated
 			e.enforced.Add(1)

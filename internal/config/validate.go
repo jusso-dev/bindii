@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -72,6 +73,7 @@ func Validate(c *Config) Errors {
 	validateScenarios(c, add)
 	validateDeception(c, add)
 	validateRollout(c, add)
+	validateDecisionAPI(c, add)
 
 	if c.State.DataDir == "" {
 		add("state.data_dir", "must not be empty")
@@ -547,3 +549,31 @@ func validateRollout(c *Config, add func(path, format string, args ...any)) {
 		add("rollback.scenario_share", "must be in (0, 1]")
 	}
 }
+
+func validateDecisionAPI(c *Config, add func(path, format string, args ...any)) {
+	d := c.DecisionAPI
+	if k := d.StreamKeepalive.D(); k < 1e9 || k > 300e9 {
+		add("decision_api.stream_keepalive", "must be between 1s and 5m")
+	}
+	if d.MaxBouncers < 1 || d.MaxBouncers > 10000 {
+		add("decision_api.max_bouncers", "must be between 1 and 10000")
+	}
+	if d.MaxDecisions < 100 || d.MaxDecisions > 10_000_000 {
+		add("decision_api.max_decisions", "must be between 100 and 10000000")
+	}
+	if d.MaxStreams < 1 || d.MaxStreams > 100000 {
+		add("decision_api.max_streams", "must be between 1 and 100000")
+	}
+	ch := c.Challenge
+	if ch.Difficulty < 8 || ch.Difficulty > 24 {
+		add("challenge.difficulty", "must be between 8 and 24 bits")
+	}
+	if p := ch.PassDuration.D(); p < 60e9 || p > 7*24*3600e9 {
+		add("challenge.pass_duration", "must be between 1m and 168h")
+	}
+	if !cookieNameRE.MatchString(ch.CookieName) {
+		add("challenge.cookie_name", "must be a valid cookie name")
+	}
+}
+
+var cookieNameRE = regexp.MustCompile(`^[A-Za-z0-9!#$%&'*+.^_` + "`" + `|~-]{1,64}$`)

@@ -54,6 +54,7 @@ func TestAdminServesTLS(t *testing.T) {
 	c.Server.AdminListen = "127.0.0.1:0"
 	c.Server.Listen = "127.0.0.1:0"
 	c.Admin.TLS = config.AdminTLS{CertFile: cp, KeyFile: kp}
+	c.State.DataDir = t.TempDir()
 	snap, err := config.FromConfig(c)
 	if err != nil {
 		t.Fatal(err)

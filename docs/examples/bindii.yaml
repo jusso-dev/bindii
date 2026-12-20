@@ -47,3 +47,13 @@ rollback:
   cooldown: 1h
   auto_resume: false
   scenario_share: 0.8
+decision_api:
+  enabled: true                    # served on server.admin_listen
+  stream_keepalive: 15s
+  max_bouncers: 100
+  max_decisions: 200000
+  max_streams: 200
+challenge:
+  difficulty: 16                   # proof-of-work bits, 8 to 24
+  pass_duration: 1h
+  cookie_name: __bindii_pass

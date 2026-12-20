@@ -39,6 +39,7 @@ var hotReloadable = map[string]bool{
 	"rollout":                                      true,
 	"allowlist":                                    true,
 	"rollback":                                     true,
+	"challenge":                                    true,
 }
 
 // MarkHotReloadable records that a key prefix is applied on reload. Feature

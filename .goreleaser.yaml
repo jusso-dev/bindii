@@ -19,6 +19,49 @@ builds:
       - goos: windows
         goarch: arm64
 
+  - id: bindii-bouncer-http
+    main: ./cmd/bindii-bouncer-http
+    binary: bindii-bouncer-http
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    ignore:
+      - goos: windows
+        goarch: arm64
+  - id: bindii-bouncer-cloud
+    main: ./cmd/bindii-bouncer-cloud
+    binary: bindii-bouncer-cloud
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    ignore:
+      - goos: windows
+        goarch: arm64
+  - id: bindii-bouncer-nft
+    main: ./cmd/bindii-bouncer-nft
+    binary: bindii-bouncer-nft
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    goos: [linux]
+    goarch: [amd64, arm64]
+
 archives:
   - id: bindii
     formats: [tar.gz]

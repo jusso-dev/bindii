@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jusso-dev/bindii/internal/config"
+	"github.com/jusso-dev/bindii/internal/decision"
 	"github.com/jusso-dev/bindii/internal/identity"
 )
 
@@ -39,9 +40,14 @@ type Server struct {
 	scen   *ScenarioService
 	decep  *DeceptionService
 	gate   *RolloutGate
-	active *config.Config // configuration the router was built from
-	router atomic.Pointer[Router]
-	tlsMgr *TLSManager
+	db     *decision.DB
+	keys   *decision.Keys
+	chal   *Challenger
+	// keysStop stops the bouncer key refresh.
+	keysStop context.CancelFunc
+	active   *config.Config // configuration the router was built from
+	router   atomic.Pointer[Router]
+	tlsMgr   *TLSManager
 
 	// Capture configures the identity capture listeners (ClientHello
 	// beneath crypto/tls, first client bytes above it, PROXY protocol).
@@ -106,6 +112,11 @@ func NewServer(prov config.Provider, engine *Engine, log *slog.Logger) (*Server,
 	}
 	s.decep = decep
 	decep.FeedScoring(s.score)
+	if err := s.openDecisions(cfg, log); err != nil {
+		return nil, err
+	}
+	s.chal = NewChallenger(ident.Secret, cfg)
+	UseChallenger(engine, decep, s.chal)
 	gate, err := NewRolloutGate(cfg, engine, GateOptions{Secret: ident.Secret, Persist: true}, log)
 	if err != nil {
 		return nil, err
@@ -140,6 +151,50 @@ func (s *Server) buildRouter(cfg *config.Config) (*Router, error) {
 
 // Deception returns the deception service.
 func (s *Server) Deception() *DeceptionService { return s.decep }
+
+// openDecisions opens the persistent decision store and bouncer keys.
+func (s *Server) openDecisions(cfg *config.Config, log *slog.Logger) error {
+	db, err := decision.OpenDB(cfg.State.DataDir, log)
+	if err != nil {
+		return fmt.Errorf("open decision store: %w", err)
+	}
+	decs, next, err := db.Load(time.Now())
+	if err != nil {
+		_ = db.Close(context.Background())
+		return fmt.Errorf("load decisions: %w", err)
+	}
+	boot, err := db.NextBoot()
+	if err != nil {
+		_ = db.Close(context.Background())
+		return fmt.Errorf("decision store boot counter: %w", err)
+	}
+	store := decision.NewStore(decision.Options{MaxDecisions: cfg.DecisionAPI.MaxDecisions, Persister: db,
+		Initial: decs, NextID: next, Boot: boot})
+	keys, err := decision.NewKeys(db.SQL(), cfg.DecisionAPI.MaxBouncers)
+	if err != nil {
+		_ = db.Close(context.Background())
+		return fmt.Errorf("load bouncer keys: %w", err)
+	}
+	s.db, s.keys = db, keys
+	s.decep.UseDecisionStore(store)
+	ctx, cancel := context.WithCancel(context.Background())
+	s.keysStop = cancel
+	go keys.Run(ctx)
+	if len(decs) > 0 {
+		s.log.Info("decisions restored", "count", store.Len())
+	}
+	return nil
+}
+
+// DecisionAPI returns the Decision API, or nil when disabled.
+func (s *Server) DecisionAPI() *decision.API {
+	cfg := s.prov.Current().Config()
+	if !cfg.DecisionAPI.Enabled {
+		return nil
+	}
+	return decision.NewAPI(decision.APIOptions{Store: s.decep.DecisionStore(), Keys: s.keys, DB: s.db,
+		Keepalive: cfg.DecisionAPI.StreamKeepalive.D(), MaxStreams: cfg.DecisionAPI.MaxStreams, Log: s.log})
+}
 
 // Rollout returns the rollout gate.
 func (s *Server) Rollout() *RolloutGate { return s.gate }
@@ -297,6 +352,7 @@ func (s *Server) reload(cfg *config.Config) {
 	}
 	s.decep.Apply(cfg)
 	s.gate.Reload(cfg)
+	s.chal.Apply(cfg)
 	// Listeners share these, so a proxy removed from trusted_proxies stops
 	// being able to set PROXY headers on the next connection.
 	if trusted, err := ParseTrusted(cfg.Server.TrustedProxies); err == nil {
@@ -383,6 +439,10 @@ func (s *Server) Stop(ctx context.Context) error {
 		errs = append(errs, err)
 	}
 	if err := s.gate.Close(ctx); err != nil {
+		errs = append(errs, err)
+	}
+	s.keysStop()
+	if err := s.db.Close(ctx); err != nil {
 		errs = append(errs, err)
 	}
 	if err := s.score.Close(ctx); err != nil {

@@ -26,7 +26,13 @@ type Persisted struct {
 	// the min_shadow_period warning.
 	ShadowSince time.Time `json:"shadow_since,omitzero"`
 	ShadowUntil time.Time `json:"shadow_until,omitzero"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	// Remembered holds addresses the gate allowlisted per request (ASN,
+	// user agent from a network, verified crawler, Web Bot Auth) with
+	// their expiry, so bouncer exemptions survive a restart.
+	Remembered map[string]time.Time `json:"remembered,omitempty"`
+	// RememberedFor fingerprints the rules Remembered was built under.
+	RememberedFor string    `json:"remembered_for,omitempty"`
+	UpdatedAt     time.Time `json:"updated_at"`
 }
 
 // LoadState reads the persisted state. A missing file is not an error.

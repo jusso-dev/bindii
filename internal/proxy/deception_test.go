@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jusso-dev/bindii/internal/config"
+	"github.com/jusso-dev/bindii/internal/decision"
 	"github.com/jusso-dev/bindii/internal/identity"
 	"github.com/jusso-dev/bindii/internal/observe"
 	"github.com/jusso-dev/bindii/internal/scoring"
@@ -114,7 +116,7 @@ func TestDecoyInShadowMode(t *testing.T) {
 	srv.reload(&cfg)
 	srv.Engine().Apply(SettingsFromConfig(&cfg))
 	srv.Scoring().Apply(&cfg)
-	rec, ok := srv.Deception().Decisions.Lookup(clientFor("203.0.113.11"), "", time.Now())
+	rec, ok := srv.Deception().Decisions().Lookup(clientFor("203.0.113.11"), "", time.Now())
 	if !ok || !rec.Shadow {
 		t.Fatalf("decoy hit in shadow mode created %+v", rec)
 	}
@@ -324,12 +326,12 @@ func TestShadowThenEnforceStillCatchesDecoyHits(t *testing.T) {
 }
 
 func TestEnforcingDecisionOutranksShadow(t *testing.T) {
-	l := NewLocalDecisions(100)
+	l := NewMemoryDecisions(100)
 	c := clientFor("203.0.113.32")
 	c.CorrelationKey = "k1"
 	now := time.Now()
-	l.Put(DecisionRecord{Key: scoring.Key{Kind: scoring.KeyIP, Val: "203.0.113.32"}, Action: ActionBlock, Shadow: true, Expires: now.Add(time.Hour)})
-	l.Put(DecisionRecord{Key: scoring.Key{Kind: scoring.KeyCorrelation, Val: "k1"}, Action: ActionTarpit, Expires: now.Add(time.Hour)})
+	l.Put(DecisionRecord{Key: scoring.Key{Kind: scoring.KeyIP, Val: "203.0.113.32"}, Action: ActionBlock, Origin: "decoy", Shadow: true, Expires: now.Add(time.Hour)})
+	l.Put(DecisionRecord{Key: scoring.Key{Kind: scoring.KeyCorrelation, Val: "k1"}, Action: ActionTarpit, Origin: "decoy", Expires: now.Add(time.Hour)})
 	rec, ok := l.Lookup(c, "", now)
 	if !ok || rec.Shadow || rec.Action != ActionTarpit {
 		t.Fatalf("got %+v", rec)
@@ -384,8 +386,12 @@ func TestCorrelationDecisionCapped(t *testing.T) {
 	ua := map[string]string{"User-Agent": "popular-browser/1.0"}
 	getAs(t, "http://"+srv.Addrs()[0].String(), "/.env", "203.0.113.42", ua)
 	c := clientFor("192.0.2.200")
-	c.CorrelationKey = srv.Deception().local.anyCorrelation()
-	rec, ok := srv.Deception().Decisions.Lookup(c, "", time.Now())
+	for _, d := range mustList(t, srv.Deception().DecisionStore()) {
+		if d.Scope == decision.ScopeCorrelation {
+			c.CorrelationKey = d.Value
+		}
+	}
+	rec, ok := srv.Deception().Decisions().Lookup(c, "", time.Now())
 	if !ok || rec.Action != ActionTarpit || time.Until(rec.Expires) > time.Hour+time.Minute {
 		t.Fatalf("correlation-only decision not capped: %+v", rec)
 	}
@@ -401,4 +407,13 @@ func TestSessionScopedScenarioDecisionEnforced(t *testing.T) {
 	if _, body := getAs(t, "http://"+srv.Addrs()[0].String(), "/", "198.51.100.77", map[string]string{"Authorization": "Bearer abc"}); strings.Contains(body, "real app") {
 		t.Fatal("session-scoped decision not enforced")
 	}
+}
+
+func mustList(t *testing.T, s *decision.Store) []decision.Decision {
+	t.Helper()
+	l, err := s.List(context.Background(), decision.Filter{IncludeShadow: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
 }

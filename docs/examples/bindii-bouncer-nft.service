@@ -1,0 +1,22 @@
+[Unit]
+Description=Bindii nftables bouncer
+After=network-online.target bindii.service
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/bindii-bouncer-nft --cache /var/lib/bindii-bouncer-nft/decisions.json
+Restart=on-failure
+RestartSec=5s
+StateDirectory=bindii-bouncer-nft
+DynamicUser=yes
+AmbientCapabilities=CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+LoadCredential=nft.key:/etc/bindii/nft.key
+Environment=BINDII_API_KEY_FILE=%d/nft.key
+
+[Install]
+WantedBy=multi-user.target

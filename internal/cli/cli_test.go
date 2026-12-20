@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -135,7 +136,7 @@ func TestServeInvalidConfig(t *testing.T) {
 
 func TestServeAdminTLSMissingKeyPair(t *testing.T) {
 	cfg := filepath.Join(t.TempDir(), "bindii.yaml")
-	body := "server:\n  listen: \"127.0.0.1:0\"\n  admin_listen: \"127.0.0.1:0\"\nadmin:\n  tls:\n    cert_file: /nonexistent/c.pem\n    key_file: /nonexistent/k.pem\n"
+	body := "server:\n  listen: \"127.0.0.1:0\"\n  admin_listen: \"127.0.0.1:0\"\nadmin:\n  tls:\n    cert_file: /nonexistent/c.pem\n    key_file: /nonexistent/k.pem\nstate:\n  data_dir: " + strconv.Quote(t.TempDir()) + "\n"
 	_ = os.WriteFile(cfg, []byte(body), 0o600)
 	code, _, errOut := run("serve", "--config", cfg)
 	if code != ExitFailure || !strings.Contains(errOut, "admin TLS") {

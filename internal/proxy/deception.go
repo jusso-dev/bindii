@@ -14,6 +14,7 @@ import (
 
 	"github.com/jusso-dev/bindii/internal/config"
 	"github.com/jusso-dev/bindii/internal/deception"
+	"github.com/jusso-dev/bindii/internal/decision"
 	"github.com/jusso-dev/bindii/internal/identity"
 	"github.com/jusso-dev/bindii/internal/observe"
 	"github.com/jusso-dev/bindii/internal/scenario"
@@ -25,9 +26,9 @@ import (
 const annotationDecoy = "decoy"
 
 // DeceptionService wires decoys, canaries, the tarpit and uniform
-// responses into the pipeline. It also owns the local decision backend
-// that applies decoy, canary and scenario decisions to later requests
-// until the decision store (issue #8) takes over.
+// responses into the pipeline. It also runs the decision lookup stage that
+// applies stored decisions (decoy, canary, scenario, scoring, feed and
+// manual) to requests.
 type DeceptionService struct {
 	probeMu     sync.Mutex
 	probed      map[string]string // decoy Key -> reason, decoys the upstream serves
@@ -39,18 +40,19 @@ type DeceptionService struct {
 	// sessionKey hashes the request's session token (set by FeedScoring).
 	sessionKey func(*RequestContext) string
 	// onAbort receives tarpit early disconnects (fed into scoring).
-	onAbort   func(deception.Hit)
-	Svc       *deception.Service
-	Decisions DecisionBackend
-	local     *LocalDecisions
-	log       *slog.Logger
-	cancel    context.CancelFunc
-	wg        sync.WaitGroup
-	mode      atomicString
-	enabled   atomicBoolPtr
+	onAbort func(deception.Hit)
+	Svc     *deception.Service
+	store   atomic.Pointer[StoreBackend]
+	log     *slog.Logger
+	cancel  context.CancelFunc
+	wg      sync.WaitGroup
+	mode    atomicString
+	enabled atomicBoolPtr
 	// gate, when set, decides whether new decisions are shadow decisions
 	// (shadow mode or forced shadow).
 	gate atomic.Pointer[RolloutGate]
+	// chal serves the challenge page for challenge actions.
+	chal atomic.Pointer[Challenger]
 }
 
 // DeceptionSettingsFromConfig maps configuration to service settings.
@@ -102,9 +104,10 @@ func NewDeceptionService(cfg *config.Config, pipeline *Engine, scen *ScenarioSer
 	if err != nil {
 		return nil, err
 	}
-	local := NewLocalDecisions(200000)
-	d := &DeceptionService{Svc: svc, Decisions: local, local: local, log: log.With("component", "deception"),
+	store := NewMemoryDecisions(cfg.DecisionAPI.MaxDecisions)
+	d := &DeceptionService{Svc: svc, log: log.With("component", "deception"),
 		probed: map[string]string{}, clear: map[string]bool{}, decoyCfg: decoys, probeOn: probeOn}
+	d.store.Store(store)
 	d.rebuild()
 	d.mode.Store(cfg.Mode)
 	d.enabled.Store(cfg.Deception.Enabled)
@@ -112,7 +115,7 @@ func NewDeceptionService(cfg *config.Config, pipeline *Engine, scen *ScenarioSer
 	d.cancel = cancel
 	d.ctx = ctx
 	d.wg.Add(1)
-	go func() { defer d.wg.Done(); local.Run(ctx) }()
+	go func() { defer d.wg.Done(); d.sweep(ctx) }()
 	if probeOn && cfg.Deception.Enabled {
 		// The conflict check runs in the background so start-up is never
 		// delayed. Until a decoy is known not to overlap a real route, it
@@ -130,12 +133,37 @@ func NewDeceptionService(cfg *config.Config, pipeline *Engine, scen *ScenarioSer
 	pipeline.SetDecoyResponder(d.serveDecoy)
 	pipeline.SetResponder(ActionTarpit, d.respondTarpit)
 	pipeline.SetResponder(ActionBlock, d.respondGeneric(http.StatusForbidden))
-	// The challenge page arrives with the action engine (issue #8); until
-	// then a challenge is answered like a block (with the uniform response
-	// when generic_errors is on).
-	pipeline.SetResponder(ActionChallenge, d.respondGeneric(http.StatusForbidden))
+	// Without a challenger (SetChallenger), a challenge is answered like a
+	// block.
+	pipeline.SetResponder(ActionChallenge, d.respondChallenge)
 	pipeline.SetFailClosedResponder(d.respondGeneric(http.StatusServiceUnavailable))
 	return d, nil
+}
+
+// UseDecisionStore replaces the in-memory decision store (the server uses
+// the persistent one). Call it before serving.
+func (d *DeceptionService) UseDecisionStore(s *decision.Store) {
+	d.store.Store(&StoreBackend{Store: s})
+}
+
+// DecisionStore returns the decision store.
+func (d *DeceptionService) DecisionStore() *decision.Store { return d.store.Load().Store }
+
+// Decisions returns the decision backend.
+func (d *DeceptionService) Decisions() DecisionBackend { return d.store.Load() }
+
+// sweep removes expired decisions every second.
+func (d *DeceptionService) sweep(ctx context.Context) {
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			d.store.Load().Store.Sweep()
+		}
+	}
 }
 
 // probeAll probes every configured upstream. A decoy is clear only when
@@ -316,7 +344,7 @@ func (d *DeceptionService) onHit(h deception.Hit) {
 	for _, k := range h.Keys {
 		switch k.Kind {
 		case scoring.KeyIP:
-			d.Decisions.Put(DecisionRecord{Key: k, Action: kind, Reason: string(h.Kind), Scenario: "bindii/decoy-hit", Origin: "decoy", Expires: exp, Shadow: h.Shadow})
+			d.Decisions().Put(DecisionRecord{Key: k, Action: kind, Reason: string(h.Kind), Scenario: "bindii/decoy-hit", Origin: "decoy", Expires: exp, Shadow: h.Shadow})
 		case scoring.KeyCorrelation:
 			// A fingerprint can be imitated, and on a quiet site a popular
 			// one may not be flagged common yet, so decisions on the
@@ -328,7 +356,7 @@ func (d *DeceptionService) onHit(h deception.Hit) {
 			if lim := h.Time.Add(correlationDecisionMax); cexp.After(lim) {
 				cexp = lim
 			}
-			d.Decisions.Put(DecisionRecord{Key: k, Action: ck, Reason: string(h.Kind), Scenario: "bindii/decoy-hit", Origin: "decoy", Expires: cexp, Shadow: h.Shadow})
+			d.Decisions().Put(DecisionRecord{Key: k, Action: ck, Reason: string(h.Kind), Scenario: "bindii/decoy-hit", Origin: "decoy", Expires: cexp, Shadow: h.Shadow})
 		}
 	}
 }
@@ -343,7 +371,21 @@ func (d *DeceptionService) Matched(m scenario.Match) {
 	if g := d.gate.Load(); g != nil {
 		shadow = g.ShadowForKey(m.Key, m.Time)
 	}
-	d.Decisions.Put(DecisionRecord{Key: m.Key, Action: kind, Reason: "scenario", Scenario: m.Scenario, Origin: "scenario", Expires: m.Time.Add(m.Duration), Shadow: shadow})
+	d.Decisions().Put(DecisionRecord{Key: m.Key, Action: kind, Reason: "scenario", Scenario: m.Scenario, Origin: "scenario", Expires: m.Time.Add(m.Duration), Shadow: shadow})
+}
+
+// SetChallenger enables the challenge page.
+func (d *DeceptionService) SetChallenger(c *Challenger) { d.chal.Store(c) }
+
+// respondChallenge serves the proof-of-work page, or the block response
+// when no challenger is configured.
+func (d *DeceptionService) respondChallenge(w http.ResponseWriter, r *http.Request, rc *RequestContext) {
+	if c := d.chal.Load(); c != nil {
+		d.Svc.Jitter(r.Context())
+		c.ServeChallenge(w, r, rc.Client)
+		return
+	}
+	d.respondGeneric(http.StatusForbidden)(w, r, rc)
 }
 
 // respondTarpit drips a plausible response to tarpitted clients, falling
@@ -398,9 +440,24 @@ func (s *deceptionStage) Process(_ context.Context, rc *RequestContext) (Action,
 	var shadowRec *DecisionRecord
 	// Disabling deception releases decoy and canary decisions; scenario and
 	// other decisions still apply.
-	if rec, ok := d.Decisions.Lookup(rc.Client, session, rc.ReceivedAt); ok && rec.Action > ActionLog && (enabled || rec.Origin != "decoy") {
+	rec, ok := d.Decisions().Lookup(rc.Client, session, rc.ReceivedAt)
+	if ok && rec.Action == ActionChallenge && !rec.Shadow {
+		if c := d.chal.Load(); c != nil && c.Passed(r, rc.Client) {
+			// A solved challenge satisfies challenge decisions only: look
+			// again without them, so a block or tarpit still applies.
+			rc.Annotations[annotationChallengePassed] = true
+			rec, ok = d.Decisions().LookupWithout(rc.Client, session, rc.ReceivedAt, ActionChallenge)
+		}
+	}
+	if ok && rec.Action == ActionLog && !rec.Shadow {
+		// Log decisions pass through; the match is recorded.
+		rc.Annotations[annotationDecisionID] = rec.ID
+		rc.Annotations[annotationDecisionLog] = rec.Scenario
+	}
+	if ok && rec.Action > ActionLog && (enabled || rec.Origin != "decoy") {
 		if !rec.Shadow {
-			return Action{Kind: rec.Action, Reason: rec.Reason, Scenario: rec.Scenario, EnforceInShadow: rec.EnforceInShadow}, nil
+			rc.Annotations[annotationDecisionID] = rec.ID
+			return Action{Kind: rec.Action, Reason: rec.Reason, Scenario: rec.Scenario, EnforceInShadow: rec.EnforceInShadow, Manual: rec.Origin == "manual"}, nil
 		}
 		// A shadow decision is only reported; decoys and canary checks
 		// still run, so deception keeps working in shadow mode and after
@@ -444,6 +501,17 @@ func (s *deceptionStage) Process(_ context.Context, rc *RequestContext) (Action,
 
 // annotationSession carries the hashed session key for decision lookups.
 const annotationSession = "session.key"
+
+// annotationDecisionID carries the ID of the stored decision applied to
+// the request.
+const annotationDecisionID = "decision.id"
+
+// annotationDecisionLog marks a request that matched a stored log
+// decision (its value is the scenario).
+const annotationDecisionLog = "decision.log"
+
+// annotationChallengePassed marks a request with a valid challenge pass.
+const annotationChallengePassed = "challenge.passed"
 
 // correlationDecisionMax caps decoy decisions made on a correlation key.
 const correlationDecisionMax = time.Hour

@@ -63,6 +63,9 @@ type Action struct {
 	// EnforceInShadow marks explicit manual decisions that are enforced in
 	// shadow mode, during forced shadow and for allowlisted clients.
 	EnforceInShadow bool
+	// Manual marks operator decisions: they apply to every client (no
+	// canary selection) and stay active during forced shadow.
+	Manual bool
 }
 
 // ResponseMeta describes the response sent to the client.

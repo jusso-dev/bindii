@@ -1,0 +1,286 @@
+// Package decision implements the decision store and the local Decision
+// API. Detections become decisions; the built-in L7 action engine and
+// external bouncers enforce them.
+package decision
+
+import (
+	"errors"
+	"fmt"
+	"net/netip"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Scope is what a decision applies to.
+type Scope string
+
+// Scopes.
+const (
+	ScopeIP          Scope = "ip"
+	ScopeCIDR        Scope = "cidr"
+	ScopeCorrelation Scope = "correlation"
+	ScopeSession     Scope = "session"
+	ScopeJA4         Scope = "ja4"
+	ScopeASN         Scope = "asn"
+)
+
+// AllScopes lists every scope.
+var AllScopes = []Scope{ScopeIP, ScopeCIDR, ScopeCorrelation, ScopeSession, ScopeJA4, ScopeASN}
+
+// Actions, weakest first.
+const (
+	ActionLog       = "log"
+	ActionChallenge = "challenge"
+	ActionTarpit    = "tarpit"
+	ActionBlock     = "block"
+)
+
+// Origins.
+const (
+	OriginScoring  = "scoring"
+	OriginScenario = "scenario"
+	OriginDecoy    = "decoy"
+	OriginFeed     = "feed"
+	OriginManual   = "manual"
+	OriginCollab   = "collab"
+)
+
+// ActionRank orders actions: log < challenge < tarpit < block. Unknown
+// actions rank zero.
+func ActionRank(a string) int {
+	switch a {
+	case ActionLog:
+		return 1
+	case ActionChallenge:
+		return 2
+	case ActionTarpit:
+		return 3
+	case ActionBlock:
+		return 4
+	}
+	return 0
+}
+
+// Decision is an active decision about a client.
+type Decision struct {
+	ID       int64  `json:"id"`
+	Scope    Scope  `json:"scope"`
+	Value    string `json:"value"`
+	Action   string `json:"action"`
+	Scenario string `json:"scenario,omitempty"`
+	Reason   string `json:"reason,omitempty"`
+	Origin   string `json:"origin"`
+	// Shadow decisions are recorded but never enforced (shadow mode, forced
+	// shadow, or clients outside a canary).
+	Shadow bool `json:"shadow"`
+	// EnforceInShadow marks explicit manual decisions that are enforced in
+	// shadow mode, during forced shadow and for allowlisted clients.
+	EnforceInShadow bool `json:"enforce_in_shadow,omitempty"`
+	// Exempt decisions cover an allowlisted client or network. They stay
+	// in force at L7 (where the rollout gate skips allowlisted clients
+	// request by request) but are withheld from bouncers, which cannot
+	// consult the allowlist. Recomputed whenever the allowlist changes.
+	Exempt bool `json:"exempt,omitempty"`
+	// Except lists allowlisted networks inside a CIDR decision. Bouncers
+	// block the CIDR minus these networks, so a network block still
+	// applies at L3/L4 to everyone but the allowlisted hosts.
+	Except    []string  `json:"except,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// Narrowest allowed CIDR lengths.
+const (
+	MinManualBitsV4 = 8
+	MinManualBitsV6 = 16
+	MinAutoBitsV4   = 16
+	MinAutoBitsV6   = 32
+)
+
+// Limits on decision fields.
+const (
+	MaxValue    = 512
+	MaxScenario = 128
+	MaxReason   = 256
+	MaxDuration = 365 * 24 * time.Hour
+)
+
+// Normalise validates d and canonicalises its value (IPs unmapped,
+// prefixes masked, ASNs without an AS prefix).
+func Normalise(d *Decision) error {
+	switch d.Scope {
+	case ScopeIP:
+		a, err := netip.ParseAddr(strings.TrimSpace(d.Value))
+		if err != nil || a.Zone() != "" {
+			return fmt.Errorf("invalid ip %q", d.Value)
+		}
+		d.Value = a.Unmap().String()
+	case ScopeCIDR:
+		p, err := netip.ParsePrefix(strings.TrimSpace(d.Value))
+		if err != nil || p.Addr().Zone() != "" {
+			return fmt.Errorf("invalid cidr %q", d.Value)
+		}
+		if p.Addr().Is4In6() {
+			if p.Bits() < 96 {
+				return fmt.Errorf("invalid cidr %q: an IPv4-mapped prefix must be at least /96", d.Value)
+			}
+			p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+		}
+		p = p.Masked()
+		if !p.IsValid() {
+			return fmt.Errorf("invalid cidr %q", d.Value)
+		}
+		// Broad prefixes would block huge populations at L7. Manual
+		// decisions may go to /8 (IPv4) or /16 (IPv6); automatic ones
+		// (scenarios, feeds) to /16 and /32, matching the bouncers' limit.
+		minV4, minV6 := MinAutoBitsV4, MinAutoBitsV6
+		if d.Origin == OriginManual {
+			minV4, minV6 = MinManualBitsV4, MinManualBitsV6
+		}
+		if (p.Addr().Is4() && p.Bits() < minV4) || (p.Addr().Is6() && p.Bits() < minV6) {
+			return fmt.Errorf("cidr %s is too broad (at least /%d for IPv4 and /%d for IPv6)", p, minV4, minV6)
+		}
+		d.Value = p.String()
+	case ScopeASN:
+		v := strings.TrimPrefix(strings.ToUpper(strings.TrimSpace(d.Value)), "AS")
+		n, err := strconv.ParseUint(v, 10, 32)
+		if err != nil || n == 0 {
+			return fmt.Errorf("invalid asn %q", d.Value)
+		}
+		d.Value = strconv.FormatUint(n, 10)
+	case ScopeCorrelation, ScopeSession, ScopeJA4:
+		if d.Value == "" || len(d.Value) > MaxValue || strings.ContainsAny(d.Value, "\r\n\x00") {
+			return fmt.Errorf("invalid %s value", d.Scope)
+		}
+	default:
+		return fmt.Errorf("unknown scope %q", d.Scope)
+	}
+	if ActionRank(d.Action) == 0 {
+		return fmt.Errorf("unknown action %q", d.Action)
+	}
+	switch d.Origin {
+	case OriginScoring, OriginScenario, OriginDecoy, OriginFeed, OriginManual, OriginCollab:
+	default:
+		return fmt.Errorf("unknown origin %q", d.Origin)
+	}
+	if len(d.Scenario) > MaxScenario || len(d.Reason) > MaxReason {
+		return errors.New("scenario or reason too long")
+	}
+	if d.EnforceInShadow && d.Origin != OriginManual {
+		return errors.New("enforce_in_shadow is only allowed on manual decisions")
+	}
+	if d.ExpiresAt.IsZero() || !d.ExpiresAt.After(d.CreatedAt) {
+		return errors.New("expires_at must be after created_at")
+	}
+	if d.ExpiresAt.Sub(d.CreatedAt) > MaxDuration {
+		d.ExpiresAt = d.CreatedAt.Add(MaxDuration)
+	}
+	return nil
+}
+
+// Priority orders matching decisions: enforcing before shadow; then
+// enforcing actions (challenge, tarpit, block) before log, so a manual
+// log decision never hides an automatic block; then manual before
+// automatic (an operator's challenge outranks an automatic block); then
+// block > tarpit > challenge; then the later expiry. Allowlists override
+// all enforcement except manual decisions in the rollout gate.
+func Priority(a, b Decision) bool {
+	if a.Shadow != b.Shadow {
+		return !a.Shadow
+	}
+	ae, be := ActionRank(a.Action) > 1, ActionRank(b.Action) > 1
+	if ae != be {
+		return ae
+	}
+	am, bm := a.Origin == OriginManual, b.Origin == OriginManual
+	if am != bm {
+		return am
+	}
+	if ra, rb := ActionRank(a.Action), ActionRank(b.Action); ra != rb {
+		return ra > rb
+	}
+	return a.ExpiresAt.After(b.ExpiresAt)
+}
+
+// Key identifies a decision for deduplication.
+type Key struct {
+	Scope  Scope
+	Value  string
+	Action string
+}
+
+// KeyOf returns d's deduplication key.
+func KeyOf(d Decision) Key { return Key{d.Scope, d.Value, d.Action} }
+
+// Delta is one change in the decision stream.
+type Delta struct {
+	Cursor  int64      `json:"cursor"`
+	New     []Decision `json:"new,omitempty"`
+	Deleted []Deleted  `json:"deleted,omitempty"`
+	// Resync tells the client its cursor is no longer covered by the
+	// retained history: it must fetch a fresh snapshot.
+	Resync bool `json:"resync,omitempty"`
+}
+
+// Deleted identifies a removed decision.
+type Deleted struct {
+	ID    int64  `json:"id"`
+	Scope Scope  `json:"scope"`
+	Value string `json:"value"`
+}
+
+// Filter selects decisions for List and Stream.
+type Filter struct {
+	Scopes        []Scope
+	Origins       []string
+	IncludeShadow bool
+	Since         time.Time // created or extended at or after
+	Limit         int
+}
+
+func (f Filter) match(d Decision) bool {
+	if d.Shadow && !f.IncludeShadow {
+		return false
+	}
+	if len(f.Scopes) > 0 && !containsScope(f.Scopes, d.Scope) {
+		return false
+	}
+	if len(f.Origins) > 0 {
+		ok := false
+		for _, o := range f.Origins {
+			if o == d.Origin {
+				ok = true
+			}
+		}
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func containsScope(ss []Scope, s Scope) bool {
+	for _, x := range ss {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+// ParseScopes parses a comma-separated scope list.
+func ParseScopes(s string) ([]Scope, error) {
+	if strings.TrimSpace(s) == "" {
+		return nil, nil
+	}
+	var out []Scope
+	for _, p := range strings.Split(s, ",") {
+		sc := Scope(strings.TrimSpace(p))
+		if !containsScope(AllScopes, sc) {
+			return nil, fmt.Errorf("unknown scope %q", sc)
+		}
+		out = append(out, sc)
+	}
+	return out, nil
+}

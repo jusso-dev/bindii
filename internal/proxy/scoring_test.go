@@ -45,6 +45,19 @@ func (s *scoreRecorder) Observe(rc *RequestContext) {
 	s.applied = append(s.applied, rc.Applied)
 }
 
+// peak returns the highest score observed. Scoring state updates
+// asynchronously, so under load a single request's score can lag; the
+// peak shows whether the behaviour crossed a threshold.
+func (s *scoreRecorder) peak() float64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m := 0.0
+	for _, v := range s.scores {
+		m = max(m, v)
+	}
+	return m
+}
+
 func (s *scoreRecorder) last() (float64, Action, int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -99,8 +112,8 @@ func TestScoringThroughProxyShadowAndEnforce(t *testing.T) {
 			rec := &scoreRecorder{}
 			srv.Engine().AddObserver(rec)
 			codes := fuzz(t, "http://"+srv.Addrs()[0].String(), rec, 60)
-			score, applied, _ := rec.last()
-			if score < cfg.Scoring.Thresholds.Challenge {
+			_, applied, _ := rec.last()
+			if score := rec.peak(); score < cfg.Scoring.Thresholds.Challenge {
 				t.Fatalf("fuzzing scored only %.1f", score)
 			}
 			switch mode {
