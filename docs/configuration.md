@@ -32,6 +32,7 @@ Bindii watches the configuration file's directory (so editor renames and Kuberne
 Not every key can change while running. Keys that are applied on reload today:
 
 - `logging.level`, `mode`
+- `rollout.*`, `allowlist.*` (an allowlist file that fails to load keeps the previous allowlist), `rollback.*`
 - `upstream.*`, `server.trusted_proxies`, `server.proxy_protocol`
 - `proxy.routes`, `proxy.max_request_body_inspect`, `proxy.response_header_timeout`, `proxy.idle_conn_timeout`
 - `inspection.*`
@@ -41,7 +42,7 @@ Not every key can change while running. Keys that are applied on reload today:
 - `identity.ja4_header`, `identity.forwarded_headers`, `identity.correlation.include_user_agent`, `identity.correlation.include_accept_language`; enrichment files reload when they change
 - `tls.certificates`, `tls.min_version`
 
-Other keys (listeners, `tls.enabled`, ACME, `proxy.h2c`, `proxy.redirect_http`, shutdown timeout, log format and file) need a restart. When a reload changes one of them, Bindii logs a warning listing the keys. See [proxy.md](proxy.md) for the proxy, inspection and TLS settings [identity.md](identity.md) for identity, enrichment and correlation, [scoring.md](scoring.md) for behavioural scoring [scenarios.md](scenarios.md) for declarative scenarios and [deception.md](deception.md) for decoys, canaries and tarpits.
+Other keys (listeners, `tls.enabled`, ACME, `proxy.h2c`, `proxy.redirect_http`, shutdown timeout, log format and file) need a restart. When a reload changes one of them, Bindii logs a warning listing the keys. See [proxy.md](proxy.md) for the proxy, inspection and TLS settings [identity.md](identity.md) for identity, enrichment and correlation, [scoring.md](scoring.md) for behavioural scoring [scenarios.md](scenarios.md) for declarative scenarios [deception.md](deception.md) for decoys, canaries and tarpits and [rollout.md](rollout.md) for rollout modes, allowlists and automatic rollback.
 
 YAML anchors and aliases work. Merge keys (`<<:`) are not supported by the strict schema check and are reported as errors.
 
@@ -58,7 +59,7 @@ YAML anchors and aliases work. Merge keys (`<<:`) are not supported by the stric
 | `admin.tls.cert_file`, `admin.tls.key_file` | empty | Admin TLS. When set, the admin listener serves HTTPS and the key pair must load at startup. Required off loopback |
 | `upstream.url` | `http://127.0.0.1:3000` | `http` or `https` with a host |
 | `upstream.timeout` | `30s` | |
-| `mode` | `shadow` | `shadow` or `enforce` |
+| `mode` | `shadow` | `shadow`, `canary` or `enforce`. See [rollout.md](rollout.md) |
 | `logging.level` | `info` | `debug`, `info`, `warn`, `error`. Reloadable |
 | `logging.format` | `auto` | `json`, `text`, or `auto` (text when stderr is a terminal, otherwise JSON) |
 | `logging.file` | empty | Empty means stderr |

@@ -1,0 +1,429 @@
+package rollout
+
+import (
+	"fmt"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// bucketWidth is the resolution of the rollback counters.
+const bucketWidth = 10 * time.Second
+
+// baselineSpan is the trailing period the baseline rate covers.
+const baselineSpan = 24 * time.Hour
+
+const ringSize = int(baselineSpan / bucketWidth)
+
+// maxScenariosPerBucket bounds per-bucket scenario attribution.
+const maxScenariosPerBucket = 64
+
+// BreakerSettings configure the rollback breaker.
+type BreakerSettings struct {
+	Enabled       bool
+	Window        time.Duration
+	MaxRate       float64
+	Multiplier    float64
+	MinRequests   int
+	Cooldown      time.Duration
+	AutoResume    bool
+	ScenarioShare float64
+}
+
+type bucket struct {
+	epoch    atomic.Int64 // bucket index since the Unix epoch, plus one
+	total    atomic.Uint64
+	would    atomic.Uint64
+	excluded atomic.Bool // recorded while tripped: kept out of the baseline
+
+	mu        sync.Mutex
+	scenarios map[string]uint64
+}
+
+// State is the breaker state.
+type State struct {
+	Tripped   bool      `json:"tripped"`
+	TrippedAt time.Time `json:"tripped_at,omitzero"`
+	Reason    string    `json:"reason,omitempty"`
+	ResumedAt time.Time `json:"resumed_at,omitzero"`
+	ResumedBy string    `json:"resumed_by,omitempty"`
+}
+
+// Rates summarise the counters at evaluation time.
+type Rates struct {
+	WindowTotal   uint64  `json:"window_requests"`
+	WindowWould   uint64  `json:"window_would_enforce"`
+	WindowRate    float64 `json:"window_rate"`
+	BaselineTotal uint64  `json:"baseline_requests"`
+	BaselineRate  float64 `json:"baseline_rate"`
+	BaselineValid bool    `json:"baseline_valid"`
+}
+
+// Event reports a breaker transition.
+type Event struct {
+	Tripped bool
+	Reason  string
+	Rates   Rates
+	Time    time.Time
+	By      string // "operator" or "auto" for resumes
+}
+
+type update struct {
+	at     time.Time
+	source string
+	names  map[string]bool
+}
+
+// Breaker trips to forced shadow when the enforcement rate is abnormal.
+// The caller records, for every request, whether enforce mode would
+// enforce on it (non-allowlisted detections), independent of the current
+// mode and of forced shadow. The rate is therefore the enforced rate in
+// enforce mode and an unbiased estimate of what canary clients experience
+// in canary mode, and the baseline stays comparable across promotions.
+type Breaker struct {
+	now  func() time.Time
+	ring []bucket
+
+	mu       sync.Mutex
+	settings BreakerSettings
+	state    State
+	updates  []update
+	onChange []func(Event)
+	// fresh starts the rate window after a resume: rates count only from
+	// the next bucket on.
+	fresh time.Time
+
+	tripped atomic.Bool
+}
+
+// NewBreaker returns a breaker.
+func NewBreaker(s BreakerSettings, now func() time.Time) *Breaker {
+	if now == nil {
+		now = time.Now
+	}
+	return &Breaker{now: now, ring: make([]bucket, ringSize), settings: s}
+}
+
+// Apply updates the settings.
+func (b *Breaker) Apply(s BreakerSettings) {
+	b.mu.Lock()
+	b.settings = s
+	b.mu.Unlock()
+}
+
+// OnChange registers a transition callback. Callbacks run without the
+// breaker lock held.
+func (b *Breaker) OnChange(f func(Event)) {
+	b.mu.Lock()
+	b.onChange = append(b.onChange, f)
+	b.mu.Unlock()
+}
+
+// Restore loads persisted state.
+func (b *Breaker) Restore(s State) {
+	b.mu.Lock()
+	b.state = s
+	b.fresh = afterBucket(s.ResumedAt)
+	b.mu.Unlock()
+	b.tripped.Store(s.Tripped)
+}
+
+// State returns the current state.
+func (b *Breaker) State() State {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.state
+}
+
+// Tripped reports whether enforcement is forced to shadow. It is cheap
+// enough for the request path.
+func (b *Breaker) Tripped() bool { return b.tripped.Load() }
+
+func (b *Breaker) slot(t time.Time) *bucket {
+	idx := t.UnixNano() / int64(bucketWidth)
+	bk := &b.ring[int(idx%int64(ringSize))]
+	want := idx + 1
+	if bk.epoch.Load() != want {
+		// Reset before publishing the new epoch, so no increment for the
+		// new period lands before the reset.
+		bk.mu.Lock()
+		if bk.epoch.Load() != want {
+			bk.total.Store(0)
+			bk.would.Store(0)
+			bk.excluded.Store(false)
+			bk.scenarios = nil
+			bk.epoch.Store(want)
+		}
+		bk.mu.Unlock()
+	}
+	return bk
+}
+
+// Record counts one request. would reports that the detections would
+// enforce on this client; scenario attributes it. Increments are lock-free;
+// one racing with the bucket reset at a 10-second boundary may be lost,
+// which only affects counting accuracy marginally.
+func (b *Breaker) Record(would bool, scenario string) {
+	bk := b.slot(b.now())
+	bk.total.Add(1)
+	if !would {
+		return
+	}
+	bk.would.Add(1)
+	if scenario == "" {
+		return
+	}
+	bk.mu.Lock()
+	if bk.scenarios == nil {
+		bk.scenarios = map[string]uint64{}
+	}
+	if _, ok := bk.scenarios[scenario]; !ok && len(bk.scenarios) >= maxScenariosPerBucket {
+		scenario = "(other)"
+	}
+	bk.scenarios[scenario]++
+	bk.mu.Unlock()
+}
+
+// NoteUpdate records that scenarios (or a feed) changed, so a spike they
+// cause right after the update trips the breaker at lower thresholds.
+func (b *Breaker) NoteUpdate(source string, names []string) {
+	if len(names) == 0 {
+		return
+	}
+	set := make(map[string]bool, len(names))
+	for _, n := range names {
+		set[n] = true
+	}
+	b.mu.Lock()
+	b.updates = append(b.updates, update{at: b.now(), source: source, names: set})
+	if len(b.updates) > 16 {
+		b.updates = b.updates[len(b.updates)-16:]
+	}
+	b.mu.Unlock()
+}
+
+// afterBucket returns the start of the bucket after t's bucket (zero for a
+// zero t), so a window that starts at a resume excludes the bucket holding
+// the spike that tripped the breaker.
+func afterBucket(t time.Time) time.Time {
+	if t.IsZero() {
+		return t
+	}
+	return t.Truncate(bucketWidth).Add(bucketWidth)
+}
+
+// sum adds the buckets covering [from, to].
+func (b *Breaker) sum(from, to time.Time, names map[string]bool) (total, would, attributed uint64) {
+	start := from.UnixNano() / int64(bucketWidth)
+	end := to.UnixNano() / int64(bucketWidth)
+	if end-start >= int64(ringSize) {
+		start = end - int64(ringSize) + 1
+	}
+	for i := start; i <= end; i++ {
+		bk := &b.ring[int(i%int64(ringSize))]
+		if bk.epoch.Load() != i+1 {
+			continue
+		}
+		total += bk.total.Load()
+		would += bk.would.Load()
+		if names != nil {
+			bk.mu.Lock()
+			for n, c := range bk.scenarios {
+				if names[n] {
+					attributed += c
+				}
+			}
+			bk.mu.Unlock()
+		}
+	}
+	return total, would, attributed
+}
+
+// Rates computes the window and baseline rates at now.
+func (b *Breaker) Rates() Rates {
+	b.mu.Lock()
+	s, fresh := b.settings, b.fresh
+	b.mu.Unlock()
+	return b.rates(b.now(), fresh, s)
+}
+
+// rates computes the rates at now. The window starts at the later of
+// now-window and since, so a resume starts a fresh window instead of
+// re-tripping on the spike it just cleared.
+func (b *Breaker) rates(now, since time.Time, s BreakerSettings) Rates {
+	var r Rates
+	from := now.Add(-s.Window + bucketWidth)
+	if since.After(from) {
+		from = since
+	}
+	r.WindowTotal, r.WindowWould, _ = b.sum(from, now, nil)
+	if r.WindowTotal > 0 {
+		r.WindowRate = float64(r.WindowWould) / float64(r.WindowTotal)
+	}
+	// Baseline: the trailing 24 hours before the window, excluding periods
+	// recorded while tripped.
+	winStart := now.Add(-s.Window+bucketWidth).UnixNano() / int64(bucketWidth)
+	end := winStart - 1
+	start := end - int64(ringSize) + int64(s.Window/bucketWidth) + 1
+	var total, would uint64
+	active := 0
+	for i := start; i <= end; i++ {
+		bk := &b.ring[int(((i%int64(ringSize))+int64(ringSize))%int64(ringSize))]
+		if bk.epoch.Load() != i+1 || bk.excluded.Load() {
+			continue
+		}
+		t := bk.total.Load()
+		if t > 0 {
+			active++
+		}
+		total += t
+		would += bk.would.Load()
+	}
+	r.BaselineTotal = total
+	if total > 0 {
+		r.BaselineRate = float64(would) / float64(total)
+	}
+	// At least an hour of traffic and min_requests before the baseline is
+	// trusted.
+	r.BaselineValid = active >= int(time.Hour/bucketWidth) && total >= uint64(max(s.MinRequests, 1))
+	return r
+}
+
+// abnormal reports whether rate exceeds the thresholds scaled by f (1 for
+// tripping, 0.5 for the post-update and recovery checks).
+func abnormal(rate float64, r Rates, s BreakerSettings, f float64) (bool, string) {
+	if rate > s.MaxRate*f {
+		return true, fmt.Sprintf("would-be enforcement rate %.4f exceeds %.4f", rate, s.MaxRate*f)
+	}
+	// The multiplier check applies only above max_rate / multiplier, so a
+	// site with almost no enforcement does not trip on a handful of blocks.
+	if r.BaselineValid && s.Multiplier >= 1 {
+		m := max(1, s.Multiplier*f)
+		if rate > m*r.BaselineRate && rate > s.MaxRate/s.Multiplier {
+			return true, fmt.Sprintf("would-be enforcement rate %.4f exceeds %.1fx the 24h baseline %.4f", rate, m, r.BaselineRate)
+		}
+	}
+	return false, ""
+}
+
+// Evaluate checks the thresholds and trips or resumes. enforcing reports
+// whether the configured mode enforces anything (canary or enforce); in
+// shadow mode there is nothing to roll back, so the breaker never trips.
+func (b *Breaker) Evaluate(enforcing bool) {
+	now := b.now()
+	b.mu.Lock()
+	s := b.settings
+	st := b.state
+	fresh := b.fresh
+	updates := append([]update(nil), b.updates...)
+	b.mu.Unlock()
+	if !s.Enabled {
+		if st.Tripped {
+			b.resume(now, "config", Rates{})
+		}
+		return
+	}
+	if st.Tripped {
+		// Mark the bucket so the spike does not raise the baseline.
+		b.slot(now).excluded.Store(true)
+	}
+	r := b.rates(now, fresh, s)
+	minReq := uint64(max(s.MinRequests, 1))
+	if !st.Tripped {
+		if !enforcing {
+			return
+		}
+		if r.WindowTotal >= minReq {
+			if bad, why := abnormal(r.WindowRate, r, s, 1); bad {
+				b.trip(now, why+fmt.Sprintf(" over %s (%d of %d requests)", s.Window, r.WindowWould, r.WindowTotal), r)
+				return
+			}
+		}
+		for _, u := range updates {
+			if now.Sub(u.at) > s.Window {
+				continue
+			}
+			from := u.at
+			if fresh.After(from) {
+				from = fresh
+			}
+			total, would, attributed := b.sum(from, now, u.names)
+			if total < minReq || would == 0 {
+				continue
+			}
+			share := float64(attributed) / float64(would)
+			rate := float64(would) / float64(total)
+			if share <= s.ScenarioShare {
+				continue
+			}
+			if bad, why := abnormal(rate, r, s, 0.5); bad {
+				b.trip(now, fmt.Sprintf("%s update accounts for %.0f%% of would-be enforcement since it was applied; %s", u.source, share*100, why), r)
+				return
+			}
+		}
+		return
+	}
+	// Tripped: recover only after the cooldown, when configured, and only
+	// with enough traffic to show the rate is well below the thresholds
+	// (hysteresis). A quiet period or a restart is not evidence of
+	// recovery.
+	if !s.AutoResume || now.Sub(st.TrippedAt) < s.Cooldown || r.WindowTotal < minReq {
+		return
+	}
+	if bad, _ := abnormal(r.WindowRate, r, s, 0.5); bad {
+		return
+	}
+	b.resume(now, "auto", r)
+}
+
+func (b *Breaker) trip(now time.Time, reason string, r Rates) {
+	b.mu.Lock()
+	if b.state.Tripped {
+		b.mu.Unlock()
+		return
+	}
+	b.state = State{Tripped: true, TrippedAt: now, Reason: reason}
+	b.tripped.Store(true)
+	cbs := append([](func(Event))(nil), b.onChange...)
+	b.mu.Unlock()
+	// Keep the spike (the whole window that tripped) out of the baseline,
+	// so it does not weaken the multiplier check after a resume.
+	b.mu.Lock()
+	win := b.settings.Window
+	b.mu.Unlock()
+	for t := now.Add(-win + bucketWidth); !t.After(now); t = t.Add(bucketWidth) {
+		idx := t.UnixNano() / int64(bucketWidth)
+		bk := &b.ring[int(idx%int64(ringSize))]
+		if bk.epoch.Load() == idx+1 {
+			bk.excluded.Store(true)
+		}
+	}
+	b.slot(now).excluded.Store(true)
+	for _, f := range cbs {
+		f(Event{Tripped: true, Reason: reason, Rates: r, Time: now})
+	}
+}
+
+// Resume clears a trip by operator action. It returns false when the
+// breaker was not tripped.
+func (b *Breaker) Resume() bool { return b.resume(b.now(), "operator", Rates{}) }
+
+func (b *Breaker) resume(now time.Time, by string, r Rates) bool {
+	b.mu.Lock()
+	if !b.state.Tripped {
+		b.mu.Unlock()
+		return false
+	}
+	reason := b.state.Reason
+	b.state = State{ResumedAt: now, ResumedBy: by}
+	b.fresh = afterBucket(now)
+	b.tripped.Store(false)
+	// Updates seen before the resume no longer count.
+	b.updates = nil
+	cbs := append([](func(Event))(nil), b.onChange...)
+	b.mu.Unlock()
+	for _, f := range cbs {
+		f(Event{Tripped: false, Reason: reason, Rates: r, Time: now, By: by})
+	}
+	return true
+}

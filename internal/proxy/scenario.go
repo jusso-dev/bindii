@@ -4,6 +4,7 @@ import (
 	"context"
 	"io/fs"
 	"log/slog"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -39,6 +40,10 @@ type ScenarioService struct {
 	wg         sync.WaitGroup
 	report     scenario.LoadReport
 	dropped    atomic.Uint64
+	// onUpdate receives the names of scenarios a reload added or changed
+	// (the rollback breaker watches spikes right after an update).
+	onUpdate func(source string, names []string)
+	loaded   bool
 }
 
 // Dropped returns events dropped because the queue was full.
@@ -130,9 +135,44 @@ func (s *ScenarioService) apply(rep scenario.LoadReport) {
 	}
 	s.Engine.SetScenarios(rep.Loaded)
 	s.mu.Lock()
+	prev, first := s.report, !s.loaded
 	s.report = rep
+	s.loaded = true
+	cb := s.onUpdate
 	s.mu.Unlock()
+	if !first && cb != nil {
+		if changed := changedScenarios(prev.Loaded, rep.Loaded); len(changed) > 0 {
+			cb("scenarios", changed)
+		}
+	}
 	s.log.Info("scenarios loaded", "count", len(rep.Loaded), "errors", len(rep.Errors))
+}
+
+// OnUpdate registers the scenario update callback.
+func (s *ScenarioService) OnUpdate(f func(source string, names []string)) {
+	s.mu.Lock()
+	s.onUpdate = f
+	s.mu.Unlock()
+}
+
+// changedScenarios returns scenarios that are new or whose version or
+// definition changed.
+func changedScenarios(prev, cur []*scenario.Scenario) []string {
+	old := make(map[string]*scenario.Scenario, len(prev))
+	for _, p := range prev {
+		old[p.Name] = p
+	}
+	var out []string
+	for _, c := range cur {
+		o, ok := old[c.Name]
+		if c.Disabled {
+			continue
+		}
+		if !ok || o.Disabled || o.Version != c.Version || !reflect.DeepEqual(o.Def, c.Def) {
+			out = append(out, c.Name)
+		}
+	}
+	return out
 }
 
 // Reload re-reads scenario sources with new configuration.

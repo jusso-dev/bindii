@@ -20,6 +20,9 @@ type DecisionRecord struct {
 	// Shadow decisions were created in shadow mode: they are reported but
 	// never enforced.
 	Shadow bool
+	// EnforceInShadow marks explicit manual decisions that are enforced in
+	// shadow mode, during forced shadow and for allowlisted clients.
+	EnforceInShadow bool
 }
 
 // DecisionBackend stores decisions and answers lookups on the hot path.

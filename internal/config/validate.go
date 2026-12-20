@@ -49,9 +49,9 @@ func Validate(c *Config) Errors {
 	}
 
 	switch c.Mode {
-	case ModeShadow, ModeEnforce:
+	case ModeShadow, ModeCanary, ModeEnforce:
 	default:
-		add("mode", "must be one of shadow, enforce (got %q)", c.Mode)
+		add("mode", "must be one of shadow, canary, enforce (got %q)", c.Mode)
 	}
 
 	switch c.Logging.Level {
@@ -71,6 +71,7 @@ func Validate(c *Config) Errors {
 	validateScoring(c, add)
 	validateScenarios(c, add)
 	validateDeception(c, add)
+	validateRollout(c, add)
 
 	if c.State.DataDir == "" {
 		add("state.data_dir", "must not be empty")
@@ -457,5 +458,92 @@ func validateDeception(c *Config, add func(path, format string, args ...any)) {
 	j := c.Responses.JitterMS
 	if len(j) != 2 || j[0] < 0 || j[1] < j[0] || j[1] > 10000 {
 		add("responses.jitter_ms", "must be [min, max] with 0 <= min <= max <= 10000")
+	}
+}
+
+func validateRollout(c *Config, add func(path, format string, args ...any)) {
+	r := c.Rollout
+	if r.CanaryPercent < 0 || r.CanaryPercent > 100 {
+		add("rollout.canary_percent", "must be between 0 and 100")
+	}
+	switch r.CanaryKey {
+	case "ip", "correlation", "session":
+	default:
+		add("rollout.canary_key", "must be one of ip, correlation, session (got %q)", r.CanaryKey)
+	}
+	if v := r.CanarySaltRotation.D(); v < 3600e9 {
+		add("rollout.canary_salt_rotation", "must be at least 1h")
+	}
+	if r.MinShadowPeriod.D() < 0 {
+		add("rollout.min_shadow_period", "must not be negative")
+	}
+	a := c.Allowlist
+	for i, cidr := range a.CIDRs {
+		if _, err := ParsePrefixOrAddr(cidr); err != nil {
+			add(fmt.Sprintf("allowlist.cidrs[%d]", i), "%v", err)
+		}
+	}
+	for i, u := range a.UserAgents {
+		p := fmt.Sprintf("allowlist.user_agents[%d]", i)
+		if u.Match == "" || len(u.Match) > 256 {
+			add(p+".match", "must be 1 to 256 characters")
+		}
+		if len(u.CIDRs) == 0 {
+			add(p+".cidrs", "a user agent can only be allowlisted together with verified source networks")
+		}
+		for j, cidr := range u.CIDRs {
+			if _, err := ParsePrefixOrAddr(cidr); err != nil {
+				add(fmt.Sprintf("%s.cidrs[%d]", p, j), "%v", err)
+			}
+		}
+	}
+	for i, p := range a.Paths {
+		if !strings.HasPrefix(p, "/") {
+			add(fmt.Sprintf("allowlist.paths[%d]", i), "must start with /")
+		}
+	}
+	vb := a.VerifiedBots
+	providers := map[string]bool{"google": true, "bing": true, "apple": true, "duckduckgo": true, "yandex": true, "baidu": true}
+	for i, pr := range vb.Providers {
+		if !providers[pr] {
+			add(fmt.Sprintf("allowlist.verified_bots.providers[%d]", i), "unknown provider %q", pr)
+		}
+	}
+	if vb.CacheTTL.D() < 60e9 {
+		add("allowlist.verified_bots.cache_ttl", "must be at least 1m")
+	}
+	if d := vb.DNSTimeout.D(); d < 100e6 || d > 10e9 {
+		add("allowlist.verified_bots.dns_timeout", "must be between 100ms and 10s")
+	}
+	wb := a.WebBotAuth
+	for i, u := range wb.TrustedDirectories {
+		if !strings.HasPrefix(u, "https://") {
+			add(fmt.Sprintf("allowlist.web_bot_auth.trusted_directories[%d]", i), "must be an https:// URL")
+		}
+	}
+	if d := wb.MaxValidity.D(); d < 60e9 || d > 7*24*3600e9 {
+		add("allowlist.web_bot_auth.max_validity", "must be between 1m and 168h")
+	}
+	if wb.Enabled && len(wb.TrustedDirectories) == 0 {
+		add("allowlist.web_bot_auth.trusted_directories", "at least one trusted directory is required when enabled")
+	}
+	rb := c.Rollback
+	if rb.Window.D() < 10e9 {
+		add("rollback.window", "must be at least 10s")
+	}
+	if rb.MaxBlockRate <= 0 || rb.MaxBlockRate > 1 {
+		add("rollback.max_block_rate", "must be in (0, 1]")
+	}
+	if rb.MaxBlockRateMultiplier < 1 {
+		add("rollback.max_block_rate_multiplier", "must be at least 1")
+	}
+	if rb.MinRequests < 1 {
+		add("rollback.min_requests", "must be at least 1")
+	}
+	if rb.Cooldown.D() < 0 {
+		add("rollback.cooldown", "must not be negative")
+	}
+	if rb.ScenarioShare <= 0 || rb.ScenarioShare > 1 {
+		add("rollback.scenario_share", "must be in (0, 1]")
 	}
 }

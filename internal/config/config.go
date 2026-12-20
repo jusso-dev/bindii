@@ -23,6 +23,69 @@ type Config struct {
 	Deception  Deception  `yaml:"deception"`
 	Tarpit     Tarpit     `yaml:"tarpit"`
 	Responses  Responses  `yaml:"responses"`
+	Rollout    Rollout    `yaml:"rollout"`
+	Allowlist  Allowlist  `yaml:"allowlist"`
+	Rollback   Rollback   `yaml:"rollback"`
+}
+
+// Rollout configures canary enforcement.
+type Rollout struct {
+	CanaryPercent      int      `yaml:"canary_percent"` // used when mode: canary
+	CanaryKey          string   `yaml:"canary_key"`     // ip | correlation | session
+	CanarySaltRotation Duration `yaml:"canary_salt_rotation"`
+	MinShadowPeriod    Duration `yaml:"min_shadow_period"`
+}
+
+// Allowlist exempts verified good clients from enforcement. Detections are
+// still recorded.
+type Allowlist struct {
+	CIDRs        []string     `yaml:"cidrs"`
+	CIDRFiles    []string     `yaml:"cidr_files"`
+	ASNs         []uint32     `yaml:"asns"`
+	ASNFiles     []string     `yaml:"asn_files"`
+	UserAgents   []UAAllow    `yaml:"user_agents"`
+	Paths        []string     `yaml:"paths"`
+	VerifiedBots VerifiedBots `yaml:"verified_bots"`
+	WebBotAuth   WebBotAuth   `yaml:"web_bot_auth"`
+}
+
+// UAAllow allowlists a user agent only from specific networks: a user
+// agent alone is trivially spoofed.
+type UAAllow struct {
+	Match string   `yaml:"match"` // exact, or prefix when ending in "*"
+	CIDRs []string `yaml:"cidrs"`
+}
+
+// VerifiedBots configures forward-confirmed reverse DNS for crawlers.
+type VerifiedBots struct {
+	Enabled    bool     `yaml:"enabled"`
+	Providers  []string `yaml:"providers"`
+	CacheTTL   Duration `yaml:"cache_ttl"`
+	DNSTimeout Duration `yaml:"dns_timeout"`
+}
+
+// WebBotAuth configures HTTP Message Signatures for bots.
+type WebBotAuth struct {
+	Enabled            bool     `yaml:"enabled"`
+	TrustedDirectories []string `yaml:"trusted_directories"` // HTTPS JWKS directory URLs
+	CacheTTL           Duration `yaml:"cache_ttl"`
+	MaxClockSkew       Duration `yaml:"max_clock_skew"`
+	// MaxValidity caps expires minus created (the drafts recommend 24h).
+	MaxValidity Duration `yaml:"max_validity"`
+}
+
+// Rollback trips to forced shadow on abnormal enforcement rates.
+type Rollback struct {
+	Enabled                bool     `yaml:"enabled"`
+	Window                 Duration `yaml:"window"`
+	MaxBlockRate           float64  `yaml:"max_block_rate"`
+	MaxBlockRateMultiplier float64  `yaml:"max_block_rate_multiplier"`
+	MinRequests            int      `yaml:"min_requests"`
+	Cooldown               Duration `yaml:"cooldown"`
+	AutoResume             bool     `yaml:"auto_resume"`
+	// ScenarioShare trips when one scenario or feed accounts for more than
+	// this share of enforced actions in the window (with min_requests).
+	ScenarioShare float64 `yaml:"scenario_share"`
 }
 
 // Deception configures decoy routes.
@@ -299,6 +362,7 @@ type State struct {
 // Mode values.
 const (
 	ModeShadow  = "shadow"
+	ModeCanary  = "canary"
 	ModeEnforce = "enforce"
 )
 
@@ -421,5 +485,22 @@ func Defaults() Config {
 			LLMBait:             true,
 		},
 		Responses: Responses{GenericErrors: false, JitterMS: []int{0, 0}},
+		Rollout: Rollout{
+			CanaryPercent: 5, CanaryKey: "correlation",
+			CanarySaltRotation: Duration(24 * 3600e9), MinShadowPeriod: Duration(72 * 3600e9),
+		},
+		Allowlist: Allowlist{
+			CIDRs: []string{}, CIDRFiles: []string{}, ASNs: []uint32{}, ASNFiles: []string{}, UserAgents: []UAAllow{},
+			Paths: []string{"/healthz", "/readyz"},
+			VerifiedBots: VerifiedBots{
+				Enabled: true, Providers: []string{"google", "bing", "apple", "duckduckgo"},
+				CacheTTL: Duration(24 * 3600e9), DNSTimeout: Duration(1e9),
+			},
+			WebBotAuth: WebBotAuth{TrustedDirectories: []string{}, CacheTTL: Duration(3600e9), MaxClockSkew: Duration(60e9), MaxValidity: Duration(24 * 3600e9)},
+		},
+		Rollback: Rollback{
+			Enabled: true, Window: Duration(600e9), MaxBlockRate: 0.05, MaxBlockRateMultiplier: 5,
+			MinRequests: 1000, Cooldown: Duration(3600e9), AutoResume: false, ScenarioShare: 0.8,
+		},
 	}
 }

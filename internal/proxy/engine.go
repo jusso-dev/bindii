@@ -85,8 +85,10 @@ type Settings struct {
 	ErrorThreshold int
 	Window         time.Duration
 	Cooldown       time.Duration
-	// Shadow records enforcing actions without applying them. It mirrors
-	// mode: shadow until the rollout gate takes over this decision.
+	// Shadow records enforcing actions without applying them. It applies
+	// only when no rollout gate is registered; the gate otherwise decides.
+	// Without a gate, only mode: enforce enforces (canary needs the gate,
+	// so it fails safe to shadow).
 	Shadow bool
 }
 
@@ -100,7 +102,7 @@ func SettingsFromConfig(c *config.Config) Settings {
 		ErrorThreshold: cb.ErrorThreshold,
 		Window:         cb.Window.D(),
 		Cooldown:       cb.Cooldown.D(),
-		Shadow:         c.Mode == config.ModeShadow,
+		Shadow:         c.Mode != config.ModeEnforce,
 	}
 }
 
@@ -127,6 +129,7 @@ type Engine struct {
 	strip      atomic.Pointer[func(*http.Request)]
 	decoy      atomic.Pointer[DecoyResponder]
 	failClosed atomic.Pointer[Responder]
+	gate       atomic.Pointer[Gate]
 	responders sync.Map // ActionKind -> Responder
 	breaker    *breaker
 	limiter    *logging.ErrorLimiter
@@ -225,6 +228,13 @@ type DecoyResponder func(w http.ResponseWriter, r *http.Request, rc *RequestCont
 func (e *Engine) SetDecoyResponder(f DecoyResponder) {
 	if f != nil {
 		e.decoy.Store(&f)
+	}
+}
+
+// SetGate registers the rollout gate, the final decision step.
+func (e *Engine) SetGate(g Gate) {
+	if g != nil {
+		e.gate.Store(&g)
 	}
 }
 
@@ -337,26 +347,29 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request, next http.Handler
 		} else {
 			writeGeneric(rw, http.StatusServiceUnavailable)
 		}
-	case rc.Intended.Kind == ActionDecoy:
-		shadow := s.Shadow || rc.Intended.Shadow
-		rc.Applied = Action{Kind: ActionDecoy, Reason: rc.Intended.Reason, Scenario: rc.Intended.Scenario, Shadow: shadow}
-		if f := e.decoy.Load(); f != nil {
-			(*f)(rw, r, rc, shadow, next)
-		} else {
+	default:
+		gated := e.applyGate(s, rc)
+		switch {
+		case gated.Kind == ActionDecoy:
+			rc.Applied = gated
+			if f := e.decoy.Load(); f != nil {
+				(*f)(rw, r, rc, gated.Shadow, next)
+			} else {
+				next.ServeHTTP(rw, r)
+			}
+		case gated.Kind.Enforcing() && !gated.Shadow:
+			rc.Applied = gated
+			e.enforced.Add(1)
+			e.respond(rw, r, rc)
+		default:
+			if gated.Kind.Enforcing() {
+				e.shadowActs.Add(1)
+				rc.Applied = Action{Kind: ActionLog, Reason: gated.Reason, Scenario: gated.Scenario, Shadow: true}
+			} else {
+				rc.Applied = gated
+			}
 			next.ServeHTTP(rw, r)
 		}
-	case rc.Intended.Kind.Enforcing() && !rc.Intended.Shadow && !s.Shadow:
-		rc.Applied = rc.Intended
-		e.enforced.Add(1)
-		e.respond(rw, r, rc)
-	default:
-		if rc.Intended.Kind.Enforcing() {
-			e.shadowActs.Add(1)
-			rc.Applied = Action{Kind: ActionLog, Reason: rc.Intended.Reason, Scenario: rc.Intended.Scenario, Shadow: true}
-		} else {
-			rc.Applied = rc.Intended
-		}
-		next.ServeHTTP(rw, r)
 	}
 
 	rc.resp = ResponseMeta{Status: rw.finalStatus(), Bytes: rw.bytes, Duration: e.now().Sub(start)}
@@ -368,6 +381,30 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request, next http.Handler
 	for _, o := range *e.observers.Load() {
 		e.observe(o, rc)
 	}
+}
+
+// applyGate runs the rollout gate on the intended action. Without a gate,
+// Settings.Shadow decides. A failing gate fails safe: the action is
+// recorded as shadow.
+func (e *Engine) applyGate(s *Settings, rc *RequestContext) (a Action) {
+	a = rc.Intended
+	g := e.gate.Load()
+	if g == nil {
+		if s.Shadow && !a.EnforceInShadow {
+			a.Shadow = true
+		}
+		return a
+	}
+	defer func() {
+		if p := recover(); p != nil {
+			e.panics.Add(1)
+			a = rc.Intended
+			a.Shadow = true
+			rc.Rollout = OutcomeGateError
+			e.internalError(fmt.Errorf("%w: rollout gate: %v", errStagePanic, p), "rollout-gate")
+		}
+	}()
+	return (*g).Apply(rc, a)
 }
 
 // resolve fills rc.Client. Resolvers parse attacker-controlled input, so a

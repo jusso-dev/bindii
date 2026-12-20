@@ -36,6 +36,9 @@ var hotReloadable = map[string]bool{
 	"scenarios.disabled":                           true,
 	"scenarios.overrides":                          true,
 	"scenarios.max_feed_action":                    true,
+	"rollout":                                      true,
+	"allowlist":                                    true,
+	"rollback":                                     true,
 }
 
 // MarkHotReloadable records that a key prefix is applied on reload. Feature

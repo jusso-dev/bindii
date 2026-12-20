@@ -7,7 +7,7 @@ server:
 upstream:
   url: "http://127.0.0.1:3000"
   timeout: 30s
-mode: shadow                       # shadow | enforce
+mode: shadow                       # shadow | canary | enforce (see docs/rollout.md)
 logging:
   level: info                      # debug | info | warn | error
   format: auto                     # json | text | auto
@@ -15,3 +15,35 @@ logging:
 state:
   data_dir: "./data"
   max_memory_mb: 256
+rollout:
+  canary_percent: 5                # used when mode: canary
+  canary_key: correlation          # ip | correlation | session
+  canary_salt_rotation: 24h
+  min_shadow_period: 72h           # warn when enforcing before this much shadow data
+allowlist:
+  cidrs: []                        # office egress, monitoring, partner APIs
+  cidr_files: []                   # one CIDR or address per line, # comments
+  asns: []
+  asn_files: []                    # one ASN per line (64500 or AS64500)
+  user_agents: []                  # each entry needs cidrs: a user agent alone is never trusted
+  paths: ["/healthz", "/readyz"]
+  verified_bots:
+    enabled: true
+    providers: [google, bing, apple, duckduckgo]
+    cache_ttl: 24h
+    dns_timeout: 1s
+  web_bot_auth:
+    enabled: false
+    trusted_directories: []        # https URLs of trusted bot key directories
+    cache_ttl: 1h
+    max_clock_skew: 1m
+    max_validity: 24h              # cap on expires minus created
+rollback:
+  enabled: true
+  window: 10m
+  max_block_rate: 0.05
+  max_block_rate_multiplier: 5
+  min_requests: 1000
+  cooldown: 1h
+  auto_resume: false
+  scenario_share: 0.8

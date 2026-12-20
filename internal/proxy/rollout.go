@@ -1,0 +1,752 @@
+package proxy
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"reflect"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/jusso-dev/bindii/internal/config"
+	"github.com/jusso-dev/bindii/internal/identity"
+	"github.com/jusso-dev/bindii/internal/logging"
+	"github.com/jusso-dev/bindii/internal/observe"
+	"github.com/jusso-dev/bindii/internal/rollout"
+	"github.com/jusso-dev/bindii/internal/scoring"
+)
+
+// Gate is the final decision step. It runs after all detection stages and
+// before the response action is applied, and decides whether the intended
+// action is enforced or only recorded (shadow).
+type Gate interface {
+	// Apply returns the action to apply. An enforcing action with Shadow
+	// set is recorded but not enforced.
+	Apply(rc *RequestContext, a Action) Action
+	// Mode returns the configured mode: shadow, canary or enforce.
+	Mode() string
+	// ForcedShadow reports whether the rollback breaker has forced shadow.
+	ForcedShadow() bool
+}
+
+// Rollout outcomes recorded on the request and in metrics.
+const (
+	OutcomeEnforced       = "enforced"
+	OutcomeShadow         = "shadow"
+	OutcomeForcedShadow   = "forced_shadow"
+	OutcomeCanaryExcluded = "canary_excluded"
+	OutcomeAllowlisted    = "allowlisted"
+	OutcomeGateError      = "gate_error"
+)
+
+// gateSettings are the reloadable gate settings.
+type gateSettings struct {
+	mode      string
+	percent   int
+	canaryKey string
+	allow     *rollout.Allowlist
+}
+
+// RolloutGate implements Gate with shadow, canary and enforce modes,
+// allowlists, verified crawlers, Web Bot Auth and the rollback breaker.
+type RolloutGate struct {
+	log      *slog.Logger
+	limiter  *logging.ErrorLimiter
+	now      func() time.Time
+	settings atomic.Pointer[gateSettings]
+	secret   []byte
+	bucketer atomic.Pointer[rollout.Bucketer]
+	rotation time.Duration // guarded by mu
+	// decisionLog bounds "rollout decision" log lines (metrics stay complete).
+	decisionLog *logSampler
+	bots        atomic.Pointer[rollout.BotVerifier]
+	wba         atomic.Pointer[rollout.WebBotAuth]
+	Breaker     *rollout.Breaker
+	Reporter    *rollout.Reporter
+	// sessionKey hashes the session token for canary_key: session.
+	sessionKey func(*RequestContext) string
+
+	dataDir string
+	persist bool
+
+	mu        sync.Mutex
+	persisted rollout.Persisted
+	botCfg    config.VerifiedBots
+	wbaCfg    config.WebBotAuth
+	wbaCancel context.CancelFunc
+	ctx       context.Context
+	cancel    context.CancelFunc
+	wg        sync.WaitGroup
+}
+
+// GateOptions configure the gate.
+type GateOptions struct {
+	// Secret derives the canary salt (the deployment secret).
+	Secret []byte
+	// Persist keeps breaker state and the shadow report under
+	// state.data_dir, and accepts resume requests from the CLI.
+	Persist bool
+	// Resolver overrides DNS for crawler verification (tests).
+	Resolver rollout.Resolver
+	// HTTPClient overrides the Web Bot Auth directory client (tests).
+	HTTPClient *http.Client
+	Now        func() time.Time
+}
+
+var (
+	gateMetricsOnce sync.Once
+	gateMu          sync.Mutex
+	gateInstances   = map[*RolloutGate]struct{}{}
+	actionsCounter  *observe.CounterVec
+)
+
+// NewRolloutGate builds the gate and registers it on the pipeline.
+func NewRolloutGate(cfg *config.Config, pipeline *Engine, o GateOptions, log *slog.Logger) (*RolloutGate, error) {
+	if log == nil {
+		log = slog.Default()
+	}
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	g := &RolloutGate{
+		log:      log.With("component", "rollout"),
+		limiter:  logging.NewErrorLimiter(10 * time.Second),
+		now:      o.Now,
+		secret:   append([]byte(nil), o.Secret...),
+		Breaker:  rollout.NewBreaker(breakerSettings(cfg), o.Now),
+		Reporter: rollout.NewReporter(o.Now()),
+		dataDir:  cfg.State.DataDir,
+		persist:  o.Persist,
+	}
+	g.ctx, g.cancel = context.WithCancel(context.Background())
+	g.decisionLog = newLogSampler(decisionLogRate, o.Now)
+	g.decisionLog.log = func(n uint64) {
+		g.log.Info("rollout decision log lines suppressed", "count", n, "limit_per_second", decisionLogRate)
+	}
+	g.applyBucketer(cfg)
+	if err := g.applySettings(cfg); err != nil {
+		g.cancel()
+		return nil, err
+	}
+	g.applyBots(cfg, o.Resolver)
+	if err := g.applyWebBotAuth(cfg, o.HTTPClient); err != nil {
+		g.cancel()
+		return nil, err
+	}
+	if g.persist {
+		g.restore(cfg)
+	}
+	g.Breaker.OnChange(g.onBreaker)
+	g.registerMetrics()
+	pipeline.SetGate(g)
+	pipeline.AddObserver(ObserverFunc(g.observe))
+	g.wg.Add(1)
+	go func() { defer g.wg.Done(); g.loop(g.ctx) }()
+	return g, nil
+}
+
+func breakerSettings(c *config.Config) rollout.BreakerSettings {
+	r := c.Rollback
+	return rollout.BreakerSettings{
+		Enabled: r.Enabled, Window: r.Window.D(), MaxRate: r.MaxBlockRate, Multiplier: r.MaxBlockRateMultiplier,
+		MinRequests: r.MinRequests, Cooldown: r.Cooldown.D(), AutoResume: r.AutoResume, ScenarioShare: r.ScenarioShare,
+	}
+}
+
+func allowlistFromConfig(c *config.Config) (*rollout.Allowlist, error) {
+	a := c.Allowlist
+	spec := rollout.AllowlistSpec{CIDRs: a.CIDRs, CIDRFiles: a.CIDRFiles, ASNs: a.ASNs, ASNFiles: a.ASNFiles, Paths: a.Paths}
+	for _, u := range a.UserAgents {
+		spec.UserAgents = append(spec.UserAgents, rollout.UAEntrySpec{Match: u.Match, CIDRs: u.CIDRs})
+	}
+	return rollout.NewAllowlist(spec)
+}
+
+func (g *RolloutGate) applySettings(c *config.Config) error {
+	al, err := allowlistFromConfig(c)
+	if err != nil {
+		return err
+	}
+	g.settings.Store(&gateSettings{mode: c.Mode, percent: c.Rollout.CanaryPercent, canaryKey: c.Rollout.CanaryKey, allow: al})
+	return nil
+}
+
+// applyBucketer rebuilds the canary bucketer when the rotation changes.
+func (g *RolloutGate) applyBucketer(c *config.Config) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	r := c.Rollout.CanarySaltRotation.D()
+	if g.bucketer.Load() != nil && r == g.rotation {
+		return
+	}
+	g.rotation = r
+	g.bucketer.Store(rollout.NewBucketer(g.secret, r))
+}
+
+func (g *RolloutGate) applyBots(c *config.Config, res rollout.Resolver) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	vb := c.Allowlist.VerifiedBots
+	if !vb.Enabled {
+		g.bots.Store(nil)
+		g.botCfg = vb
+		return
+	}
+	if g.bots.Load() != nil && reflect.DeepEqual(vb, g.botCfg) {
+		return
+	}
+	g.botCfg = vb
+	g.bots.Store(rollout.NewBotVerifier(vb.Providers, res, vb.CacheTTL.D(), vb.DNSTimeout.D()))
+}
+
+func (g *RolloutGate) applyWebBotAuth(c *config.Config, client *http.Client) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	wb := c.Allowlist.WebBotAuth
+	if g.wbaCfg.Enabled == wb.Enabled && reflect.DeepEqual(wb, g.wbaCfg) && (g.wba.Load() != nil) == wb.Enabled {
+		return nil
+	}
+	if !wb.Enabled {
+		g.stopWBALocked()
+		g.wbaCfg = wb
+		g.wba.Store(nil)
+		return nil
+	}
+	// Build the new verifier first: a failed reload keeps the running one.
+	v, err := rollout.NewWebBotAuth(rollout.WebBotAuthOptions{
+		Directories: wb.TrustedDirectories, CacheTTL: wb.CacheTTL.D(), ClockSkew: wb.MaxClockSkew.D(), MaxValidity: wb.MaxValidity.D(),
+		Client: client, Now: g.now, Log: g.log,
+	})
+	if err != nil {
+		return err
+	}
+	g.stopWBALocked()
+	g.wbaCfg = wb
+	ctx, cancel := context.WithCancel(g.ctx)
+	g.wbaCancel = cancel
+	g.wba.Store(v)
+	g.wg.Add(1)
+	go func() { defer g.wg.Done(); v.Run(ctx) }()
+	return nil
+}
+
+func (g *RolloutGate) stopWBALocked() {
+	if g.wbaCancel != nil {
+		g.wbaCancel()
+		g.wbaCancel = nil
+	}
+}
+
+// Reload updates reloadable settings. An invalid allowlist file keeps the
+// previous allowlist.
+func (g *RolloutGate) Reload(c *config.Config) {
+	prev := g.settings.Load().mode
+	if err := g.applySettings(c); err != nil {
+		g.log.Error("allowlist reload failed, keeping the previous allowlist", "error", err.Error())
+		cur := *g.settings.Load()
+		cur.mode, cur.percent, cur.canaryKey = c.Mode, c.Rollout.CanaryPercent, c.Rollout.CanaryKey
+		g.settings.Store(&cur)
+	}
+	g.applyBucketer(c)
+	g.Breaker.Apply(breakerSettings(c))
+	g.applyBots(c, nil)
+	if err := g.applyWebBotAuth(c, nil); err != nil {
+		g.log.Error("web bot auth reload failed", "error", err.Error())
+	}
+	if prev != c.Mode {
+		g.log.Info("rollout mode changed", "from", prev, "to", c.Mode)
+		g.modeChanged(c)
+	}
+}
+
+// Mode implements Gate.
+func (g *RolloutGate) Mode() string { return g.settings.Load().mode }
+
+// ForcedShadow implements Gate.
+func (g *RolloutGate) ForcedShadow() bool { return g.Breaker.Tripped() }
+
+// RecordShadow reports whether new decisions should be recorded as shadow
+// decisions (shadow mode or forced shadow), so they are not enforced after
+// a switch to enforcement or a resume.
+func (g *RolloutGate) RecordShadow() bool {
+	return g.Mode() == config.ModeShadow || g.Breaker.Tripped()
+}
+
+// ShadowForRequest reports whether decisions made from this request are
+// shadow decisions: shadow mode, forced shadow, or canary mode outside the
+// canary buckets.
+func (g *RolloutGate) ShadowForRequest(rc *RequestContext) bool {
+	if g.RecordShadow() {
+		return true
+	}
+	s := g.settings.Load()
+	return s.mode == config.ModeCanary && !g.inCanary(rc, s)
+}
+
+// ShadowForKey reports whether a decision on key (made asynchronously, for
+// example by a scenario) is a shadow decision. In canary mode the key is
+// bucketed with the same salt as requests, so decisions on clients
+// outside the canary stay shadow and are not enforced after a promotion.
+// For the configured canary_key kind this agrees exactly with request
+// bucketing; other kinds are an independent sample of the same size.
+func (g *RolloutGate) ShadowForKey(k scoring.Key, t time.Time) bool {
+	if g.RecordShadow() {
+		return true
+	}
+	s := g.settings.Load()
+	if s.mode != config.ModeCanary {
+		return false
+	}
+	var prefix string
+	switch k.Kind {
+	case scoring.KeyIP:
+		prefix = "ip:"
+	case scoring.KeyCorrelation:
+		prefix = "corr:"
+	case scoring.KeySession:
+		prefix = "session:"
+	default:
+		prefix = k.Kind.String() + ":"
+	}
+	return !g.bucketer.Load().InCanary(prefix+k.Val, s.percent, t)
+}
+
+// Apply implements Gate. Every request passes through it (so the breaker
+// sees the total); only enforcing and decoy actions are gated. A panic here
+// is recovered by the engine, which fails safe to shadow.
+func (g *RolloutGate) Apply(rc *RequestContext, a Action) Action {
+	s := g.settings.Load()
+	g.Reporter.Request()
+	g.prewarm(rc)
+	gated := a.Kind.Enforcing() || a.Kind == ActionDecoy
+	if !gated {
+		g.Breaker.Record(false, "")
+		return a
+	}
+	// Precedence: explicit manual decisions (enforce_in_shadow) win over
+	// everything, including allowlists, so an operator can block a
+	// compromised client inside an allowlisted range. Then stored shadow
+	// decisions, allowlists, shadow mode, canary selection and forced
+	// shadow.
+	outcome := OutcomeEnforced
+	allowReason := ""
+	switch {
+	case a.EnforceInShadow:
+	case a.Shadow:
+		outcome = OutcomeShadow
+	default:
+		if r, ok := g.allowlisted(rc, s); ok {
+			outcome, allowReason = OutcomeAllowlisted, r
+		} else if s.mode == config.ModeShadow {
+			outcome = OutcomeShadow
+		} else if s.mode == config.ModeCanary && !g.inCanary(rc, s) {
+			outcome = OutcomeCanaryExcluded
+		} else if g.Breaker.Tripped() {
+			outcome = OutcomeForcedShadow
+		}
+	}
+	rc.Rollout = outcome
+	out := a
+	out.Shadow = outcome != OutcomeEnforced
+	if !a.Kind.Enforcing() {
+		g.Breaker.Record(false, "")
+		return out
+	}
+	// The breaker counts the would-be enforcement rate on non-allowlisted
+	// traffic, independent of the mode: what enforce mode would block. In
+	// enforce mode it is the enforced rate; in canary mode it is an
+	// unbiased estimate of the rate canary clients experience; in shadow
+	// mode it builds the baseline. Because it does not depend on the mode,
+	// the 24 hour baseline stays valid across promotions. Stored shadow
+	// decisions from an earlier shadow period are never enforced, so they
+	// count only while new decisions are themselves shadow decisions.
+	// Manual decisions are operator intent, not detection behaviour.
+	counted := !a.EnforceInShadow && outcome != OutcomeAllowlisted && (!a.Shadow || g.RecordShadow())
+	g.Breaker.Record(counted, a.Scenario)
+	// The report records every detection, whatever the outcome.
+	if !a.EnforceInShadow {
+		g.record(rc, a, outcome, allowReason)
+	}
+	return out
+}
+
+// prewarm starts background crawler verification for clients whose user
+// agent claims a verified provider, so the result is cached before it is
+// needed.
+func (g *RolloutGate) prewarm(rc *RequestContext) {
+	if v := g.bots.Load(); v != nil {
+		v.Verified(rc.Client.IP, rc.Client.UserAgent)
+	}
+}
+
+func (g *RolloutGate) allowlisted(rc *RequestContext, s *gateSettings) (string, bool) {
+	path := ""
+	if rc.Request != nil {
+		path = rc.Request.URL.Path
+	}
+	if r, ok := s.allow.Match(rc.Client, path); ok {
+		return string(r), true
+	}
+	if v := g.bots.Load(); v != nil {
+		if p, ok := v.Verified(rc.Client.IP, rc.Client.UserAgent); ok {
+			return "verified crawler " + p, true
+		}
+	}
+	if v := g.wba.Load(); v != nil && rc.Request != nil {
+		if origin, err := v.Verify(rc.Request, g.secure(rc)); err == nil {
+			return "web bot auth " + origin, true
+		}
+	}
+	return "", false
+}
+
+// secure reports whether the request arrived over TLS, either directly or
+// at a trusted proxy that said so. Only a client address taken from a
+// trusted proxy's forwarding header counts (PROXY protocol passes client
+// headers through untouched), and only the last X-Forwarded-Proto value,
+// the one the nearest proxy appended.
+func (g *RolloutGate) secure(rc *RequestContext) bool {
+	r := rc.Request
+	if r.TLS != nil {
+		return true
+	}
+	switch rc.Client.IPSource {
+	case identity.SourceXForwardedFor, identity.SourceForwarded:
+	default:
+		return false
+	}
+	vals := r.Header.Values("X-Forwarded-Proto")
+	if len(vals) == 0 {
+		return false
+	}
+	parts := strings.Split(vals[len(vals)-1], ",")
+	return strings.EqualFold(strings.TrimSpace(parts[len(parts)-1]), "https")
+}
+
+func (g *RolloutGate) inCanary(rc *RequestContext, s *gateSettings) bool {
+	key := ""
+	switch s.canaryKey {
+	case "ip":
+		if rc.Client.IP.IsValid() {
+			key = "ip:" + rc.Client.IP.String()
+		}
+	case "session":
+		if g.sessionKey != nil {
+			if k := g.sessionKey(rc); k != "" {
+				key = "session:" + k
+			}
+		}
+	default: // correlation
+		if rc.Client.CorrelationKey != "" && !rc.Client.CommonKey {
+			key = "corr:" + rc.Client.CorrelationKey
+		}
+	}
+	if key == "" && rc.Client.IP.IsValid() {
+		// Without the configured key, fall back to the IP so the client is
+		// still bucketed stably.
+		key = "ip:" + rc.Client.IP.String()
+	}
+	if key == "" {
+		return false
+	}
+	return g.bucketer.Load().InCanary(key, s.percent, rc.ReceivedAt)
+}
+
+func (g *RolloutGate) record(rc *RequestContext, a Action, outcome, allowReason string) {
+	path := ""
+	if rc.Request != nil {
+		path, _ = scoring.NormalisePath(rc.Request.URL.EscapedPath())
+	}
+	ua := rc.Client.UserAgent
+	if len(ua) > 128 {
+		ua = ua[:128]
+	}
+	g.Reporter.Record(rollout.Observation{
+		Time: rc.ReceivedAt, IP: rc.Client.IP, ASN: rc.Client.ASN, ASNOrg: rc.Client.ASNOrg, Path: path, UserAgent: ua,
+		Action: a.Kind.String(), Scenario: a.Scenario, Outcome: outcome, Allowlisted: allowReason,
+	})
+}
+
+// observe records intended and applied actions in logs and metrics, and
+// counts clean requests for the false positive estimate.
+func (g *RolloutGate) observe(rc *RequestContext) {
+	if rc.Intended.Kind.Enforcing() {
+		outcome := rc.Rollout
+		if outcome == "" {
+			outcome = OutcomeShadow
+		}
+		actionsCounter.Inc(rc.Intended.Kind.String(), rc.Applied.Kind.String(), outcome)
+		if !g.decisionLog.allow() {
+			return
+		}
+		g.log.Info("rollout decision",
+			"request_id", rc.RequestID,
+			"intended", rc.Intended.Kind.String(),
+			"applied", rc.Applied.Kind.String(),
+			"shadow", rc.Applied.Shadow,
+			"outcome", outcome,
+			"scenario", rc.Intended.Scenario,
+			"reason", rc.Intended.Reason,
+			"mode", g.Mode(),
+		)
+		return
+	}
+	if rc.Intended.Kind <= ActionLog && rc.Response.Status >= 200 && rc.Response.Status < 400 {
+		g.Reporter.Clean(rc.Client.IP, rc.ReceivedAt)
+	}
+}
+
+// Resume clears forced shadow by operator action.
+func (g *RolloutGate) Resume() bool { return g.Breaker.Resume() }
+
+func (g *RolloutGate) onBreaker(ev rollout.Event) {
+	if ev.Tripped {
+		mode := g.Mode()
+		g.log.Error("automatic rollback: enforcement forced to shadow",
+			"reason", ev.Reason, "mode", mode, "window_requests", ev.Rates.WindowTotal, "would_be_rate", ev.Rates.WindowRate,
+			"baseline_rate", ev.Rates.BaselineRate)
+		observe.DefaultAlerts.Emit(observe.Alert{Time: ev.Time, Name: "rollback_tripped", Severity: "critical", Component: "rollout",
+			Message: "Automatic rollback forced shadow mode: " + ev.Reason,
+			Fields: map[string]any{"mode": mode, "would_be_rate": ev.Rates.WindowRate, "baseline_rate": ev.Rates.BaselineRate,
+				"window_requests": ev.Rates.WindowTotal, "canary_percent": g.settings.Load().percent}})
+	} else {
+		g.log.Warn("enforcement resumed after rollback", "by", ev.By, "tripped_reason", ev.Reason)
+		observe.DefaultAlerts.Emit(observe.Alert{Time: ev.Time, Name: "rollback_resumed", Severity: "info", Component: "rollout",
+			Message: "Enforcement resumed (" + ev.By + ")", Fields: map[string]any{"by": ev.By}})
+	}
+	g.save()
+}
+
+// restore loads persisted state: a tripped breaker stays tripped across
+// restarts.
+func (g *RolloutGate) restore(c *config.Config) {
+	p, err := rollout.LoadState(g.dataDir)
+	if err != nil {
+		g.log.Warn("could not read rollout state", "error", err.Error())
+	}
+	if p.Breaker.Tripped {
+		g.log.Error("rollback is still active from a previous run; enforcement stays in shadow until resumed", "reason", p.Breaker.Reason)
+	}
+	g.Breaker.Restore(p.Breaker)
+	if rep, ok, err := rollout.LoadReport(g.dataDir); err == nil && ok {
+		g.Reporter.Seed(rep)
+	}
+	g.mu.Lock()
+	prevMode := p.Mode
+	g.persisted = p
+	g.mu.Unlock()
+	if prevMode != c.Mode || p.ShadowSince.IsZero() {
+		g.modeChanged(c)
+	}
+	g.save()
+}
+
+// modeChanged tracks shadow periods and warns when enforcement starts
+// before min_shadow_period of shadow data.
+func (g *RolloutGate) modeChanged(c *config.Config) {
+	now := g.now()
+	g.mu.Lock()
+	p := g.persisted
+	if c.Mode == config.ModeShadow {
+		if p.Mode != config.ModeShadow || p.ShadowSince.IsZero() {
+			p.ShadowSince, p.ShadowUntil = now, time.Time{}
+		}
+	} else if p.Mode == config.ModeShadow || p.Mode == "" {
+		if !p.ShadowSince.IsZero() && p.ShadowUntil.IsZero() {
+			p.ShadowUntil = now
+		}
+		var had time.Duration
+		if !p.ShadowSince.IsZero() {
+			had = p.ShadowUntil.Sub(p.ShadowSince)
+		}
+		if min := c.Rollout.MinShadowPeriod.D(); had < min {
+			g.log.Warn("enforcement enabled before the recommended shadow period",
+				"mode", c.Mode, "shadow_observed", had.Round(time.Minute).String(), "min_shadow_period", min.String())
+		}
+	}
+	p.Mode = c.Mode
+	g.persisted = p
+	g.mu.Unlock()
+	g.save()
+}
+
+func (g *RolloutGate) save() {
+	if !g.persist {
+		return
+	}
+	g.mu.Lock()
+	p := g.persisted
+	p.Breaker = g.Breaker.State()
+	p.UpdatedAt = g.now()
+	g.persisted = p
+	g.mu.Unlock()
+	if err := rollout.SaveState(g.dataDir, p); err != nil && g.limiter.Allow("save-state") {
+		g.log.Warn("could not save rollout state", "error", err.Error())
+	}
+}
+
+// loop evaluates the breaker every few seconds, applies resume requests
+// and saves the report every minute.
+func (g *RolloutGate) loop(ctx context.Context) {
+	t := time.NewTicker(evalInterval)
+	defer t.Stop()
+	lastSave := g.now()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			g.tick(&lastSave)
+		}
+	}
+}
+
+// evalInterval is how often the breaker is evaluated.
+const evalInterval = 5 * time.Second
+
+func (g *RolloutGate) tick(lastSave *time.Time) {
+	if g.persist && rollout.TakeResume(g.dataDir) {
+		if g.Resume() {
+			g.log.Warn("forced shadow cleared by operator")
+		} else {
+			g.log.Info("resume requested but the rollback breaker is not tripped")
+		}
+	}
+	g.Breaker.Evaluate(g.Mode() != config.ModeShadow)
+	if g.persist && g.now().Sub(*lastSave) >= time.Minute {
+		*lastSave = g.now()
+		if err := g.Reporter.Save(g.dataDir, g.now()); err != nil && g.limiter.Allow("save-report") {
+			g.log.Warn("could not save rollout report", "error", err.Error())
+		}
+	}
+}
+
+// NoteScenarioUpdate tells the breaker which scenarios an update added or
+// changed.
+func (g *RolloutGate) NoteScenarioUpdate(source string, names []string) {
+	g.Breaker.NoteUpdate(source, names)
+}
+
+// Close stops background work and saves state.
+func (g *RolloutGate) Close(ctx context.Context) error {
+	gateMu.Lock()
+	delete(gateInstances, g)
+	gateMu.Unlock()
+	g.cancel()
+	done := make(chan struct{})
+	go func() { g.wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if g.persist {
+		g.save()
+		if err := g.Reporter.Save(g.dataDir, g.now()); err != nil {
+			g.log.Warn("could not save rollout report", "error", err.Error())
+		}
+	}
+	return nil
+}
+
+func (g *RolloutGate) registerMetrics() {
+	gateMu.Lock()
+	gateInstances[g] = struct{}{}
+	gateMu.Unlock()
+	gateMetricsOnce.Do(func() {
+		reg := observe.Default
+		actionsCounter = reg.Counter("bindii_actions_total", "Requests with an enforcing intended action, by intended action, applied action and rollout outcome.", "intended", "applied", "outcome")
+		reg.GaugeFunc("bindii_rollback_active", "1 while automatic rollback forces shadow mode.", nil, func() []observe.Sample {
+			v := 0.0
+			gateMu.Lock()
+			for g := range gateInstances {
+				if g.Breaker.Tripped() {
+					v = 1
+				}
+			}
+			gateMu.Unlock()
+			return []observe.Sample{{Value: v}}
+		})
+		reg.GaugeFunc("bindii_rollout_mode", "Configured rollout mode (1 for the active mode).", []string{"mode"}, func() []observe.Sample {
+			active := map[string]bool{}
+			gateMu.Lock()
+			for g := range gateInstances {
+				active[g.Mode()] = true
+			}
+			gateMu.Unlock()
+			out := make([]observe.Sample, 0, 3)
+			for _, m := range []string{config.ModeShadow, config.ModeCanary, config.ModeEnforce} {
+				v := 0.0
+				if active[m] {
+					v = 1
+				}
+				out = append(out, observe.Sample{Labels: []string{m}, Value: v})
+			}
+			return out
+		})
+	})
+}
+
+// wireGate connects the gate to the services whose decisions it governs.
+func wireGate(g *RolloutGate, d *DeceptionService, score *ScoringService, scen *ScenarioService) {
+	d.SetGate(g)
+	if score != nil {
+		g.sessionKey = func(rc *RequestContext) string {
+			return score.Engine.SessionKey(sessionToken(rc.Request, score.cookie.Load()))
+		}
+	}
+	if scen != nil {
+		scen.OnUpdate(g.NoteScenarioUpdate)
+	}
+}
+
+// WireGate is wireGate for the embeddable middleware.
+func WireGate(g *RolloutGate, d *DeceptionService, score *ScoringService, scen *ScenarioService) {
+	wireGate(g, d, score, scen)
+}
+
+// decisionLogRate bounds "rollout decision" log lines per second. Lines
+// beyond it are counted and reported in a summary line; metrics count
+// every decision.
+const decisionLogRate = 50
+
+// logSampler is a per-second log line budget.
+type logSampler struct {
+	mu         sync.Mutex
+	now        func() time.Time
+	rate       int
+	sec        int64
+	n          int
+	suppressed uint64
+	log        func(suppressed uint64)
+}
+
+func newLogSampler(rate int, now func() time.Time) *logSampler {
+	return &logSampler{rate: rate, now: now}
+}
+
+// allow reports whether a line may be logged now.
+func (l *logSampler) allow() bool {
+	sec := l.now().Unix()
+	l.mu.Lock()
+	if sec != l.sec {
+		dropped := l.suppressed
+		l.sec, l.n, l.suppressed = sec, 0, 0
+		cb := l.log
+		l.mu.Unlock()
+		if dropped > 0 && cb != nil {
+			cb(dropped)
+		}
+		l.mu.Lock()
+	}
+	ok := l.n < l.rate
+	if ok {
+		l.n++
+	} else {
+		l.suppressed++
+	}
+	l.mu.Unlock()
+	return ok
+}

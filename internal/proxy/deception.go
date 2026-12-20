@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jusso-dev/bindii/internal/config"
@@ -47,6 +48,9 @@ type DeceptionService struct {
 	wg        sync.WaitGroup
 	mode      atomicString
 	enabled   atomicBoolPtr
+	// gate, when set, decides whether new decisions are shadow decisions
+	// (shadow mode or forced shadow).
+	gate atomic.Pointer[RolloutGate]
 }
 
 // DeceptionSettingsFromConfig maps configuration to service settings.
@@ -335,7 +339,11 @@ func (d *DeceptionService) Matched(m scenario.Match) {
 	if !ok || kind == ActionLog || m.Duration <= 0 || m.Key.Val == "" {
 		return
 	}
-	d.Decisions.Put(DecisionRecord{Key: m.Key, Action: kind, Reason: "scenario", Scenario: m.Scenario, Origin: "scenario", Expires: m.Time.Add(m.Duration), Shadow: d.shadow()})
+	shadow := d.shadow()
+	if g := d.gate.Load(); g != nil {
+		shadow = g.ShadowForKey(m.Key, m.Time)
+	}
+	d.Decisions.Put(DecisionRecord{Key: m.Key, Action: kind, Reason: "scenario", Scenario: m.Scenario, Origin: "scenario", Expires: m.Time.Add(m.Duration), Shadow: shadow})
 }
 
 // respondTarpit drips a plausible response to tarpitted clients, falling
@@ -392,7 +400,7 @@ func (s *deceptionStage) Process(_ context.Context, rc *RequestContext) (Action,
 	// other decisions still apply.
 	if rec, ok := d.Decisions.Lookup(rc.Client, session, rc.ReceivedAt); ok && rec.Action > ActionLog && (enabled || rec.Origin != "decoy") {
 		if !rec.Shadow {
-			return Action{Kind: rec.Action, Reason: rec.Reason, Scenario: rec.Scenario}, nil
+			return Action{Kind: rec.Action, Reason: rec.Reason, Scenario: rec.Scenario, EnforceInShadow: rec.EnforceInShadow}, nil
 		}
 		// A shadow decision is only reported; decoys and canary checks
 		// still run, so deception keeps working in shadow mode and after
@@ -413,7 +421,11 @@ func (s *deceptionStage) Process(_ context.Context, rc *RequestContext) (Action,
 		parts = append(parts, string(rc.bodyPrefix))
 	}
 	if c, ok := d.Svc.CheckCanaries(parts...); ok && !sameClient(c, keys) {
-		d.Svc.RecordCanaryReuse(c, keys, r, d.shadow())
+		shadow := d.shadow()
+		if g := d.gate.Load(); g != nil {
+			shadow = g.ShadowForRequest(rc)
+		}
+		d.Svc.RecordCanaryReuse(c, keys, r, shadow)
 		rc.Annotations[annotationDecoy] = true
 		return d.hitAction("canary_reuse"), nil
 	}
@@ -448,7 +460,16 @@ func sameClient(c deception.Canary, keys []scoring.Key) bool {
 	return false
 }
 
-func (d *DeceptionService) shadow() bool { return d.mode.Load() == config.ModeShadow }
+// shadow reports whether new decisions are recorded as shadow decisions.
+func (d *DeceptionService) shadow() bool {
+	if g := d.gate.Load(); g != nil {
+		return g.RecordShadow()
+	}
+	return d.mode.Load() == config.ModeShadow
+}
+
+// SetGate lets decisions follow the rollout gate's shadow state.
+func (d *DeceptionService) SetGate(g *RolloutGate) { d.gate.Store(g) }
 
 func (d *DeceptionService) hitAction(reason string) Action {
 	st := d.Svc.Settings()

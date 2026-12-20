@@ -38,6 +38,7 @@ type Server struct {
 	score  *ScoringService
 	scen   *ScenarioService
 	decep  *DeceptionService
+	gate   *RolloutGate
 	active *config.Config // configuration the router was built from
 	router atomic.Pointer[Router]
 	tlsMgr *TLSManager
@@ -105,6 +106,12 @@ func NewServer(prov config.Provider, engine *Engine, log *slog.Logger) (*Server,
 	}
 	s.decep = decep
 	decep.FeedScoring(s.score)
+	gate, err := NewRolloutGate(cfg, engine, GateOptions{Secret: ident.Secret, Persist: true}, log)
+	if err != nil {
+		return nil, err
+	}
+	s.gate = gate
+	wireGate(gate, decep, s.score, s.scen)
 	if cfg.TLS.Enabled {
 		m, err := NewTLSManager(cfg.TLS)
 		if err != nil {
@@ -133,6 +140,9 @@ func (s *Server) buildRouter(cfg *config.Config) (*Router, error) {
 
 // Deception returns the deception service.
 func (s *Server) Deception() *DeceptionService { return s.decep }
+
+// Rollout returns the rollout gate.
+func (s *Server) Rollout() *RolloutGate { return s.gate }
 
 // Scenarios returns the scenario service (nil when disabled).
 func (s *Server) Scenarios() *ScenarioService { return s.scen }
@@ -286,6 +296,7 @@ func (s *Server) reload(cfg *config.Config) {
 		s.scen.Reload(cfg)
 	}
 	s.decep.Apply(cfg)
+	s.gate.Reload(cfg)
 	// Listeners share these, so a proxy removed from trusted_proxies stops
 	// being able to set PROXY headers on the next connection.
 	if trusted, err := ParseTrusted(cfg.Server.TrustedProxies); err == nil {
@@ -369,6 +380,9 @@ func (s *Server) Stop(ctx context.Context) error {
 		}
 	}
 	if err := s.decep.Close(ctx); err != nil {
+		errs = append(errs, err)
+	}
+	if err := s.gate.Close(ctx); err != nil {
 		errs = append(errs, err)
 	}
 	if err := s.score.Close(ctx); err != nil {

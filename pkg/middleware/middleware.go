@@ -74,6 +74,7 @@ type Bindii struct {
 	score   *proxy.ScoringService
 	scen    *proxy.ScenarioService
 	decep   *proxy.DeceptionService
+	gate    *proxy.RolloutGate
 
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
@@ -144,6 +145,15 @@ func New(opts Options) (*Bindii, error) {
 	// list is the built-in default, the API-shaped decoys are dropped.
 	decep.SetDecoyFilter(embeddedDecoyFilter)
 	decep.FeedScoring(b.score)
+	// Embedded mode keeps rollout state in memory: the embedding process
+	// may not own a writable state directory.
+	gate, err := proxy.NewRolloutGate(b.prov.Current().Config(), b.engine, proxy.GateOptions{Secret: ident.Secret}, log)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	b.gate = gate
+	proxy.WireGate(gate, decep, b.score, b.scen)
 	b.setTrusted(b.prov.Current().Config())
 
 	if rel != nil {
@@ -171,6 +181,7 @@ func New(opts Options) (*Bindii, error) {
 						b.scen.Reload(s.Config())
 					}
 					b.decep.Apply(s.Config())
+					b.gate.Reload(s.Config())
 				}
 			}
 		}()
@@ -184,6 +195,18 @@ func (b *Bindii) setTrusted(c *config.Config) {
 		t = nil // validated configuration never fails here
 	}
 	b.trusted.Store(&t)
+}
+
+// RolloutResume clears forced shadow after an automatic rollback. It
+// returns false when no rollback was active. Embedded mode keeps rollout
+// state in memory, so this is the way to resume without a restart.
+func (b *Bindii) RolloutResume() bool { return b.gate.Resume() }
+
+// RolloutStatus reports the rollout mode and whether an automatic rollback
+// currently forces shadow, with its reason.
+func (b *Bindii) RolloutStatus() (mode string, forcedShadow bool, reason string) {
+	st := b.gate.Breaker.State()
+	return b.gate.Mode(), st.Tripped, st.Reason
 }
 
 // Engine exposes the pipeline so later Bindii features can register
@@ -224,7 +247,7 @@ func (b *Bindii) Close(ctx context.Context) error {
 	if b.scen != nil {
 		scenErr = b.scen.Close(ctx)
 	}
-	return errors.Join(scenErr, b.decep.Close(ctx), b.score.Close(ctx), b.ident.Close(ctx))
+	return errors.Join(scenErr, b.decep.Close(ctx), b.gate.Close(ctx), b.score.Close(ctx), b.ident.Close(ctx))
 }
 
 // embeddedDecoyFilter drops /mcp and /v1/chat/completions when the decoy

@@ -60,6 +60,9 @@ type Action struct {
 	Scenario string
 	Duration time.Duration
 	Shadow   bool // decision recorded but not enforced
+	// EnforceInShadow marks explicit manual decisions that are enforced in
+	// shadow mode, during forced shadow and for allowlisted clients.
+	EnforceInShadow bool
 }
 
 // ResponseMeta describes the response sent to the client.
@@ -83,6 +86,9 @@ type RequestContext struct {
 	// was actually done after shadow and fail-mode handling.
 	Intended Action
 	Applied  Action
+	// Rollout is the rollout gate outcome for gated actions: enforced,
+	// shadow, forced_shadow, canary_excluded, allowlisted or gate_error.
+	Rollout string
 
 	// Inspection outcome flags.
 	BudgetExceeded bool

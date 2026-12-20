@@ -1,0 +1,743 @@
+package rollout
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jusso-dev/bindii/internal/identity"
+)
+
+func TestBucketStableAndRotates(t *testing.T) {
+	b := NewBucketer([]byte("0123456789abcdef0123456789abcdef"), 24*time.Hour)
+	t0 := time.Date(2026, 12, 21, 1, 0, 0, 0, time.UTC)
+	other := NewBucketer([]byte("0123456789abcdef0123456789abcdef"), 24*time.Hour)
+	changed, in := 0, 0
+	for i := 0; i < 2000; i++ {
+		k := fmt.Sprintf("client-%d", i)
+		first := b.Bucket(k, t0)
+		// Stable across requests within the epoch and across replicas.
+		if b.Bucket(k, t0.Add(22*time.Hour)) != first || other.Bucket(k, t0.Add(time.Hour)) != first {
+			t.Fatalf("bucket for %s not stable within the epoch", k)
+		}
+		if b.InCanary(k, 5, t0) {
+			in++
+		}
+		if b.Bucket(k, t0.Add(24*time.Hour)) != first {
+			changed++
+		}
+	}
+	// Roughly 5% in canary.
+	if in < 50 || in > 170 {
+		t.Fatalf("canary share %d of 2000, want about 100", in)
+	}
+	// Rotation reshuffles most buckets.
+	if changed < 1500 {
+		t.Fatalf("only %d of 2000 buckets changed after rotation", changed)
+	}
+	if b.InCanary("x", 0, t0) || !b.InCanary("x", 100, t0) {
+		t.Fatal("0% and 100% must be absolute")
+	}
+}
+
+func TestAllowlistMatching(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "partners.txt")
+	if err := os.WriteFile(file, []byte("# partners\n198.51.100.0/24\n2001:db8::1 # single\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a, err := NewAllowlist(AllowlistSpec{
+		CIDRs:      []string{"192.0.2.0/24"},
+		CIDRFiles:  []string{file},
+		ASNs:       []uint32{64500},
+		Paths:      []string{"/healthz", "/status/"},
+		UserAgents: []UAEntrySpec{{Match: "Monitor/*", CIDRs: []string{"203.0.113.10"}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ip := netip.MustParseAddr
+	cases := []struct {
+		name string
+		c    identity.Client
+		path string
+		want bool
+	}{
+		{"cidr", identity.Client{IP: ip("192.0.2.7")}, "/", true},
+		{"file cidr", identity.Client{IP: ip("198.51.100.9")}, "/", true},
+		{"file addr", identity.Client{IP: ip("2001:db8::1")}, "/", true},
+		{"mapped v4", identity.Client{IP: ip("::ffff:192.0.2.7")}, "/", true},
+		{"asn", identity.Client{IP: ip("8.8.8.8"), ASN: 64500}, "/", true},
+		{"path", identity.Client{IP: ip("8.8.8.8")}, "/healthz", true},
+		{"path prefix", identity.Client{IP: ip("8.8.8.8")}, "/status/db", true},
+		{"path no partial", identity.Client{IP: ip("8.8.8.8")}, "/healthz2", false},
+		{"ua from network", identity.Client{IP: ip("203.0.113.10"), UserAgent: "Monitor/2.0"}, "/", true},
+		{"spoofed ua", identity.Client{IP: ip("203.0.113.11"), UserAgent: "Monitor/2.0"}, "/", false},
+		{"other", identity.Client{IP: ip("8.8.8.8")}, "/", false},
+	}
+	for _, tc := range cases {
+		if _, got := a.Match(tc.c, tc.path); got != tc.want {
+			t.Errorf("%s: got %v want %v", tc.name, got, tc.want)
+		}
+	}
+	if _, err := NewAllowlist(AllowlistSpec{UserAgents: []UAEntrySpec{{Match: "Bot"}}}); err == nil {
+		t.Fatal("a user agent without networks must be rejected")
+	}
+	if _, err := NewAllowlist(AllowlistSpec{CIDRFiles: []string{filepath.Join(dir, "missing")}}); err == nil {
+		t.Fatal("missing CIDR file must fail")
+	}
+}
+
+type mockResolver struct {
+	ptr   map[string][]string
+	fwd   map[string][]net.IPAddr
+	delay time.Duration
+	calls atomic.Int64
+}
+
+func (m *mockResolver) LookupAddr(ctx context.Context, addr string) ([]string, error) {
+	m.calls.Add(1)
+	if m.delay > 0 {
+		select {
+		case <-time.After(m.delay):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if v, ok := m.ptr[addr]; ok {
+		return v, nil
+	}
+	return nil, &net.DNSError{Err: "no such host", Name: addr, IsNotFound: true}
+}
+
+func (m *mockResolver) LookupIPAddr(_ context.Context, host string) ([]net.IPAddr, error) {
+	if v, ok := m.fwd[host]; ok {
+		return v, nil
+	}
+	return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+}
+
+const googleUA = "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"
+
+func TestBotVerification(t *testing.T) {
+	res := &mockResolver{
+		ptr: map[string][]string{
+			"66.249.66.1": {"crawl-66-249-66-1.googlebot.com."},
+			"66.249.66.2": {"crawl-66-249-66-2.googlebot.com."},   // forward mismatch
+			"203.0.113.5": {"evil.example.com."},                  // wrong suffix
+			"203.0.113.6": {"googlebot.com.evil.example."},        // suffix trick
+			"34.1.2.3":    {"3.2.1.34.bc.googleusercontent.com."}, // Google Cloud VM
+		},
+		fwd: map[string][]net.IPAddr{
+			"crawl-66-249-66-1.googlebot.com":   {{IP: net.ParseIP("66.249.66.1")}},
+			"crawl-66-249-66-2.googlebot.com":   {{IP: net.ParseIP("66.249.66.99")}},
+			"evil.example.com":                  {{IP: net.ParseIP("203.0.113.5")}},
+			"3.2.1.34.bc.googleusercontent.com": {{IP: net.ParseIP("34.1.2.3")}},
+		},
+	}
+	v := NewBotVerifier([]string{"google", "bing"}, res, time.Hour, time.Second)
+	ip := netip.MustParseAddr
+	if p, ok := v.Check(ip("66.249.66.1"), googleUA); !ok || p != "google" {
+		t.Fatal("valid googlebot not verified")
+	}
+	for _, a := range []string{"66.249.66.2", "203.0.113.5", "203.0.113.6", "198.51.100.1", "34.1.2.3"} {
+		if _, ok := v.Check(ip(a), googleUA); ok {
+			t.Errorf("%s must not verify", a)
+		}
+	}
+	// A user agent that claims nothing is never looked up.
+	if _, ok := v.Check(ip("66.249.66.1"), "curl/8"); ok {
+		t.Fatal("non-crawler UA verified")
+	}
+	// Bingbot UA from a Google IP: wrong provider.
+	if _, ok := v.Check(ip("66.249.66.1"), "Mozilla/5.0 (compatible; bingbot/2.0)"); ok {
+		t.Fatal("provider mismatch verified")
+	}
+
+	// Async path: first call never blocks and returns false; the result is
+	// cached, including negative results.
+	if _, ok := v.Verified(ip("66.249.66.1"), googleUA); ok {
+		t.Fatal("first request must be treated as unverified")
+	}
+	v.Wait()
+	if _, ok := v.Verified(ip("66.249.66.1"), googleUA); !ok {
+		t.Fatal("verified result not cached")
+	}
+	before := res.calls.Load()
+	v.Verified(ip("203.0.113.5"), googleUA)
+	v.Wait()
+	v.Verified(ip("203.0.113.5"), googleUA)
+	v.Wait()
+	if res.calls.Load()-before != 1 {
+		t.Fatalf("negative result not cached: %d lookups", res.calls.Load()-before)
+	}
+}
+
+func TestBotVerificationTimeout(t *testing.T) {
+	res := &mockResolver{delay: 2 * time.Second, ptr: map[string][]string{"66.249.66.1": {"crawl.googlebot.com."}},
+		fwd: map[string][]net.IPAddr{"crawl.googlebot.com": {{IP: net.ParseIP("66.249.66.1")}}}}
+	v := NewBotVerifier([]string{"google"}, res, time.Hour, 50*time.Millisecond)
+	start := time.Now()
+	if _, ok := v.Verified(netip.MustParseAddr("66.249.66.1"), googleUA); ok {
+		t.Fatal("unexpected verification")
+	}
+	if time.Since(start) > 20*time.Millisecond {
+		t.Fatal("Verified blocked on DNS")
+	}
+	v.Wait()
+	if _, ok := v.Verified(netip.MustParseAddr("66.249.66.1"), googleUA); ok {
+		t.Fatal("timed out lookup must count as unverified")
+	}
+}
+
+// RFC 9421 Appendix B.2.6 (ed25519).
+func TestSignatureBaseRFC9421Vector(t *testing.T) {
+	x, _ := base64.RawURLEncoding.DecodeString("JrQLj5P_89iXES9-vFgrIy29clF9CC_oPPsw3c5D0bs")
+	r := httptest.NewRequest("POST", "http://example.com/foo?param=Value&Pet=dog", strings.NewReader(`{"hello": "world"}`))
+	r.Header.Set("Date", "Tue, 20 Apr 2021 02:07:55 GMT")
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Content-Length", "18")
+	in, err := parseDict(`sig-b26=("date" "@method" "@path" "@authority" "content-type" "content-length");created=1618884473;keyid="test-key-ed25519"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sigs, err := parseDict(`sig-b26=:wqcAqbmYJ2ji2glfAMaRy4gruYYnx2nEFN2HN6jrnDnQCK1u02Gb04v9EDgwUPiu4A0w6vuQv5lIp5WPpBKRCw==:`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := signatureBase(r, in[0], nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ed25519.Verify(ed25519.PublicKey(x), []byte(base), sigs[0].Item.Val.([]byte)) {
+		t.Fatalf("RFC 9421 vector did not verify; base:\n%s", base)
+	}
+}
+
+type signer struct {
+	priv ed25519.PrivateKey
+	kid  string
+}
+
+func newSigner(t *testing.T) signer {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return signer{priv: priv, kid: Thumbprint(pub)}
+}
+
+func (s signer) jwks() []byte {
+	pub := s.priv.Public().(ed25519.PublicKey)
+	b, _ := json.Marshal(map[string]any{"keys": []map[string]string{{"kty": "OKP", "crv": "Ed25519", "x": base64.RawURLEncoding.EncodeToString(pub), "use": "sig"}}})
+	return b
+}
+
+// sign signs r per Web Bot Auth with the given directory and validity.
+func (s signer) sign(t *testing.T, r *http.Request, dir string, created, expires time.Time, tag, nonce string) {
+	t.Helper()
+	r.Header.Set("Signature-Agent", `agent1="`+dir+`"`)
+	params := fmt.Sprintf(`;created=%d;expires=%d;keyid="%s";alg="ed25519";tag="%s"`, created.Unix(), expires.Unix(), s.kid, tag)
+	if nonce != "" {
+		params += `;nonce="` + nonce + `"`
+	}
+	input := `sig1=("@authority" "signature-agent";key="agent1")` + params
+	r.Header.Set("Signature-Input", input)
+	in, err := parseDict(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agents, _ := parseDict(r.Header.Get("Signature-Agent"))
+	base, err := signatureBase(r, in[0], agents, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Header.Set("Signature", "sig1=:"+base64.StdEncoding.EncodeToString(ed25519.Sign(s.priv, []byte(base)))+":")
+}
+
+func TestWebBotAuth(t *testing.T) {
+	s := newSigner(t)
+	var hits atomic.Int64
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/http-message-signatures-directory+json")
+		_, _ = w.Write(s.jwks())
+	}))
+	defer ts.Close()
+	now := time.Unix(1_800_000_000, 0)
+	clock := func() time.Time { return now }
+	v, err := NewWebBotAuth(WebBotAuthOptions{Directories: []string{ts.URL + "/.well-known/http-message-signatures-directory"},
+		Client: ts.Client(), Now: clock, CacheTTL: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() { defer wg.Done(); v.Run(ctx) }()
+	defer func() { cancel(); wg.Wait() }()
+	deadline := time.Now().Add(5 * time.Second)
+	for hits.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond)
+
+	req := func() *http.Request { return httptest.NewRequest("GET", "https://shop.example/products", nil) }
+
+	r := req()
+	s.sign(t, r, ts.URL, now.Add(-time.Minute), now.Add(time.Hour), "web-bot-auth", "n1")
+	if origin, err := v.Verify(r, true); err != nil || origin != strings.Replace(ts.URL, "127.0.0.1", "127.0.0.1", 1) {
+		t.Fatalf("valid signature rejected: %v (%s)", err, origin)
+	}
+	// Replay of the same nonce.
+	if _, err := v.Verify(r, true); err == nil {
+		t.Fatal("replayed nonce accepted")
+	}
+	// Plain HTTP.
+	r = req()
+	s.sign(t, r, ts.URL, now.Add(-time.Minute), now.Add(time.Hour), "web-bot-auth", "")
+	if _, err := v.Verify(r, false); err == nil {
+		t.Fatal("signature over plain HTTP accepted")
+	}
+	// Expired.
+	r = req()
+	s.sign(t, r, ts.URL, now.Add(-3*time.Hour), now.Add(-2*time.Hour), "web-bot-auth", "")
+	if _, err := v.Verify(r, true); err == nil || !strings.Contains(err.Error(), "expired") {
+		t.Fatalf("expired signature: %v", err)
+	}
+	// Validity longer than 24h.
+	r = req()
+	s.sign(t, r, ts.URL, now.Add(-time.Minute), now.Add(48*time.Hour), "web-bot-auth", "")
+	if _, err := v.Verify(r, true); err == nil {
+		t.Fatal("over-long validity accepted")
+	}
+	// Wrong tag.
+	r = req()
+	s.sign(t, r, ts.URL, now.Add(-time.Minute), now.Add(time.Hour), "other", "")
+	if _, err := v.Verify(r, true); err == nil {
+		t.Fatal("wrong tag accepted")
+	}
+	// Untrusted directory: never fetched, never trusted.
+	before := hits.Load()
+	r = req()
+	s.sign(t, r, "https://attacker.example", now.Add(-time.Minute), now.Add(time.Hour), "web-bot-auth", "")
+	if _, err := v.Verify(r, true); err == nil || !strings.Contains(err.Error(), "trusted") {
+		t.Fatalf("untrusted directory: %v", err)
+	}
+	// Tampered authority.
+	r = req()
+	s.sign(t, r, ts.URL, now.Add(-time.Minute), now.Add(time.Hour), "web-bot-auth", "")
+	r.Host = "other.example"
+	if _, err := v.Verify(r, true); err == nil {
+		t.Fatal("tampered request accepted")
+	}
+	// Unknown key from a trusted directory.
+	other := newSigner(t)
+	r = req()
+	other.sign(t, r, ts.URL, now.Add(-time.Minute), now.Add(time.Hour), "web-bot-auth", "")
+	if _, err := v.Verify(r, true); err == nil {
+		t.Fatal("unknown key accepted")
+	}
+	// Signature-Agent not covered.
+	r = req()
+	s.sign(t, r, ts.URL, now.Add(-time.Minute), now.Add(time.Hour), "web-bot-auth", "")
+	r.Header.Set("Signature-Input", strings.Replace(r.Header.Get("Signature-Input"), ` "signature-agent";key="agent1"`, "", 1))
+	if _, err := v.Verify(r, true); err == nil {
+		t.Fatal("uncovered Signature-Agent accepted")
+	}
+	// No headers.
+	if _, err := v.Verify(req(), true); !errors.Is(err, ErrNoSignature) {
+		t.Fatalf("no headers: %v", err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if hits.Load()-before > 1 {
+		t.Fatalf("verification triggered %d fetches", hits.Load()-before)
+	}
+
+	if _, err := NewWebBotAuth(WebBotAuthOptions{Directories: []string{"http://insecure.example/keys"}}); err == nil {
+		t.Fatal("http directory accepted")
+	}
+}
+
+func TestDirectoryRejectsOversize(t *testing.T) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"keys":[` + strings.Repeat(" ", maxDirectoryBytes) + `]}`))
+	}))
+	defer ts.Close()
+	v, err := NewWebBotAuth(WebBotAuthOptions{Directories: []string{ts.URL}, Client: ts.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.load(context.Background(), ts.URL, ts.URL); err == nil {
+		t.Fatal("oversize directory accepted")
+	}
+}
+
+func TestStructuredFieldsRoundTrip(t *testing.T) {
+	in := `sig1=("@authority" "signature-agent";key="agent1");created=1;expires=2;keyid="a\"b";tag="web-bot-auth"`
+	d, err := parseDict(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := d[0].Key + "=" + serInner(d[0].Inner, d[0].Params); got != in {
+		t.Fatalf("round trip:\n%s\n%s", got, in)
+	}
+	for _, bad := range []string{`sig1=(`, `sig1=("a"`, `Sig=1`, `a=1,`, `a="\x"`, `a=:!!:`} {
+		if _, err := parseDict(bad); err == nil {
+			t.Errorf("%q parsed", bad)
+		}
+	}
+}
+
+type fakeClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *fakeClock) now() time.Time { c.mu.Lock(); defer c.mu.Unlock(); return c.t }
+func (c *fakeClock) add(d time.Duration) {
+	c.mu.Lock()
+	c.t = c.t.Add(d)
+	c.mu.Unlock()
+}
+
+func breakerFor(clock *fakeClock) *Breaker {
+	return NewBreaker(BreakerSettings{Enabled: true, Window: 10 * time.Minute, MaxRate: 0.05, Multiplier: 5,
+		MinRequests: 100, Cooldown: time.Hour, ScenarioShare: 0.8}, clock.now)
+}
+
+// feed records n requests per 10s bucket for d with the given would rate.
+func feed(b *Breaker, c *fakeClock, d time.Duration, perBucket int, rate float64, scenario string) {
+	for el := time.Duration(0); el < d; el += bucketWidth {
+		would := int(float64(perBucket) * rate)
+		for i := 0; i < perBucket; i++ {
+			b.Record(i < would, scenario)
+		}
+		c.add(bucketWidth)
+	}
+}
+
+func TestBreakerTripsAndResumes(t *testing.T) {
+	clock := &fakeClock{t: time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)}
+	b := breakerFor(clock)
+	var events []Event
+	b.OnChange(func(e Event) { events = append(events, e) })
+
+	feed(b, clock, 10*time.Minute, 20, 0.01, "s")
+	b.Evaluate(true)
+	if b.Tripped() {
+		t.Fatal("tripped at normal rate")
+	}
+	// Spike to 20%: trips on max_block_rate.
+	feed(b, clock, 10*time.Minute, 20, 0.2, "s")
+	b.Evaluate(false)
+	if b.Tripped() {
+		t.Fatal("tripped in shadow mode")
+	}
+	b.Evaluate(true)
+	if !b.Tripped() || len(events) != 1 || !events[0].Tripped {
+		t.Fatalf("expected a trip, events %+v", events)
+	}
+	// No auto resume configured: stays tripped even after the cooldown.
+	feed(b, clock, 2*time.Hour, 20, 0.0, "s")
+	b.Evaluate(true)
+	if !b.Tripped() {
+		t.Fatal("resumed without auto_resume")
+	}
+	if !b.Resume() || b.Tripped() || len(events) != 2 || events[1].By != "operator" {
+		t.Fatalf("operator resume failed: %+v", events)
+	}
+	if b.Resume() {
+		t.Fatal("second resume must report not tripped")
+	}
+}
+
+func TestBreakerNoTripOnPromotionWithSteadyRate(t *testing.T) {
+	clock := &fakeClock{t: time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)}
+	b := breakerFor(clock)
+	// A day at a steady 2% would-be rate (shadow or canary), then enforce:
+	// the rate is mode independent, so nothing changes.
+	feed(b, clock, 24*time.Hour, 20, 0.02, "s")
+	b.Evaluate(true)
+	if b.Tripped() {
+		t.Fatalf("tripped on a steady rate: %+v", b.State())
+	}
+}
+
+func TestBreakerNoAutoResumeWithoutTraffic(t *testing.T) {
+	clock := &fakeClock{t: time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)}
+	b := breakerFor(clock)
+	s := b.settings
+	s.AutoResume = true
+	b.Apply(s)
+	b.Restore(State{Tripped: true, TrippedAt: clock.now().Add(-2 * time.Hour)})
+	b.Evaluate(true)
+	if !b.Tripped() {
+		t.Fatal("auto resumed with no traffic to judge")
+	}
+}
+
+func TestBotVerificationTransientErrors(t *testing.T) {
+	res := &mockResolver{ptr: map[string][]string{"66.249.66.1": {"crawl.googlebot.com."}},
+		fwd: map[string][]net.IPAddr{"crawl.googlebot.com": {{IP: net.ParseIP("66.249.66.1")}}}}
+	clock := &fakeClock{t: time.Unix(1_800_000_000, 0)}
+	v := NewBotVerifier([]string{"google"}, res, 24*time.Hour, 20*time.Millisecond)
+	v.now = clock.now
+	ip := netip.MustParseAddr("66.249.66.1")
+	v.Verified(ip, googleUA)
+	v.Wait()
+	// Refresh times out: the crawler stays verified, and the error is
+	// retried after a minute rather than cached for the TTL.
+	clock.add(25 * time.Hour)
+	res.delay = time.Second
+	v.Verified(ip, googleUA)
+	v.Wait()
+	if _, ok := v.Verified(ip, googleUA); !ok {
+		t.Fatal("verified crawler lost verification on a DNS timeout")
+	}
+	v.Wait()
+	// A first lookup that times out is retried soon.
+	other := netip.MustParseAddr("66.249.66.9")
+	v.Verified(other, googleUA)
+	v.Wait()
+	calls := res.calls.Load()
+	clock.add(2 * time.Minute)
+	v.Verified(other, googleUA)
+	v.Wait()
+	if res.calls.Load() == calls {
+		t.Fatal("transient error cached for the full TTL")
+	}
+}
+
+func TestBotCacheEvictsUnverifiedFirst(t *testing.T) {
+	res := &mockResolver{ptr: map[string][]string{"66.249.66.1": {"crawl.googlebot.com."}},
+		fwd: map[string][]net.IPAddr{"crawl.googlebot.com": {{IP: net.ParseIP("66.249.66.1")}}}}
+	v := NewBotVerifier([]string{"google"}, res, time.Hour, time.Second)
+	v.max = 8
+	good := netip.MustParseAddr("66.249.66.1")
+	v.Verified(good, googleUA)
+	v.Wait()
+	for i := 0; i < 200; i++ {
+		v.Verified(netip.AddrFrom4([4]byte{203, 0, 113, byte(i)}), googleUA)
+		v.Wait()
+	}
+	if _, ok := v.Verified(good, googleUA); !ok {
+		t.Fatal("spoofed crawler flood evicted a verified crawler")
+	}
+}
+
+func TestBreakerMinRequestsAndAutoResumeHysteresis(t *testing.T) {
+	clock := &fakeClock{t: time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)}
+	b := breakerFor(clock)
+	// Too few requests to judge.
+	feed(b, clock, 10*time.Minute, 1, 1, "s")
+	b.Evaluate(true)
+	if b.Tripped() {
+		t.Fatal("tripped below min_requests")
+	}
+	s := b.settings
+	s.AutoResume = true
+	b.Apply(s)
+	feed(b, clock, 10*time.Minute, 20, 0.5, "s")
+	b.Evaluate(true)
+	if !b.Tripped() {
+		t.Fatal("no trip")
+	}
+	// After the cooldown but rates still above half the threshold: stays.
+	feed(b, clock, 70*time.Minute, 20, 0.05, "s")
+	b.Evaluate(true)
+	if !b.Tripped() {
+		t.Fatal("resumed while rate is at the threshold (no hysteresis)")
+	}
+	feed(b, clock, 10*time.Minute, 20, 0.0, "s")
+	b.Evaluate(true)
+	if b.Tripped() {
+		t.Fatal("did not auto resume once normal")
+	}
+	if b.State().ResumedBy != "auto" {
+		t.Fatalf("resumed by %q", b.State().ResumedBy)
+	}
+}
+
+func TestBreakerBaselineMultiplier(t *testing.T) {
+	clock := &fakeClock{t: time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)}
+	b := breakerFor(clock)
+	// Two hours at 0.5%.
+	feed(b, clock, 2*time.Hour, 200, 0.005, "s")
+	b.Evaluate(true)
+	if b.Tripped() {
+		t.Fatal("tripped on baseline traffic")
+	}
+	// 4%: below max_rate 5% but 8x the baseline.
+	feed(b, clock, 10*time.Minute, 200, 0.04, "s")
+	b.Evaluate(true)
+	if !b.Tripped() || !strings.Contains(b.State().Reason, "baseline") {
+		t.Fatalf("multiplier trip missing: %+v", b.State())
+	}
+}
+
+func TestBreakerScenarioUpdateShare(t *testing.T) {
+	clock := &fakeClock{t: time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)}
+	b := breakerFor(clock)
+	feed(b, clock, 10*time.Minute, 20, 0.0, "")
+	b.NoteUpdate("scenarios", []string{"feed/new-rule"})
+	// 3%: below 5% but over half of it, and all from the updated scenario.
+	feed(b, clock, 3*time.Minute, 100, 0.03, "feed/new-rule")
+	b.Evaluate(true)
+	if !b.Tripped() || !strings.Contains(b.State().Reason, "update") {
+		t.Fatalf("update spike did not trip: %+v", b.State())
+	}
+}
+
+func TestStateAndResumeFiles(t *testing.T) {
+	dir := t.TempDir()
+	p := Persisted{Mode: "enforce", Breaker: State{Tripped: true, Reason: "x"}}
+	if err := SaveState(dir, p); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadState(dir)
+	if err != nil || !got.Breaker.Tripped || got.Mode != "enforce" {
+		t.Fatalf("load: %+v %v", got, err)
+	}
+	st, _ := os.Stat(filepath.Join(dir, StateFile))
+	if st.Mode().Perm() != 0o600 {
+		t.Fatalf("state file mode %v", st.Mode().Perm())
+	}
+	if TakeResume(dir) {
+		t.Fatal("resume without request")
+	}
+	if err := RequestResume(dir); err != nil {
+		t.Fatal(err)
+	}
+	if !TakeResume(dir) || TakeResume(dir) {
+		t.Fatal("resume request must be consumed once")
+	}
+}
+
+func TestReporterFalsePositives(t *testing.T) {
+	t0 := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
+	r := NewReporter(t0)
+	bad := netip.MustParseAddr("203.0.113.1")
+	fp := netip.MustParseAddr("203.0.113.2")
+	r.Record(Observation{Time: t0, IP: bad, Action: "block", Scenario: "a", Outcome: "shadow", Path: "/x"})
+	r.Record(Observation{Time: t0, IP: fp, Action: "challenge", Scenario: "b", Outcome: "shadow", Path: "/y"})
+	r.Record(Observation{Time: t0, IP: netip.MustParseAddr("192.0.2.1"), Action: "block", Outcome: "allowlisted", Allowlisted: "cidr 192.0.2.0/24"})
+	for i := 1; i <= 12; i++ {
+		r.Request()
+		r.Clean(fp, t0.Add(time.Duration(i)*10*time.Second))
+	}
+	rep := r.Snapshot(t0.Add(time.Hour))
+	if rep.WouldEnforce != 2 || rep.FlaggedClients != 2 || rep.PossibleFalsePositives != 1 || rep.FalsePositives[0].IP != fp.String() {
+		t.Fatalf("report: %+v", rep)
+	}
+	if len(rep.Allowlisted) != 1 {
+		t.Fatalf("allowlisted: %+v", rep.Allowlisted)
+	}
+	dir := t.TempDir()
+	if err := r.Save(dir, t0); err != nil {
+		t.Fatal(err)
+	}
+	loaded, ok, err := LoadReport(dir)
+	if err != nil || !ok || loaded.WouldEnforce != 2 {
+		t.Fatalf("load report: %+v %v", loaded, err)
+	}
+	r2 := NewReporter(t0)
+	r2.Seed(loaded)
+	if r2.Snapshot(t0).WouldEnforce != 2 {
+		t.Fatal("seed lost counts")
+	}
+}
+
+func TestBotVerificationStaleWhileRevalidate(t *testing.T) {
+	res := &mockResolver{ptr: map[string][]string{"66.249.66.1": {"crawl.googlebot.com."}},
+		fwd: map[string][]net.IPAddr{"crawl.googlebot.com": {{IP: net.ParseIP("66.249.66.1")}}}}
+	clock := &fakeClock{t: time.Unix(1_800_000_000, 0)}
+	v := NewBotVerifier([]string{"google"}, res, time.Hour, time.Second)
+	v.now = clock.now
+	ip := netip.MustParseAddr("66.249.66.1")
+	v.Verified(ip, googleUA)
+	v.Wait()
+	clock.add(2 * time.Hour)
+	res.delay = 200 * time.Millisecond
+	// Expired: still verified while the refresh runs.
+	if _, ok := v.Verified(ip, googleUA); !ok {
+		t.Fatal("verified crawler briefly unverified at refresh")
+	}
+	if _, ok := v.Verified(ip, googleUA); !ok {
+		t.Fatal("verified crawler unverified during refresh")
+	}
+	v.Wait()
+}
+
+func TestAllowlistCleanPathAndASNFile(t *testing.T) {
+	dir := t.TempDir()
+	f := filepath.Join(dir, "asns.txt")
+	_ = os.WriteFile(f, []byte("AS64501\n64502 # partner\n"), 0o600)
+	a, err := NewAllowlist(AllowlistSpec{ASNFiles: []string{f}, Paths: []string{"/status/"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := identity.Client{IP: netip.MustParseAddr("8.8.8.8")}
+	for p, want := range map[string]bool{"/status/db": true, "/status/../admin": false, "/status/./x": true, "/status": false} {
+		if _, got := a.Match(c, p); got != want {
+			t.Errorf("%s: %v", p, got)
+		}
+	}
+	for _, asn := range []uint32{64501, 64502} {
+		if _, ok := a.Match(identity.Client{IP: netip.MustParseAddr("8.8.8.8"), ASN: asn}, "/"); !ok {
+			t.Errorf("ASN %d from file not allowlisted", asn)
+		}
+	}
+	_ = os.WriteFile(f, []byte("ASX\n"), 0o600)
+	if _, err := NewAllowlist(AllowlistSpec{ASNFiles: []string{f}}); err == nil {
+		t.Fatal("bad ASN accepted")
+	}
+}
+
+func TestPrefixSetLongestLengths(t *testing.T) {
+	a, err := NewAllowlist(AllowlistSpec{CIDRs: []string{"10.0.0.0/8", "10.1.2.3", "2001:db8::/32"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for ip, want := range map[string]bool{"10.200.0.1": true, "10.1.2.3": true, "11.0.0.1": false, "2001:db8::5": true, "2001:db9::1": false} {
+		if _, got := a.Match(identity.Client{IP: netip.MustParseAddr(ip)}, "/"); got != want {
+			t.Errorf("%s: %v", ip, got)
+		}
+	}
+}
+
+func TestWebBotAuthLegacyAgentAndTokenAlg(t *testing.T) {
+	if sfText(sfToken("web-bot-auth")) != "web-bot-auth" || sfText(int64(1)) != "" {
+		t.Fatal("sfText")
+	}
+	in, err := parseDict(`sig1=("@authority");created=1;expires=2;keyid="k";alg=ed25519;tag="web-bot-auth"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := param(in[0].Params, "alg"); v != sfToken("ed25519") {
+		t.Fatalf("alg token: %#v", v)
+	}
+	ag, err := parseAgents(`"https://signer.example"`)
+	if err != nil || len(ag) != 1 || agentURL(ag[0]) != "https://signer.example" {
+		t.Fatalf("legacy agent: %+v %v", ag, err)
+	}
+	ag, err = parseAgents(`sig1="https://signer.example/card";type=cimd`)
+	if err != nil || agentURL(ag[0]) != "" {
+		t.Fatalf("unsupported member type must be skipped: %+v", ag)
+	}
+}
