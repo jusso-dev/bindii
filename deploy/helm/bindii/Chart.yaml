@@ -1,0 +1,16 @@
+apiVersion: v2
+name: bindii
+description: Bindii behavioural L7 firewall and reverse proxy, with an optional nftables bouncer.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+home: https://github.com/jusso-dev/bindii
+icon: https://raw.githubusercontent.com/jusso-dev/bindii/main/deploy/helm/bindii/icon.svg
+sources:
+  - https://github.com/jusso-dev/bindii
+annotations:
+  licenses: Apache-2.0
+keywords: [waf, firewall, reverse-proxy, security, bot-detection]
+maintainers:
+  - name: Justin Middler
+    url: https://github.com/jusso-dev

@@ -101,6 +101,7 @@ func NewRoot(info BuildInfo) *cobra.Command {
 	root.AddCommand(newFeedsCmd(g, info))
 	root.AddCommand(newCollabCmd(g, info))
 	root.AddCommand(newStatusCmd(g))
+	root.AddCommand(newHealthcheckCmd(g))
 	root.AddCommand(newDecisionsCmd(g))
 	root.AddCommand(newTarpitCmd(g))
 	root.AddCommand(newDecoysCmd(g))

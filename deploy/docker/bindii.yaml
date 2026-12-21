@@ -1,0 +1,19 @@
+# Default configuration baked into the Bindii container image. Mount your
+# own over /etc/bindii/bindii.yaml, or override single keys with BINDII_
+# environment variables (BINDII_UPSTREAM__URL=http://app:3000 sets
+# upstream.url). Unknown keys are errors. See docs/configuration.md.
+server:
+  listen: ":8080"                  # the proxy
+  admin_listen: "127.0.0.1:9876"   # Admin API, /healthz and /metrics; loopback inside the container
+  trusted_proxies: []              # load balancer CIDRs allowed to set X-Forwarded-For
+admin:
+  socket: "/run/bindii/admin.sock" # docker exec <container> bindii status uses this
+upstream:
+  url: "http://upstream:3000"      # set BINDII_UPSTREAM__URL
+mode: shadow                       # observe only; see docs/rollout.md before enforcing
+logging:
+  level: info
+  format: json
+state:
+  data_dir: "/var/lib/bindii"      # mount a volume here (decisions, tokens, feeds)
+  max_memory_mb: 256

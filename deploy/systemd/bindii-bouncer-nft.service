@@ -1,0 +1,50 @@
+# Bindii nftables bouncer. Runs separately from the daemon so the firewall
+# privilege (CAP_NET_ADMIN) is never held by the process that parses
+# untrusted HTTP. Installed by the .deb and .rpm packages, disabled by
+# default. Create its key with: bindii bouncers add nft, store it in
+# /etc/bindii/nft.key (root:root, 0600), then enable the unit.
+[Unit]
+Description=Bindii nftables bouncer
+Documentation=https://github.com/jusso-dev/bindii/blob/main/docs/decisions.md
+After=network-online.target bindii.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/bindii-bouncer-nft --cache /var/lib/bindii-bouncer-nft/decisions.json
+Restart=on-failure
+RestartSec=5s
+DynamicUser=yes
+StateDirectory=bindii-bouncer-nft
+StateDirectoryMode=0700
+LoadCredential=nft.key:/etc/bindii/nft.key
+Environment=BINDII_API_KEY_FILE=%d/nft.key
+Environment=BINDII_API_URL=http://127.0.0.1:9876
+Environment=XTABLES_LOCKFILE=/run/bindii-bouncer-nft/xtables.lock
+RuntimeDirectory=bindii-bouncer-nft
+
+AmbientCapabilities=CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHostname=yes
+ProtectClock=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,20 @@
+# Quickstart configuration (mounted read-only at /etc/bindii/bindii.yaml).
+# Unknown keys are errors. BINDII_ environment variables in
+# docker-compose.yml override these (BINDII_MODE sets mode).
+server:
+  listen: ":8080"
+  admin_listen: "127.0.0.1:9876"   # loopback inside the container
+  trusted_proxies: []
+admin:
+  socket: "/run/bindii/admin.sock" # docker compose exec bindii bindii status
+upstream:
+  url: "http://upstream:8080"
+mode: shadow                       # observe only; the walkthrough moves to canary, then enforce
+logging:
+  level: info
+  format: json
+state:
+  data_dir: "/var/lib/bindii"
+  max_memory_mb: 128
+rollout:
+  min_shadow_period: 72h           # bindii warns if you enforce sooner

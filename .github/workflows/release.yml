@@ -1,5 +1,11 @@
 name: Release
 
+# On a v* tag: test, scan, then GoReleaser builds archives, .deb and .rpm
+# packages, SBOMs (SPDX and CycloneDX), multi-arch images on ghcr.io, and
+# signs the checksums and images keylessly with Sigstore (GitHub OIDC).
+# SLSA build provenance is attested for every artefact and image.
+# Verification: docs/verify.md. GitHub-hosted runners only.
+
 on:
   push:
     tags: ["v*"]
@@ -8,10 +14,52 @@ permissions:
   contents: read
 
 jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          check-latest: true
+      - name: Test
+        run: go test -race -count=1 ./...
+      - name: govulncheck
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+          govulncheck ./...
+      # Scan the images as they will be published before anything is
+      # pushed: a fixable HIGH or CRITICAL finding stops the release.
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # Both platforms, from source with the same pinned bases and Debian
+      # tools the release uses, exported as OCI archives and scanned.
+      - name: Build and scan images (amd64 and arm64)
+        run: |
+          mkdir -p oci
+          for f in Dockerfile:bindii bouncer-nft.Dockerfile:bouncer-nft; do
+            for arch in amd64 arm64; do
+              d="oci/${f##*:}-$arch"
+              docker buildx build --platform "linux/$arch" -f "deploy/docker/${f%%:*}" \
+                --output "type=oci,dest=$d.tar" .
+              mkdir -p "$d" && tar -xf "$d.tar" -C "$d"
+              docker run --rm -v "$PWD/oci:/oci:ro" \
+                aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
+                image --quiet --exit-code 1 --ignore-unfixed --severity HIGH,CRITICAL --input "/$d"
+            done
+          done
+
   goreleaser:
+    needs: checks
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: write        # the GitHub release
+      packages: write        # ghcr.io images
+      id-token: write        # Sigstore keyless signing and provenance
+      attestations: write    # build provenance attestations
+    outputs:
+      bindii-digest: ${{ steps.digests.outputs.bindii }}
+      bouncer-digest: ${{ steps.digests.outputs.bouncer }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -20,6 +68,15 @@ jobs:
         with:
           go-version: stable
           check-latest: true
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           distribution: goreleaser
@@ -27,3 +84,141 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # The digest users verify and deploy: the multi-arch index each
+      # version tag points at, resolved from the registry (not from
+      # dist/artifacts.json, which also lists per-platform images).
+      - name: Image digests
+        id: digests
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          d() {
+            out=$(docker buildx imagetools inspect "$1:${TAG#v}" --format '{{json .Manifest.Digest}}' | tr -d '"')
+            case "$out" in sha256:*) echo "$out" ;; *) echo "no index digest for $1:${TAG#v}" >&2; exit 1 ;; esac
+          }
+          echo "bindii=$(d ghcr.io/jusso-dev/bindii)" >> "$GITHUB_OUTPUT"
+          echo "bouncer=$(d ghcr.io/jusso-dev/bindii-bouncer-nft)" >> "$GITHUB_OUTPUT"
+      # Image SBOMs (SPDX and CycloneDX, per platform, catalogued by Syft)
+      # attached to each image index as signed cosign attestations, and
+      # published as release assets.
+      - name: Image SBOMs
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+          BINDII: ghcr.io/jusso-dev/bindii@${{ steps.digests.outputs.bindii }}
+          BOUNCER: ghcr.io/jusso-dev/bindii-bouncer-nft@${{ steps.digests.outputs.bouncer }}
+        run: |
+          mkdir -p image-sboms
+          # Each platform's SBOM is attested on that platform's own image
+          # manifest, so cosign verify-attestation on the image a node
+          # actually pulled returns its own bill of materials.
+          for ref in "$BINDII" "$BOUNCER"; do
+            name=$(basename "${ref%@*}")
+            for arch in amd64 arm64; do
+              base="image-sboms/${name}_${TAG#v}_linux_${arch}.image"
+              syft scan "registry:$ref" --platform "linux/$arch" -o "spdx-json=$base.spdx.json" -o "cyclonedx-json=$base.cdx.json"
+              pdigest=$(docker buildx imagetools inspect "$ref" --raw | jq -r --arg a "$arch" '.manifests[] | select(.platform.os == "linux" and .platform.architecture == $a) | .digest')
+              case "$pdigest" in sha256:*) ;; *) echo "no linux/$arch manifest in $ref" >&2; exit 1 ;; esac
+              cosign attest --yes --type spdxjson --predicate "$base.spdx.json" "${ref%@*}@$pdigest"
+              cosign attest --yes --type cyclonedx --predicate "$base.cdx.json" "${ref%@*}@$pdigest"
+            done
+          done
+          (cd image-sboms && sha256sum -- * > image-sboms.sha256)
+          cosign sign-blob --yes --bundle image-sboms/image-sboms.sha256.sigstore.json image-sboms/image-sboms.sha256
+          gh release upload "$TAG" image-sboms/* -R "$GITHUB_REPOSITORY"
+      # SLSA build provenance for every archive and package (and their
+      # SBOMs), stored as GitHub attestations: gh attestation verify.
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: dist/checksums.txt
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/jusso-dev/bindii
+          subject-digest: ${{ steps.digests.outputs.bindii }}
+          push-to-registry: true
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/jusso-dev/bindii-bouncer-nft
+          subject-digest: ${{ steps.digests.outputs.bouncer }}
+          push-to-registry: true
+      # Scan exactly what was published, both platforms. The images are
+      # already public at this point, so a finding fails the release for
+      # follow-up rather than blocking it; the pre-publish scan in
+      # "checks" is the gate.
+      - name: Scan published images
+        env:
+          BINDII: ghcr.io/jusso-dev/bindii@${{ steps.digests.outputs.bindii }}
+          BOUNCER: ghcr.io/jusso-dev/bindii-bouncer-nft@${{ steps.digests.outputs.bouncer }}
+        run: |
+          # New ghcr.io packages start private: pass the job's registry
+          # login to Trivy so the scan works either way.
+          for ref in "$BINDII" "$BOUNCER"; do
+            for arch in amd64 arm64; do
+              docker run --rm -v "$HOME/.docker/config.json:/root/.docker/config.json:ro" \
+                aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
+                image --quiet --exit-code 1 --ignore-unfixed --severity HIGH,CRITICAL --platform "linux/$arch" "$ref"
+            done
+          done
+
+  verify:
+    # Check the published release the way a user would (docs/verify.md).
+    needs: goreleaser
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+      attestations: read
+    steps:
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      # Users pull and verify anonymously: check that works first. New
+      # ghcr.io packages are private until made public (operator guide,
+      # Releases and images), which this step reports.
+      - name: Images are publicly pullable and verifiable
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          for img in "ghcr.io/jusso-dev/bindii@${{ needs.goreleaser.outputs.bindii-digest }}" "ghcr.io/jusso-dev/bindii-bouncer-nft@${{ needs.goreleaser.outputs.bouncer-digest }}"; do
+            if ! docker buildx imagetools inspect "$img" > /dev/null; then
+              echo "::error::$img is not publicly pullable: make the ghcr.io package public, then re-run this job"
+              exit 1
+            fi
+            cosign verify "$img" \
+              --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@refs/tags/$TAG" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+          done
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify the checksums signature and the artefacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p checksums.txt -p checksums.txt.sigstore.json -p 'bindii_*_linux_amd64.tar.gz'
+          cosign verify-blob \
+            --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@refs/tags/$TAG" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --bundle checksums.txt.sigstore.json checksums.txt
+          sha256sum --check --ignore-missing checksums.txt
+          gh attestation verify bindii_*_linux_amd64.tar.gz -R "$GITHUB_REPOSITORY"
+      - name: Verify the image signatures and provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          for img in "ghcr.io/jusso-dev/bindii@${{ needs.goreleaser.outputs.bindii-digest }}" "ghcr.io/jusso-dev/bindii-bouncer-nft@${{ needs.goreleaser.outputs.bouncer-digest }}"; do
+            cosign verify "$img" \
+              --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@refs/tags/$TAG" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+            gh attestation verify "oci://$img" -R "$GITHUB_REPOSITORY"
+            for arch in amd64 arm64; do
+              pdigest=$(docker buildx imagetools inspect "$img" --raw | jq -r --arg a "$arch" '.manifests[] | select(.platform.os == "linux" and .platform.architecture == $a) | .digest')
+              for type in spdxjson cyclonedx; do
+                cosign verify-attestation "${img%@*}@$pdigest" --type "$type" \
+                  --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@refs/tags/$TAG" \
+                  --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+              done
+            done
+          done

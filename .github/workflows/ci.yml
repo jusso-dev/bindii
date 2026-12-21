@@ -142,11 +142,122 @@ jobs:
         with:
           go-version: stable
           check-latest: true
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+      # Snapshot: archives, .deb and .rpm, SBOMs and per-platform images
+      # loaded locally. Nothing is signed or pushed.
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           distribution: goreleaser
           version: v2.20.6
-          args: release --snapshot --clean
+          args: release --snapshot --clean --skip=sign
+      - name: Check images (non-root, no shell, healthcheck)
+        run: |
+          v=$(jq -r .version dist/metadata.json)
+          img=ghcr.io/jusso-dev/bindii:$v-amd64
+          test "$(docker image inspect "$img" --format '{{.Config.User}}')" = "65532:65532"
+          if docker run --rm --entrypoint /bin/sh "$img" -c true 2>/dev/null; then echo "image has a shell" >&2; exit 1; fi
+          docker run --rm "$img" version
+          docker run -d --name bindii-ci --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+            --tmpfs /run/bindii:uid=65532,gid=65532,mode=0750 -e BINDII_UPSTREAM__URL=http://127.0.0.1:1 "$img"
+          for _ in $(seq 1 30); do docker exec bindii-ci /usr/bin/bindii healthcheck && break; sleep 1; done
+          docker exec bindii-ci /usr/bin/bindii healthcheck
+          docker rm -f bindii-ci
+          nft=ghcr.io/jusso-dev/bindii-bouncer-nft:$v-amd64
+          docker run --rm "$nft" -version
+          docker run --rm --entrypoint /usr/sbin/nft "$nft" --version
+          if docker run --rm --entrypoint /bin/sh "$nft" -c true 2>/dev/null; then echo "bouncer image has a shell" >&2; exit 1; fi
+      - name: Scan images (Trivy, HIGH and CRITICAL with a fix)
+        run: |
+          v=$(jq -r .version dist/metadata.json)
+          for img in ghcr.io/jusso-dev/bindii:$v-amd64 ghcr.io/jusso-dev/bindii-bouncer-nft:$v-amd64; do
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+              aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 image --quiet --exit-code 1 --ignore-unfixed --severity HIGH,CRITICAL "$img"
+          done
+      - name: Install the packages (Debian and RHEL family)
+        run: |
+          deb=$(ls dist/bindii_*_linux_amd64.deb); rpm=$(ls dist/bindii_*_linux_amd64.rpm)
+          docker run --rm -v "$PWD/dist:/dist:ro" debian:12-slim sh -ec "apt-get update -qq && apt-get install -y -qq /dist/$(basename "$deb") >/dev/null && bindii version && test \"\$(stat -c %a:%U:%G /etc/bindii/bindii.yaml)\" = 640:root:bindii && getent passwd bindii && bindii config validate --config /etc/bindii/bindii.yaml && test -f /usr/lib/systemd/system/bindii.service"
+          docker run --rm -v "$PWD/dist:/dist:ro" rockylinux:9-minimal sh -ec "microdnf install -y shadow-utils >/dev/null && rpm -i /dist/$(basename "$rpm") && bindii version && test \"\$(stat -c %a:%U:%G /etc/bindii/bindii.yaml)\" = 640:root:bindii && bindii config validate --config /etc/bindii/bindii.yaml && test -f /usr/lib/systemd/system/bindii.service"
+      - name: systemd unit hardening (systemd-analyze security)
+        run: |
+          sudo cp deploy/systemd/bindii.service /etc/systemd/system/bindii-analyse.service
+          sudo systemctl daemon-reload
+          systemd-analyze security bindii-analyse.service --no-pager | tail -1
+          score=$(systemd-analyze security bindii-analyse.service --no-pager | awk '/Overall exposure level/ {print $(NF-1)}')
+          echo "exposure $score"
+          awk -v s="$score" 'BEGIN { exit !(s <= 2.0) }'
+
+  helm:
+    # Chart lint, render checks, and an install into kind under the
+    # restricted Pod Security standard.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v3.19.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          check-latest: true
+      - name: Lint and render
+        run: |
+          helm lint deploy/helm/bindii --strict
+          helm template t deploy/helm/bindii > /dev/null
+          helm template t deploy/helm/bindii --set kind=DaemonSet > /dev/null
+          helm template t deploy/helm/bindii --set existingSecret=s,metrics.enabled=true,metrics.serviceMonitor.enabled=true,networkPolicy.enabled=true,ingress.enabled=true,httpRoute.enabled=true,podDisruptionBudget.enabled=true,nftBouncer.enabled=true,nftBouncer.keySecret=k,nftBouncer.apiURL=https://bindii:9876,adminService.enabled=true,adminService.tlsSecret=t,adminService.allowedFrom[0].ipBlock.cidr=10.0.0.0/16,networkPolicy.upstreamCIDRs[0]=10.0.0.0/8 > /dev/null
+          # Unsafe combinations must fail to render.
+          if helm template t deploy/helm/bindii --set metrics.enabled=true >/dev/null 2>&1; then exit 1; fi
+          if helm template t deploy/helm/bindii --set autoscaling.enabled=true >/dev/null 2>&1; then exit 1; fi
+          if helm template t deploy/helm/bindii --set networkPolicy.enabled=true >/dev/null 2>&1; then exit 1; fi
+          if helm template t deploy/helm/bindii --set networkPolicy.enabled=true,networkPolicy.upstreamCIDRs[0]=10.0.0.0/8,adminService.enabled=true,adminService.tlsSecret=t >/dev/null 2>&1; then exit 1; fi
+          if helm template t deploy/helm/bindii --set nftBouncer.enabled=true,nftBouncer.keySecret=k,nftBouncer.apiURL=https://bindii:9876 >/dev/null 2>&1; then exit 1; fi
+          if helm template t deploy/helm/bindii --set adminService.enabled=true >/dev/null 2>&1; then exit 1; fi
+      - name: Rendered configuration is valid
+        run: |
+          go build -o bindii ./cmd/bindii
+          helm template t deploy/helm/bindii --set existingSecret=s,metrics.enabled=true --show-only templates/configmap.yaml \
+            | yq '.data["bindii.yaml"]' > rendered.yaml
+          ./bindii config validate rendered.yaml
+      - name: Build the image for kind
+        run: docker build -f deploy/docker/Dockerfile -t bindii:ci .
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          cluster_name: bindii
+      - name: Install under restricted Pod Security
+        run: |
+          kind load docker-image bindii:ci --name bindii
+          kubectl create namespace bindii-test
+          kubectl label namespace bindii-test pod-security.kubernetes.io/enforce=restricted pod-security.kubernetes.io/enforce-version=latest
+          kubectl -n bindii-test create deployment app --image=nginxinc/nginx-unprivileged:1.29-alpine --port 8080 --dry-run=client -o json \
+            | jq '.spec.template.spec.securityContext={"runAsNonRoot":true,"runAsUser":101,"seccompProfile":{"type":"RuntimeDefault"}}
+                  | .spec.template.spec.containers[0].securityContext={"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]}}' \
+            | kubectl apply -f -
+          kubectl -n bindii-test expose deployment app --port 8080
+          helm -n bindii-test install bindii deploy/helm/bindii --set image.repository=bindii --set image.tag=ci \
+            --set image.pullPolicy=Never --set upstream.url=http://app:8080 --wait --timeout 180s
+          kubectl -n bindii-test exec deploy/bindii -- bindii healthcheck
+          kubectl -n bindii-test exec deploy/bindii -- bindii status
+      - name: Metrics from a read-only Secret, and the admin listener over TLS
+        run: |
+          tok=$(openssl rand -hex 24)
+          kubectl -n bindii-test create secret generic bindii-secrets --from-literal=metrics.token="$tok"
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 -subj "/CN=bindii-internal.bindii-test.svc" \
+            -addext "subjectAltName=DNS:bindii-internal.bindii-test.svc" -keyout tls.key -out tls.crt 2>/dev/null
+          kubectl -n bindii-test create secret tls bindii-admin-tls --cert=tls.crt --key=tls.key
+          helm -n bindii-test upgrade bindii deploy/helm/bindii --set image.repository=bindii --set image.tag=ci \
+            --set image.pullPolicy=Never --set upstream.url=http://app:8080 --set existingSecret=bindii-secrets \
+            --set metrics.enabled=true --set adminService.enabled=true --set adminService.tlsSecret=bindii-admin-tls \
+            --wait --timeout 180s
+          kubectl -n bindii-test exec deploy/bindii -- bindii healthcheck
+          curl_pod() {
+            kubectl -n bindii-test run "$1" --rm -i --restart=Never --image=curlimages/curl:8.11.1 --overrides="$(jq -nc --arg n "$1" --argjson a "$2" \
+              '{spec:{securityContext:{runAsNonRoot:true,runAsUser:100,seccompProfile:{type:"RuntimeDefault"}},containers:[{name:$n,image:"curlimages/curl:8.11.1",args:$a,securityContext:{allowPrivilegeEscalation:false,capabilities:{drop:["ALL"]}}}]}}')"
+          }
+          test "$(curl_pod m1 "$(jq -nc --arg t "$tok" '["-s","-H",("Authorization: Bearer "+$t),"http://bindii-internal:9877/metrics"]')" | grep -c '^bindii_')" -gt 10
+          test "$(curl_pod m2 '["-s","-o","/dev/null","-w","%{http_code}","http://bindii-internal:9877/metrics"]' | head -c 3)" = 401
 
   bench:
     # Non-blocking latency report: added p50/p99 for a proxied GET.

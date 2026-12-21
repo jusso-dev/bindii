@@ -96,20 +96,29 @@ func tcpAdminClient(cfg *config.Config, raw string) (*adminClient, error) {
 		tok = strings.TrimSpace(string(b))
 	}
 	tr := &http.Transport{}
-	if u.Scheme == "https" && cfg.Admin.TLS.CertFile != "" {
-		// Trust the configured admin certificate (often self-signed) in
-		// addition to the system roots. Verification stays on.
-		if pem, err := os.ReadFile(cfg.Admin.TLS.CertFile); err == nil {
-			pool, _ := x509.SystemCertPool()
-			if pool == nil {
-				pool = x509.NewCertPool()
-			}
-			pool.AppendCertsFromPEM(pem)
-			tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool}
-		}
+	if u.Scheme == "https" {
+		tr.TLSClientConfig = adminTLSConfig(cfg)
 	}
 	return &adminClient{via: u.String(), base: strings.TrimRight(u.String(), "/"), token: tok,
 		http: &http.Client{Timeout: 6 * time.Minute, Transport: tr}}, nil
+}
+
+// adminTLSConfig trusts the configured admin certificate (often
+// self-signed) in addition to the system roots. Verification stays on.
+func adminTLSConfig(cfg *config.Config) *tls.Config {
+	tc := &tls.Config{MinVersion: tls.VersionTLS12}
+	if cfg.Admin.TLS.CertFile == "" {
+		return tc
+	}
+	if pem, err := os.ReadFile(cfg.Admin.TLS.CertFile); err == nil { // #nosec G304 -- operator configured path
+		pool, _ := x509.SystemCertPool()
+		if pool == nil {
+			pool = x509.NewCertPool()
+		}
+		pool.AppendCertsFromPEM(pem)
+		tc.RootCAs = pool
+	}
+	return tc
 }
 
 func hostPort(u *url.URL) string {

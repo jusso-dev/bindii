@@ -1,0 +1,22 @@
+# Bindii configuration installed by the .deb and .rpm packages. Unknown
+# keys are errors; validate after editing with:
+#   bindii config validate --config /etc/bindii/bindii.yaml
+# then reload with: systemctl reload bindii
+# The full reference is docs/configuration.md; docs/operator-guide.md
+# describes a safe rollout (shadow, then canary, then enforce).
+server:
+  listen: ":8080"                  # the proxy; put your load balancer or TLS terminator in front
+  admin_listen: "127.0.0.1:9876"   # Admin API, Decision API, /healthz and /metrics (loopback)
+  trusted_proxies: []              # CIDRs of proxies allowed to set X-Forwarded-For
+admin:
+  socket: "/run/bindii/admin.sock" # the CLI uses this; access is the file mode (0660)
+  socket_group: "bindii"           # members of the bindii group can use the CLI (sudo usermod -aG bindii <user>)
+upstream:
+  url: "http://127.0.0.1:3000"     # the application Bindii protects
+mode: shadow                       # observe only for at least 72 hours before enforcing
+logging:
+  level: info
+  format: json
+state:
+  data_dir: "/var/lib/bindii"
+  max_memory_mb: 256

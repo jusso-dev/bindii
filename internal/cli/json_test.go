@@ -45,6 +45,7 @@ func TestEveryCommandHonoursJSON(t *testing.T) {
 		"bindii version":               {"version"},
 		"bindii config validate":       {"config", "validate"},
 		"bindii status":                {"status"},
+		"bindii healthcheck":           {"healthcheck"},
 		"bindii decisions add":         {"decisions", "add", "--scope", "ip", "--value", "203.0.113.50", "--action", "log"},
 		"bindii decisions list":        {"decisions", "list", "--include-expired"},
 		"bindii decisions inspect":     {"decisions", "inspect", "203.0.113.50"},

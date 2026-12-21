@@ -1,0 +1,200 @@
+# Bindii Helm chart values. Defaults are secure: shadow mode, non-root,
+# read-only root filesystem, no capabilities, RuntimeDefault seccomp and
+# the Admin API on loopback only. See README.md.
+
+image:
+  repository: ghcr.io/jusso-dev/bindii
+  # Defaults to the chart's appVersion. Pin a digest in production.
+  tag: ""
+  digest: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+# Set false to install only the nftables bouncer (nftBouncer.enabled) from
+# this chart, for example into a separate privileged namespace.
+proxy:
+  enabled: true
+
+# Deployment (in front of a Service) or DaemonSet (one per node, for
+# node-level deployments, usually with hostNetwork via the nft bouncer).
+kind: Deployment
+replicaCount: 1
+
+# The upstream Bindii protects (required).
+upstream:
+  url: "http://my-app:8080"
+
+# Rollout mode: shadow observes only. Stay in shadow for at least 72 hours
+# and review `bindii rollout report` before canary or enforce.
+mode: shadow
+
+# Extra Bindii configuration merged into the generated bindii.yaml. Unknown
+# keys are errors (bindii config validate). Do not put secrets here; use
+# existingSecret and the *_file settings.
+config: {}
+#  server:
+#    trusted_proxies: ["10.0.0.0/8"]
+#  rollout:
+#    canary_percent: 5
+
+# Proxy listener.
+service:
+  type: ClusterIP
+  port: 80
+  targetPort: 8080
+  annotations: {}
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: app.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+# Gateway API HTTPRoute instead of an Ingress.
+httpRoute:
+  enabled: false
+  parentRefs: []
+  hostnames: []
+  annotations: {}
+
+# State: decisions, keys, the admin token and feeds. Without persistence
+# they are lost when the pod restarts. A ReadWriteOnce volume ties a
+# Deployment to one replica; scale with one Bindii per node (DaemonSet)
+# or accept per-replica state.
+persistence:
+  enabled: true
+  storageClass: ""
+  accessModes: [ReadWriteOnce]
+  size: 1Gi
+  existingClaim: ""
+
+# A Secret mounted at /etc/bindii/secrets (read-only, mode 0400), for
+# example an admin token file, feed keys or a metrics bearer token. Refer
+# to the files from config, e.g. admin.token_file: /etc/bindii/secrets/admin.token.
+existingSecret: ""
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 192Mi
+  limits:
+    memory: 512Mi
+
+# Keep in step with resources: state.max_memory_mb is set from this.
+maxMemoryMB: 256
+
+autoscaling:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 6
+  targetCPUUtilizationPercentage: 70
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  capabilities:
+    drop: [ALL]
+
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+priorityClassName: ""
+terminationGracePeriodSeconds: 30
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+  # Bindii does not call the Kubernetes API.
+  automount: false
+
+podDisruptionBudget:
+  enabled: false
+  minAvailable: 1
+
+networkPolicy:
+  # Allow ingress to the proxy port only, and egress to DNS and the
+  # upstream. Set upstreamSelector or upstreamCIDRs to match your app.
+  enabled: false
+  upstreamPodSelector: {}
+  upstreamNamespaceSelector: {}
+  upstreamCIDRs: []
+  extraEgress: []
+
+# Expose the admin listener (Decision API for bouncers, Admin API) inside
+# the cluster. Off by default: the admin listener stays on loopback. When
+# enabled, Bindii listens on all interfaces with admin TLS from tlsSecret
+# (keys tls.crt and tls.key, for example a cert-manager Certificate), and
+# the separate "<release>-internal" ClusterIP Service gets an "admin" port.
+# Every Admin API call still needs the admin token, and bouncers need their
+# own API keys. With networkPolicy.enabled, only allowedFrom may connect.
+adminService:
+  enabled: false
+  port: 9876
+  tlsSecret: ""
+  # NetworkPolicy peers allowed to reach the admin port (required with
+  # networkPolicy.enabled). The nft bouncer uses the host network, so a pod
+  # selector never matches it: use an ipBlock of your node CIDRs, e.g.
+  #   - ipBlock: { cidr: 10.0.0.0/16 }
+  allowedFrom: []
+
+# Prometheus metrics: a separate listener with a bearer token from
+# existingSecret (Bindii requires a token when metrics are not on loopback).
+metrics:
+  enabled: false
+  port: 9877
+  # File in existingSecret holding the bearer token.
+  bearerTokenSecretKey: metrics.token
+  serviceMonitor:
+    enabled: false
+    interval: 30s
+    labels: {}
+
+# The nftables bouncer, as a DaemonSet on the host network. It needs
+# CAP_NET_ADMIN (only that) and runs as root inside its container because
+# Kubernetes grants no ambient capabilities to non-root users. Its API key
+# comes from a Secret: create it with `bindii bouncers add nft`.
+nftBouncer:
+  enabled: false
+  image:
+    repository: ghcr.io/jusso-dev/bindii-bouncer-nft
+    tag: ""
+    digest: ""
+    pullPolicy: IfNotPresent
+  # Decision API URL the bouncers reach. Bindii's Decision API is on its
+  # admin listener (loopback by default): expose it with admin TLS and
+  # admin.allow_remote, then point this at that address.
+  apiURL: ""
+  # Secret holding the bouncer key, and the key name within it.
+  keySecret: ""
+  keySecretKey: nft.key
+  # Trust this CA for an https Decision API (a ConfigMap key).
+  caConfigMap: ""
+  caConfigMapKey: ca.crt
+  resources:
+    requests:
+      cpu: 20m
+      memory: 32Mi
+    limits:
+      memory: 128Mi
+  nodeSelector: {}
+  tolerations: []

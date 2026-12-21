@@ -129,14 +129,39 @@ func lookupGroup(name string) (int, error) {
 	return strconv.Atoi(g.Gid)
 }
 
+// tightenSecret makes path mode 0600 when group or other can access it.
+// When it cannot be changed (a read-only mount, or a file owned by
+// someone else), a file readable by group only is accepted: a Kubernetes
+// Secret mounted with fsGroup is 0440, readable by the pod's own group on
+// a read-only filesystem. A file readable by others is always refused.
+func tightenSecret(path string) error {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	perm := fi.Mode().Perm()
+	if perm&0o077 == 0 {
+		return nil
+	}
+	err = os.Chmod(path, 0o600)
+	if err == nil {
+		return nil
+	}
+	if perm&0o007 != 0 {
+		return fmt.Errorf("readable by others (mode %#o) and cannot be tightened: %w", perm, err)
+	}
+	return nil
+}
+
 // LoadOrCreateToken reads the admin token, creating a random one (mode
 // 0600) when the file does not exist.
 func LoadOrCreateToken(path string) (string, error) {
 	b, err := os.ReadFile(path) // #nosec G304 -- operator configured path
 	if err == nil {
 		// The token is a credential: never leave it readable by others,
-		// even if it was written by hand with a looser mode.
-		if err := os.Chmod(path, 0o600); err != nil {
+		// even if it was written by hand with a looser mode (see
+		// tightenSecret for read-only mounted secrets).
+		if err := tightenSecret(path); err != nil {
 			return "", fmt.Errorf("%s: %w", path, err)
 		}
 		tok := strings.TrimSpace(string(b))

@@ -196,7 +196,7 @@ Where nftables is unavailable, it falls back to ipset plus iptables/ip6tables:
 - it adds a `BINDII` chain and one jump rule in `INPUT` and `FORWARD`. Missing rules are added and the chain is never flushed, so a restart leaves no gap;
 - uninstall removes exactly those.
 
-A systemd unit is in [examples/bindii-bouncer-nft.service](examples/bindii-bouncer-nft.service).
+A hardened systemd unit is in [deploy/systemd/bindii-bouncer-nft.service](../deploy/systemd/bindii-bouncer-nft.service); the `.deb` and `.rpm` packages install it (disabled). A container image, `ghcr.io/jusso-dev/bindii-bouncer-nft`, is described in [operator-guide.md](operator-guide.md).
 
 ### bindii-bouncer-http (Nginx, Caddy, Traefik)
 

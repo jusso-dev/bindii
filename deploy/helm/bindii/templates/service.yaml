@@ -1,0 +1,51 @@
+{{- if .Values.proxy.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "bindii.fullname" . }}
+  labels:
+    {{- include "bindii.labels" . | nindent 4 }}
+  {{- with .Values.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.service.type }}
+  selector:
+    {{- include "bindii.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.service.port }}
+      targetPort: http
+      protocol: TCP
+
+{{- if or .Values.metrics.enabled .Values.adminService.enabled }}
+---
+# Metrics and the admin listener get their own ClusterIP Service, so the
+# proxy Service can be a LoadBalancer or NodePort without publishing them.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "bindii.fullname" . }}-internal
+  labels:
+    {{- include "bindii.labels" . | nindent 4 }}
+    bindii.dev/service: internal
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "bindii.selectorLabels" . | nindent 4 }}
+  ports:
+    {{- if .Values.metrics.enabled }}
+    - name: metrics
+      port: {{ .Values.metrics.port }}
+      targetPort: metrics
+      protocol: TCP
+    {{- end }}
+    {{- if .Values.adminService.enabled }}
+    - name: admin
+      port: {{ .Values.adminService.port }}
+      targetPort: admin
+      protocol: TCP
+    {{- end }}
+{{- end }}
+{{- end }}

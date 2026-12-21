@@ -1,0 +1,19 @@
+{{- if .Values.proxy.enabled }}
+{{- if and .Values.persistence.enabled (eq .Values.kind "Deployment") (not .Values.persistence.existingClaim) }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "bindii.fullname" . }}
+  labels:
+    {{- include "bindii.labels" . | nindent 4 }}
+spec:
+  accessModes:
+    {{- toYaml .Values.persistence.accessModes | nindent 4 }}
+  {{- with .Values.persistence.storageClass }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.persistence.size }}
+{{- end }}
+{{- end }}

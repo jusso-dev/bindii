@@ -1,0 +1,102 @@
+{{- if .Values.nftBouncer.enabled }}
+{{- if not .Values.nftBouncer.keySecret }}
+{{- fail "nftBouncer.keySecret is required: a Secret holding the bouncer key (bindii bouncers add nft)" }}
+{{- end }}
+{{- if and .Values.proxy.enabled (not .Values.adminService.enabled) (not (dig "server" "admin_listen" "" .Values.config)) }}
+{{- fail "nftBouncer with the proxy in the same release needs adminService.enabled (or config.server.admin_listen): the Decision API is otherwise on loopback inside the Bindii pod" }}
+{{- end }}
+{{- if not .Values.nftBouncer.apiURL }}
+{{- fail "nftBouncer.apiURL is required: the Decision API address the node's bouncer can reach" }}
+{{- end }}
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ include "bindii.fullname" . }}-bouncer-nft
+  labels:
+    {{- include "bindii.labels" . | nindent 4 }}
+    app.kubernetes.io/component: bouncer-nft
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "bindii.name" . }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: bouncer-nft
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ include "bindii.name" . }}
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: bouncer-nft
+    spec:
+      # The bouncer manages the node's firewall: host network namespace.
+      hostNetwork: true
+      enableServiceLinks: false
+      dnsPolicy: ClusterFirstWithHostNet
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: bouncer-nft
+          image: {{ include "bindii.image" (list .Values.nftBouncer.image .) }}
+          imagePullPolicy: {{ .Values.nftBouncer.image.pullPolicy }}
+          args:
+            - --api={{ .Values.nftBouncer.apiURL }}
+            - --key-file=/run/secrets/bindii/{{ .Values.nftBouncer.keySecretKey }}
+            - --cache=/var/lib/bindii-bouncer-nft/decisions.json
+            {{- if .Values.nftBouncer.caConfigMap }}
+            - --ca-cert=/etc/bindii/ca/{{ .Values.nftBouncer.caConfigMapKey }}
+            {{- end }}
+          # Root inside the container, holding only CAP_NET_ADMIN: Kubernetes
+          # grants no ambient capabilities to non-root users, and file
+          # capabilities are ignored under no_new_privs. This pod is
+          # privileged in the Pod Security sense (hostNetwork, NET_ADMIN):
+          # run it in a namespace labelled for that, apart from Bindii.
+          securityContext:
+            runAsUser: 0
+            runAsNonRoot: false
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+              add: [NET_ADMIN]
+          resources:
+            {{- toYaml .Values.nftBouncer.resources | nindent 12 }}
+          volumeMounts:
+            - name: key
+              mountPath: /run/secrets/bindii
+              readOnly: true
+            - name: state
+              mountPath: /var/lib/bindii-bouncer-nft
+            {{- if .Values.nftBouncer.caConfigMap }}
+            - name: ca
+              mountPath: /etc/bindii/ca
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: key
+          secret:
+            secretName: {{ .Values.nftBouncer.keySecret }}
+            defaultMode: 0400
+        - name: state
+          hostPath:
+            path: /var/lib/bindii-bouncer-nft
+            type: DirectoryOrCreate
+        {{- if .Values.nftBouncer.caConfigMap }}
+        - name: ca
+          configMap:
+            name: {{ .Values.nftBouncer.caConfigMap }}
+        {{- end }}
+      {{- with .Values.nftBouncer.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.nftBouncer.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

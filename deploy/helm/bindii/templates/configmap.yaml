@@ -1,0 +1,11 @@
+{{- if .Values.proxy.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "bindii.fullname" . }}
+  labels:
+    {{- include "bindii.labels" . | nindent 4 }}
+data:
+  bindii.yaml: |
+    {{- include "bindii.config" . | nindent 4 }}
+{{- end }}

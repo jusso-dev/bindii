@@ -1,0 +1,17 @@
+{{- if .Values.proxy.enabled }}
+Bindii is running in {{ .Values.mode }} mode in front of {{ .Values.upstream.url }}.
+
+Send traffic through the Service:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "bindii.fullname" . }} 8080:{{ .Values.service.port }}
+  curl http://127.0.0.1:8080/
+
+Check status and shadow decisions (the CLI talks to the daemon's socket):
+  kubectl -n {{ .Release.Namespace }} exec {{ ternary "deploy" "ds" (eq .Values.kind "Deployment") }}/{{ include "bindii.fullname" . }} -- bindii status
+  kubectl -n {{ .Release.Namespace }} exec {{ ternary "deploy" "ds" (eq .Values.kind "Deployment") }}/{{ include "bindii.fullname" . }} -- bindii decisions list
+  kubectl -n {{ .Release.Namespace }} exec {{ ternary "deploy" "ds" (eq .Values.kind "Deployment") }}/{{ include "bindii.fullname" . }} -- bindii rollout report
+{{- if eq .Values.mode "shadow" }}
+
+Stay in shadow mode for at least 72 hours and review the rollout report
+before moving to canary (--set mode=canary) and then enforce.
+{{- end }}
+{{- end }}

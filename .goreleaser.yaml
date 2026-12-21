@@ -93,11 +93,163 @@ archives:
       - LICENSE
       - NOTICE
       - docs/decisions.md
-      - docs/examples/bindii-bouncer-nft.service
+      - deploy/systemd/bindii-bouncer-nft.service
+
+# Linux packages: the daemon with its hardened systemd unit and a default
+# configuration, and the nftables bouncer with its own unit (disabled).
+nfpms:
+  - id: bindii
+    ids: [bindii]
+    package_name: bindii
+    file_name_template: "{{ .PackageName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    formats: [deb, rpm]
+    vendor: Bindii
+    homepage: https://github.com/jusso-dev/bindii
+    maintainer: Justin Middler <justin@yumait.com.au>
+    description: Behavioural L7 firewall and reverse proxy that detects and slows AI-driven attackers.
+    license: Apache-2.0
+    section: net
+    bindir: /usr/bin
+    mtime: "{{ .CommitDate }}"
+    contents:
+      - src: deploy/systemd/bindii.service
+        dst: /usr/lib/systemd/system/bindii.service
+        file_info: { mode: 0644 }
+      - src: deploy/packaging/bindii.yaml
+        dst: /etc/bindii/bindii.yaml
+        type: config|noreplace
+        file_info: { mode: 0640 }
+      - dst: /etc/bindii
+        type: dir
+        file_info: { mode: 0750 }
+      - src: LICENSE
+        dst: /usr/share/doc/bindii/LICENSE
+      - src: NOTICE
+        dst: /usr/share/doc/bindii/NOTICE
+      - src: docs/operator-guide.md
+        dst: /usr/share/doc/bindii/operator-guide.md
+      - src: docs/configuration.md
+        dst: /usr/share/doc/bindii/configuration.md
+    scripts:
+      postinstall: deploy/packaging/postinstall.sh
+      preremove: deploy/packaging/preremove.sh
+      postremove: deploy/packaging/postremove.sh
+    # postinstall runs groupadd and useradd.
+    overrides:
+      deb:
+        dependencies: [passwd]
+      rpm:
+        dependencies: [shadow-utils]
+    rpm:
+      summary: Bindii behavioural firewall
+      group: System Environment/Daemons
+  - id: bindii-bouncer-nft
+    ids: [bindii-bouncer-nft]
+    package_name: bindii-bouncer-nft
+    file_name_template: "{{ .PackageName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    formats: [deb, rpm]
+    vendor: Bindii
+    homepage: https://github.com/jusso-dev/bindii
+    maintainer: Justin Middler <justin@yumait.com.au>
+    description: Enforces Bindii ip and cidr block decisions in nftables (or ipset and iptables).
+    license: Apache-2.0
+    section: net
+    bindir: /usr/bin
+    mtime: "{{ .CommitDate }}"
+    recommends: [nftables]
+    scripts:
+      preremove: deploy/packaging/bouncer-nft-preremove.sh
+      postremove: deploy/packaging/bouncer-nft-postremove.sh
+    contents:
+      - src: deploy/systemd/bindii-bouncer-nft.service
+        dst: /usr/lib/systemd/system/bindii-bouncer-nft.service
+        file_info: { mode: 0644 }
+      - src: LICENSE
+        dst: /usr/share/doc/bindii-bouncer-nft/LICENSE
+      - src: NOTICE
+        dst: /usr/share/doc/bindii-bouncer-nft/NOTICE
 
 checksum:
   name_template: checksums.txt
   algorithm: sha256
+
+# SBOMs for every archive and package, in SPDX and CycloneDX.
+sboms:
+  - id: spdx
+    artifacts: archive
+    documents: ["${artifact}.spdx.json"]
+    args: ["$artifact", "--output", "spdx-json=$document", "--enrich", "all"]
+  - id: cyclonedx
+    artifacts: archive
+    documents: ["${artifact}.cdx.json"]
+    args: ["$artifact", "--output", "cyclonedx-json=$document"]
+  - id: spdx-packages
+    artifacts: package
+    documents: ["${artifact}.spdx.json"]
+    args: ["$artifact", "--output", "spdx-json=$document", "--enrich", "all"]
+  - id: cyclonedx-packages
+    artifacts: package
+    documents: ["${artifact}.cdx.json"]
+    args: ["$artifact", "--output", "cyclonedx-json=$document"]
+
+# Keyless signing with GitHub's OIDC identity (Sigstore). The checksum
+# file covers every archive, package and SBOM; its bundle carries the
+# signature and certificate. Verification: docs/verify.md.
+signs:
+  - cmd: cosign
+    signature: "${artifact}.sigstore.json"
+    args: ["sign-blob", "--bundle=${signature}", "${artifact}", "--yes"]
+    artifacts: checksum
+
+# Multi-arch images on distroless (daemon) and an empty base with only the
+# firewall tools (nft bouncer). GoReleaser places each platform's binary at
+# $TARGETPLATFORM/<binary> in the build context.
+dockers_v2:
+  - id: bindii
+    ids: [bindii]
+    dockerfile: deploy/docker/Dockerfile
+    extra_files: [deploy/docker/bindii.yaml]
+    images: ["ghcr.io/jusso-dev/bindii"]
+    tags:
+      - "{{ .Version }}"
+      - "{{ if not .Prerelease }}latest{{ end }}"
+    platforms: [linux/amd64, linux/arm64]
+    flags: ["--target=release"]
+    labels:
+      org.opencontainers.image.version: "{{ .Version }}"
+      org.opencontainers.image.revision: "{{ .FullCommit }}"
+      org.opencontainers.image.created: "{{ .CommitDate }}"
+    annotations:
+      "index,manifest:org.opencontainers.image.source": "https://github.com/jusso-dev/bindii"
+      "index,manifest:org.opencontainers.image.licenses": "Apache-2.0"
+      "index,manifest:org.opencontainers.image.revision": "{{ .FullCommit }}"
+      "index,manifest:org.opencontainers.image.version": "{{ .Version }}"
+  - id: bindii-bouncer-nft
+    ids: [bindii-bouncer-nft]
+    dockerfile: deploy/docker/bouncer-nft.Dockerfile
+    images: ["ghcr.io/jusso-dev/bindii-bouncer-nft"]
+    tags:
+      - "{{ .Version }}"
+      - "{{ if not .Prerelease }}latest{{ end }}"
+    platforms: [linux/amd64, linux/arm64]
+    flags: ["--target=release"]
+    labels:
+      org.opencontainers.image.version: "{{ .Version }}"
+      org.opencontainers.image.revision: "{{ .FullCommit }}"
+      org.opencontainers.image.created: "{{ .CommitDate }}"
+    annotations:
+      "index,manifest:org.opencontainers.image.source": "https://github.com/jusso-dev/bindii"
+      "index,manifest:org.opencontainers.image.licenses": "Apache-2.0"
+      "index,manifest:org.opencontainers.image.revision": "{{ .FullCommit }}"
+      "index,manifest:org.opencontainers.image.version": "{{ .Version }}"
+
+# Images are signed keylessly by their index digest after they are pushed.
+# "" (the default) also selects dockers_v2 images; "images" says so
+# explicitly. Checked with a key-based run against a local registry.
+docker_signs:
+  - cmd: cosign
+    artifacts: images
+    args: ["sign", "${artifact}@${digest}", "--yes"]
 
 changelog:
   sort: asc

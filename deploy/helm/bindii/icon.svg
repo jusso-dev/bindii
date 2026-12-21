@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Bindii">
+  <rect width="64" height="64" rx="12" fill="#1f3d2b"/>
+  <path d="M32 10 L50 18 V32 C50 43 42 51 32 54 C22 51 14 43 14 32 V18 Z" fill="none" stroke="#c8e6a0" stroke-width="4" stroke-linejoin="round"/>
+  <circle cx="32" cy="31" r="6" fill="#c8e6a0"/>
+</svg>

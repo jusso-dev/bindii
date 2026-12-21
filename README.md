@@ -37,6 +37,16 @@ feeds (Ed25519 signed) ──> scenarios and indicators
 
 ## Quick start
 
+The quickest way to see Bindii work is the Docker Compose quickstart, which runs it in shadow mode in front of a sample site ([walkthrough](deploy/compose/README.md)). This builds the image from the checkout; drop the second `-f` to pull the published image instead:
+
+```sh
+cd deploy/compose
+docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+curl http://127.0.0.1:8080/
+```
+
+For production use the signed `.deb` and `.rpm` packages (hardened systemd unit), the container images (`ghcr.io/jusso-dev/bindii`), or the Helm chart: see the [operator guide](docs/operator-guide.md), and [verify.md](docs/verify.md) to check signatures. From source:
+
 ```sh
 go install github.com/jusso-dev/bindii/cmd/bindii@latest
 bindii config validate docs/examples/bindii.yaml
@@ -47,7 +57,8 @@ Configuration is strict YAML. Unknown keys are errors. Any key can be overridden
 
 ## Status
 
-Early development. The build roadmap is tracked in the issues:
+The initial build roadmap, tracked in the issues below, is complete. Documentation: [architecture](docs/architecture.md), [operator guide](docs/operator-guide.md), [threat model](docs/threat-model.md), [benchmarks](docs/benchmarks.md).
+
 
 1. [#1 Project bootstrap, Go layout, config schema and CI pipeline](https://github.com/jusso-dev/bindii/issues/1)
 2. [#2 Core L7 reverse proxy and embeddable net/http middleware](https://github.com/jusso-dev/bindii/issues/2)

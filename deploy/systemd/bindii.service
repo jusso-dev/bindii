@@ -1,0 +1,75 @@
+# Bindii daemon. Installed by the .deb and .rpm packages; see
+# docs/operator-guide.md (systemd) for the hardening rationale and how to
+# check it with: systemd-analyze security bindii.service
+[Unit]
+Description=Bindii behavioural firewall
+Documentation=https://github.com/jusso-dev/bindii/blob/main/docs/operator-guide.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=bindii
+Group=bindii
+ExecStartPre=/usr/bin/bindii config validate --config /etc/bindii/bindii.yaml
+ExecStart=/usr/bin/bindii serve --config /etc/bindii/bindii.yaml
+# Reload validates the new configuration, then sends SIGHUP; Bindii keeps
+# running on the old configuration if the new one is invalid. The kill is
+# the shell's builtin: /bin/kill (procps) is not installed on minimal
+# Debian, and systemd 252 (Debian 12) predates ReloadSignal.
+ExecReload=/usr/bin/bindii config validate --config /etc/bindii/bindii.yaml
+ExecReload=/bin/sh -c 'kill -HUP "$MAINPID"'
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+
+# Writable paths: /var/lib/bindii (state), /var/log/bindii (logs, when
+# logging.file is set), /run/bindii (admin socket).
+RuntimeDirectory=bindii
+RuntimeDirectoryMode=0750
+StateDirectory=bindii
+StateDirectoryMode=0750
+LogsDirectory=bindii
+LogsDirectoryMode=0750
+UMask=0027
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+PrivateIPC=true
+ProtectHostname=true
+ProtectClock=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectProc=invisible
+ProcSubset=pid
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RemoveIPC=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+DevicePolicy=closed
+
+# Only needed to bind ports below 1024 (for example server.listen ":443").
+# If Bindii listens on 8080 or another high port, remove both lines with a
+# drop-in (systemctl edit bindii):
+#   [Service]
+#   CapabilityBoundingSet=
+#   AmbientCapabilities=
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

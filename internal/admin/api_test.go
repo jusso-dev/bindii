@@ -386,6 +386,48 @@ func TestTokenFile(t *testing.T) {
 			t.Fatalf("loose token mode kept: %v", info.Mode().Perm())
 		}
 	}
+	// A private token in a read-only directory (a Kubernetes Secret
+	// mounted with mode 0400) loads without being touched; a loose one
+	// that cannot be tightened is refused.
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+		ro := filepath.Join(t.TempDir(), "secrets")
+		_ = os.MkdirAll(ro, 0o700)
+		sp := filepath.Join(ro, "metrics.token")
+		_ = os.WriteFile(sp, []byte(strings.Repeat("s", 32)+"\n"), 0o400)
+		_ = os.Chmod(ro, 0o500)
+		defer func() { _ = os.Chmod(ro, 0o700) }()
+		if got, err := LoadOrCreateToken(sp); err != nil || got != strings.Repeat("s", 32) {
+			t.Fatalf("read-only private token: %q %v", got, err)
+		}
+		// Group-readable (a Kubernetes Secret with fsGroup) on a
+		// read-only mount: accepted. World-readable: refused.
+		_ = os.Chmod(ro, 0o700)
+		_ = os.Chmod(sp, 0o440)
+		_ = os.Chmod(ro, 0o500)
+		if fi, _ := os.Stat(sp); fi.Mode().Perm() == 0o440 {
+			if _, err := LoadOrCreateToken(sp); err != nil {
+				t.Fatalf("group-readable read-only token refused: %v", err)
+			}
+		}
+		_ = os.Chmod(ro, 0o700)
+		_ = os.Chmod(sp, 0o444)
+		_ = os.Chmod(ro, 0o500)
+		ro2 := filepath.Join(t.TempDir(), "ro2")
+		_ = os.MkdirAll(ro2, 0o700)
+		wp := filepath.Join(ro2, "world.token")
+		_ = os.WriteFile(wp, []byte(strings.Repeat("w", 32)+"\n"), 0o444)
+		if err := os.Chmod(wp, 0o444); err == nil {
+			// chmod by the owner always works on a writable filesystem,
+			// so tightening succeeds here; the refusal path needs a
+			// read-only filesystem and is covered by the kind install.
+			if _, err := LoadOrCreateToken(wp); err != nil {
+				t.Fatalf("tightenable world-readable token: %v", err)
+			}
+			if fi, _ := os.Stat(wp); fi.Mode().Perm() != 0o600 {
+				t.Fatalf("not tightened: %v", fi.Mode().Perm())
+			}
+		}
+	}
 	_ = os.WriteFile(p, []byte("short\n"), 0o600)
 	if _, err := LoadOrCreateToken(p); err == nil {
 		t.Fatal("short token accepted")

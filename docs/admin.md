@@ -84,6 +84,7 @@ bindii allowlist list | check <ip>
 bindii collab status | preview
 bindii support bundle [--out file]
 bindii dashboard [--tui]
+bindii healthcheck [--url URL] [--timeout 3s]
 bindii completion bash|zsh|fish
 ```
 
@@ -100,6 +101,16 @@ Some commands work without a running daemon, because they read configuration or 
 `feeds update`, `feeds rollback` and `rollout resume` go through the daemon when it is reachable, so the change is applied at once and audited. Otherwise they fall back to the state directory, where a running daemon picks the change up within seconds.
 
 Values that come from traffic can be controlled by an attacker: paths, user agents, scenario names, reasons and feed errors. Before printing them, control characters, including terminal escape sequences, are shown as `\uXXXX`, so they cannot rewrite the terminal or break table layout. A test seeds such values and checks the table output of every read command for control characters.
+
+### Health checks
+
+`bindii healthcheck` requests `GET /healthz` on the admin listener and exits:
+
+- 0 when it answers 200;
+- 1 when it answers anything else;
+- 3 when it cannot be reached.
+
+It needs no token. Container images have no shell or curl, so the image `HEALTHCHECK`, the Compose quickstart and the Helm chart's probes all run it inside the container. A wildcard `admin_listen` is checked on loopback. With admin TLS it trusts `admin.tls.cert_file` in addition to the system roots. `--url` checks any address instead.
 
 ### Shell completion
 

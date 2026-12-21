@@ -1,0 +1,65 @@
+{{- if .Values.proxy.enabled }}
+{{- if .Values.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "bindii.fullname" . }}
+  labels:
+    {{- include "bindii.labels" . | nindent 4 }}
+{{- if and .Values.adminService.enabled (not .Values.adminService.allowedFrom) }}
+{{- fail "networkPolicy.enabled with adminService.enabled needs adminService.allowedFrom: without it every source could reach the admin port. For the host-network nft bouncer use an ipBlock of your node CIDRs" }}
+{{- end }}
+{{- if not (or .Values.networkPolicy.upstreamPodSelector .Values.networkPolicy.upstreamNamespaceSelector .Values.networkPolicy.upstreamCIDRs .Values.networkPolicy.extraEgress) }}
+{{- fail "networkPolicy.enabled needs upstreamPodSelector, upstreamNamespaceSelector, upstreamCIDRs or extraEgress: without one, Bindii could not reach its upstream" }}
+{{- end }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "bindii.selectorLabels" . | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - ports:
+        - port: http
+          protocol: TCP
+        {{- if .Values.metrics.enabled }}
+        - port: metrics
+          protocol: TCP
+        {{- end }}
+    {{- if .Values.adminService.enabled }}
+    - ports:
+        - port: admin
+          protocol: TCP
+      {{- with .Values.adminService.allowedFrom }}
+      from:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    {{- end }}
+  egress:
+    # DNS.
+    - ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    # The upstream.
+    {{- if or .Values.networkPolicy.upstreamPodSelector .Values.networkPolicy.upstreamNamespaceSelector }}
+    - to:
+        - {{- with .Values.networkPolicy.upstreamPodSelector }}
+          podSelector:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.networkPolicy.upstreamNamespaceSelector }}
+          namespaceSelector:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+    {{- end }}
+    {{- range .Values.networkPolicy.upstreamCIDRs }}
+    - to:
+        - ipBlock:
+            cidr: {{ . }}
+    {{- end }}
+    {{- with .Values.networkPolicy.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}
+{{- end }}

@@ -1,0 +1,27 @@
+{{- if .Values.proxy.enabled }}
+{{- if and .Values.metrics.enabled .Values.metrics.serviceMonitor.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "bindii.fullname" . }}
+  labels:
+    {{- include "bindii.labels" . | nindent 4 }}
+    {{- with .Values.metrics.serviceMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "bindii.selectorLabels" . | nindent 6 }}
+      bindii.dev/service: internal
+  endpoints:
+    - port: metrics
+      path: /metrics
+      interval: {{ .Values.metrics.serviceMonitor.interval }}
+      authorization:
+        type: Bearer
+        credentials:
+          name: {{ .Values.existingSecret }}
+          key: {{ .Values.metrics.bearerTokenSecretKey }}
+{{- end }}
+{{- end }}

@@ -1,0 +1,59 @@
+# Bindii quickstart: Bindii in shadow mode in front of a sample upstream.
+# Walkthrough: deploy/compose/README.md.
+#
+#   docker compose -f deploy/compose/docker-compose.yml up -d
+#   curl http://127.0.0.1:8080/
+#
+# Only the proxy port is published, on loopback. The Admin API stays on
+# loopback inside the container; use docker compose exec to reach it.
+
+name: bindii-quickstart
+
+services:
+  bindii:
+    image: ${BINDII_IMAGE:-ghcr.io/jusso-dev/bindii:latest}
+    restart: unless-stopped
+    depends_on: [upstream]
+    environment:
+      BINDII_UPSTREAM__URL: http://upstream:8080
+      BINDII_MODE: ${BINDII_MODE:-shadow}
+    volumes:
+      - ./bindii.yaml:/etc/bindii/bindii.yaml:ro
+      - bindii-state:/var/lib/bindii
+      - bindii-logs:/var/log/bindii
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+      - /run/bindii:size=1m,uid=65532,gid=65532,mode=0750
+    ports:
+      - "127.0.0.1:8080:8080"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    user: "65532:65532"
+    pids_limit: 512
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD", "/usr/bin/bindii", "healthcheck"]
+      interval: 15s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
+  # Sample upstream: a static site that answers 404 for unknown paths, so
+  # Bindii's decoys (/.env, /wp-login.php and others) are live. Replace it
+  # with your application.
+  upstream:
+    image: nginxinc/nginx-unprivileged:1.29-alpine@sha256:0c79d56aee561a1d81c63f00eee5fb5fe29279560cdc55e91425133104c7fbe6
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - ./site:/usr/share/nginx/html:ro
+    tmpfs:
+      - /tmp:size=16m,uid=101,gid=101,mode=0700
+    # Not published: only Bindii can reach it.
+
+volumes:
+  bindii-state:
+  bindii-logs:
