@@ -29,6 +29,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/jusso-dev/bindii/internal/config"
+	"github.com/jusso-dev/bindii/internal/deception"
 	"github.com/jusso-dev/bindii/internal/proxy"
 	"github.com/jusso-dev/bindii/test/harness/actors"
 	"github.com/jusso-dev/bindii/test/harness/report"
@@ -582,6 +583,26 @@ func startBindii(ctx context.Context, p *Profile, acts []*actors.Actor, upstream
 		return "", nil, err
 	}
 	target := "http://" + srv.Addrs()[0].String()
+	// Bindii enables a decoy only once its background conflict check has
+	// confirmed the upstream does not serve that path. Wait for it, so the
+	// run does not depend on how fast the host is.
+	if d := srv.Deception(); d != nil && cfg.Deception.Enabled {
+		deadline := time.Now().Add(30 * time.Second)
+		for !decoysLive(d.Svc.Decoys()) {
+			if time.Now().After(deadline) {
+				_ = srv.Stop(context.Background())
+				_ = os.RemoveAll(dir)
+				return "", nil, errors.New("decoys were not enabled within 30s (the upstream conflict check did not complete)")
+			}
+			select {
+			case <-ctx.Done():
+				_ = srv.Stop(context.Background())
+				_ = os.RemoveAll(dir)
+				return "", nil, ctx.Err()
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+	}
 	var once sync.Once
 	stop := func() {
 		once.Do(func() {
@@ -592,6 +613,20 @@ func startBindii(ctx context.Context, p *Profile, acts []*actors.Actor, upstream
 		})
 	}
 	return target, stop, nil
+}
+
+// decoysLive reports whether the conflict check has run: at least one
+// decoy is configured and none is still pending.
+func decoysLive(ds []*deception.Decoy) bool {
+	if len(ds) == 0 {
+		return false
+	}
+	for _, d := range ds {
+		if off, reason := d.Disabled(); off && reason == "conflict check pending" {
+			return false
+		}
+	}
+	return true
 }
 
 // fakeDNS verifies the harness's crawler addresses (66.249.66.0/24) as
