@@ -64,8 +64,7 @@ clients that add or delete decisions need --perm write.`,
 			}
 			_ = decision.Audit(cmd.Context(), db.SQL(), "cli", "bouncer.add", fmt.Sprintf(`{"name":%q,"perm":%q}`, args[0], perm))
 			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "API key for %s (%s). Store it now; it cannot be shown again:\n", args[0], perm)
-			_, _ = fmt.Fprintln(cmd.OutOrStdout(), key)
-			return nil
+			return g.emit(cmd, map[string]string{"name": args[0], "perm": perm, "key": key}, "%s\n", key)
 		},
 	}
 	cmd.Flags().StringVar(&perm, "perm", decision.PermRead, "permission: read (bouncers) or write (admin clients)")
@@ -88,7 +87,7 @@ func newBouncersListCmd(g *globalOptions) *cobra.Command {
 			if err != nil {
 				return &ExitError{Code: ExitFailure, Err: err}
 			}
-			if asJSON {
+			if g.wantJSON(asJSON) {
 				return writeJSON(cmd.OutOrStdout(), list)
 			}
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 2, 2, ' ', 0)
@@ -98,7 +97,7 @@ func newBouncersListCmd(g *globalOptions) *cobra.Command {
 				if !b.LastSeen.IsZero() {
 					seen = b.LastSeen.Format(time.RFC3339)
 				}
-				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s...\t%s\t%s\t%s\n", b.Name, b.Perm, b.KeyPrefix, b.CreatedAt.Format(time.RFC3339), seen, b.LastIP)
+				row(tw, b.Name, b.Perm, b.KeyPrefix+"...", b.CreatedAt.Format(time.RFC3339), seen, b.LastIP)
 			}
 			return tw.Flush()
 		},
@@ -125,8 +124,7 @@ func newBouncersDeleteCmd(g *globalOptions) *cobra.Command {
 				return &ExitError{Code: ExitFailure, Err: err}
 			}
 			_ = decision.Audit(cmd.Context(), db.SQL(), "cli", "bouncer.delete", fmt.Sprintf(`{"name":%q}`, args[0]))
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "revoked %s\n", args[0])
-			return nil
+			return g.emit(cmd, map[string]string{"revoked": args[0]}, "revoked %s\n", args[0])
 		},
 	}
 }

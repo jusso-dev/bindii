@@ -62,7 +62,7 @@ func newCollabStatusCmd(g *globalOptions, info BuildInfo) *cobra.Command {
 			if c != nil {
 				st = c.Status()
 			}
-			if asJSON {
+			if g.wantJSON(asJSON) {
 				return writeJSON(out, map[string]any{"enabled": enabled, "node_key": c != nil, "status": st})
 			}
 			if !enabled {
@@ -75,7 +75,7 @@ func newCollabStatusCmd(g *globalOptions, info BuildInfo) *cobra.Command {
 				return nil
 			}
 			_, _ = fmt.Fprintf(out, "node id:      %s\n", st.NodeID)
-			_, _ = fmt.Fprintf(out, "endpoint:     %s\n", st.Endpoint)
+			_, _ = fmt.Fprintf(out, "endpoint:     %s\n", safe(st.Endpoint))
 			_, _ = fmt.Fprintf(out, "queued:       %d signals (%d dropped when the queue was full)\n", st.Queued, st.Dropped)
 			_, _ = fmt.Fprintf(out, "uploaded:     %d signals\n", st.Uploaded)
 			_, _ = fmt.Fprintf(out, "registered:   %t\n", st.Registered)
@@ -91,7 +91,7 @@ func newCollabStatusCmd(g *globalOptions, info BuildInfo) *cobra.Command {
 				_, _ = fmt.Fprintf(out, "last upload:  %s\n", st.LastUpload.Format(time.RFC3339))
 			}
 			if st.LastError != "" {
-				_, _ = fmt.Fprintf(out, "last error:   %s\n", st.LastError)
+				_, _ = fmt.Fprintf(out, "last error:   %s\n", safe(st.LastError))
 			}
 			return nil
 		},

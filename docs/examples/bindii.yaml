@@ -4,6 +4,12 @@ server:
   admin_listen: "127.0.0.1:9876"   # local admin and metrics, loopback by default
   shutdown_timeout: 15s
   trusted_proxies: []              # CIDRs allowed to set X-Forwarded-For
+admin:
+  socket: "/run/bindii/admin.sock" # the CLI's default transport (mode 0660, see docs/admin.md)
+  socket_group: ""                 # group allowed to use the CLI
+  token_file: ""                   # Admin API token for TCP, default <state.data_dir>/admin.token
+  audit_file: ""                   # default <state.data_dir>/admin-audit.log
+  ui: true                         # read-only dashboard at /ui/ on the admin listener
 upstream:
   url: "http://127.0.0.1:3000"
   timeout: 30s

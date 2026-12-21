@@ -62,6 +62,56 @@ type Store struct {
 	// forced shadow only manual ones do.
 	shadowMode bool
 	forced     bool
+
+	// removed remembers recently removed decisions (expired, deleted or
+	// evicted) for operators; guarded by mu.
+	removed    []Removed
+	removedPos int
+}
+
+// Removed is a decision that left the store, and why.
+type Removed struct {
+	Decision
+	RemovedAt time.Time `json:"removed_at"`
+	Cause     string    `json:"cause"` // expired | deleted | evicted
+}
+
+// removedKeep is how many removed decisions are remembered.
+const removedKeep = 1000
+
+func (s *Store) noteRemovedLocked(d Decision, cause string) {
+	r := Removed{Decision: d, RemovedAt: s.now(), Cause: cause}
+	if len(s.removed) < removedKeep {
+		s.removed = append(s.removed, r)
+		return
+	}
+	s.removed[s.removedPos] = r
+	s.removedPos = (s.removedPos + 1) % removedKeep
+}
+
+// RecentlyRemoved returns up to limit recently removed decisions matching
+// f, most recent first.
+func (s *Store) RecentlyRemoved(f Filter, limit int) []Removed {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []Removed
+	n := len(s.removed)
+	for i := 0; i < n; i++ {
+		// Walk backwards from the most recent entry.
+		idx := (s.removedPos - 1 - i + n) % n
+		if n < removedKeep {
+			idx = n - 1 - i
+		}
+		r := s.removed[idx]
+		if !f.match(r.Decision) {
+			continue
+		}
+		out = append(out, r)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out
 }
 
 type scopeValue struct {
@@ -438,6 +488,7 @@ func (s *Store) evictLocked(t int) bool {
 			e := s.tiers[tier][0]
 			s.removeLocked(e)
 			s.recordLocked(e.d, true)
+			s.noteRemovedLocked(e.d, "evicted")
 			s.evicted.Add(1)
 			return true
 		}
@@ -615,6 +666,7 @@ func (s *Store) Delete(_ context.Context, id int64) (Decision, error) {
 	}
 	s.removeLocked(e)
 	s.recordLocked(e.d, true)
+	s.noteRemovedLocked(e.d, "deleted")
 	return e.d, nil
 }
 
@@ -642,6 +694,7 @@ func (s *Store) Sweep() int {
 			e := (*h)[0]
 			s.removeLocked(e)
 			s.recordLocked(e.d, true)
+			s.noteRemovedLocked(e.d, "expired")
 			n++
 		}
 	}
@@ -752,6 +805,48 @@ func (s *Store) List(_ context.Context, f Filter) ([]Decision, error) {
 		out = out[:f.Limit]
 	}
 	return out, nil
+}
+
+// Counts returns the number of active decisions by origin and by action,
+// in one pass under the read lock without copying decisions.
+func (s *Store) Counts() (total int, byOrigin, byAction map[string]int) {
+	now := s.now()
+	byOrigin, byAction = map[string]int{}, map[string]int{}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, e := range s.byID {
+		if !e.d.ExpiresAt.After(now) {
+			continue
+		}
+		total++
+		byOrigin[e.d.Origin]++
+		byAction[e.d.Action]++
+	}
+	return total, byOrigin, byAction
+}
+
+// Find returns up to limit active decisions (newest first) matching f
+// and keep, copying only the matches.
+func (s *Store) Find(f Filter, keep func(Decision) bool, limit int) []Decision {
+	now := s.now()
+	s.mu.RLock()
+	ids := make([]int64, 0, 64)
+	for id, e := range s.byID {
+		if !e.d.ExpiresAt.After(now) || !s.matchLocked(e.d, f) || (keep != nil && !keep(e.d)) {
+			continue
+		}
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] > ids[j] })
+	if limit > 0 && len(ids) > limit {
+		ids = ids[:limit]
+	}
+	out := make([]Decision, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, s.byID[id].d)
+	}
+	s.mu.RUnlock()
+	return out
 }
 
 // Snapshot returns every active decision matching f and the cursor it is

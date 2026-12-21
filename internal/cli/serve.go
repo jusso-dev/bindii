@@ -9,10 +9,13 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
+	"runtime"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	adminapi "github.com/jusso-dev/bindii/internal/admin"
 	"github.com/jusso-dev/bindii/internal/config"
 	"github.com/jusso-dev/bindii/internal/lifecycle"
 	"github.com/jusso-dev/bindii/internal/logging"
@@ -127,19 +130,91 @@ func buildComponents(prov config.Provider, logger *slog.Logger, info BuildInfo) 
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = fmt.Fprintf(w, "%s %s\n", orUnknown(info.Version), orUnknown(info.Commit))
 	})
+	// The Admin API: on the admin listener with a token, and on the Unix
+	// socket where file permissions are the access control.
+	backend := proxy.NewAdminBackend(proxySrv, info.Commit)
+	auditPath := cfg.Admin.AuditFile
+	if auditPath == "" {
+		auditPath = filepath.Join(cfg.State.DataDir, "admin-audit.log")
+	}
+	audit, err := adminapi.OpenAudit(auditPath)
+	if err != nil {
+		return nil, fmt.Errorf("open the admin audit log: %w", err)
+	}
+	tokenPath := cfg.Admin.TokenFile
+	if tokenPath == "" {
+		tokenPath = filepath.Join(cfg.State.DataDir, "admin.token")
+	}
+	token, err := adminapi.LoadOrCreateToken(tokenPath)
+	if err != nil {
+		_ = audit.Close()
+		return nil, fmt.Errorf("admin token: %w", err)
+	}
+	api := adminapi.New(adminapi.Options{Backend: backend, Token: token, Audit: audit, UI: cfg.Admin.UI, Log: logger})
+	api.Register(admin)
+
 	adminSrv := newHTTPServer(cfg.Server.AdminListen, admin, logger, "admin")
+	adminSrv.RegisterOnShutdown(api.Shutdown)
 	if cfg.Admin.TLS.Enabled() {
 		cert, err := tls.LoadX509KeyPair(cfg.Admin.TLS.CertFile, cfg.Admin.TLS.KeyFile)
 		if err != nil {
+			_ = audit.Close()
 			return nil, fmt.Errorf("load admin TLS key pair: %w", err)
 		}
 		adminSrv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}}
 	}
 
-	return []lifecycle.Component{
+	// Components stop in reverse order: admin-events (which owns the audit
+	// log) is first so it stops last, after the admin servers have drained.
+	comps := []lifecycle.Component{
+		&funcComponent{name: "admin-events", run: backend.Run, close: audit.Close},
 		&serverComponent{name: "admin", srv: adminSrv, log: logger},
-		proxySrv,
-	}, nil
+	}
+	if cfg.Admin.Socket != "" && runtime.GOOS != "windows" {
+		sockMux := http.NewServeMux()
+		api.Register(sockMux)
+		sockMux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok\n")) })
+		sockSrv := newHTTPServer("", sockMux, logger, "admin-socket")
+		sockSrv.ConnContext = adminapi.ConnContext
+		sockSrv.RegisterOnShutdown(api.Shutdown)
+		comps = append(comps, &serverComponent{name: "admin-socket", srv: sockSrv, log: logger, optional: true,
+			listen: func(ctx context.Context) (net.Listener, error) {
+				return adminapi.ListenSocket(ctx, cfg.Admin.Socket, cfg.Admin.SocketGroup)
+			}})
+	}
+	comps = append(comps, proxySrv)
+	return comps, nil
+}
+
+// funcComponent runs a function until stopped.
+type funcComponent struct {
+	name   string
+	run    func(context.Context)
+	close  func() error
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+func (f *funcComponent) Name() string { return f.name }
+
+func (f *funcComponent) Start(context.Context) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	f.cancel, f.done = cancel, make(chan struct{})
+	go func() { defer close(f.done); f.run(ctx) }()
+	return nil
+}
+
+func (f *funcComponent) Stop(ctx context.Context) error {
+	f.cancel()
+	select {
+	case <-f.done:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if f.close != nil {
+		return f.close()
+	}
+	return nil
 }
 
 func newHTTPServer(addr string, h http.Handler, logger *slog.Logger, component string) *http.Server {
@@ -156,23 +231,45 @@ func newHTTPServer(addr string, h http.Handler, logger *slog.Logger, component s
 
 // serverComponent adapts an http.Server to lifecycle.Component.
 type serverComponent struct {
-	name   string
-	srv    *http.Server
-	log    *slog.Logger
-	ln     net.Listener
-	done   chan error
-	failed chan error
+	name string
+	srv  *http.Server
+	// listen overrides the TCP listener (the admin Unix socket).
+	listen func(context.Context) (net.Listener, error)
+	// optional components log a start failure and carry on (the CLI falls
+	// back to the TCP admin listener when the socket is missing).
+	optional bool
+	disabled bool
+	log      *slog.Logger
+	ln       net.Listener
+	done     chan error
+	failed   chan error
 }
 
 // Failed implements lifecycle.Failer.
-func (s *serverComponent) Failed() <-chan error { return s.failed }
+func (s *serverComponent) Failed() <-chan error {
+	if s.disabled {
+		return nil
+	}
+	return s.failed
+}
 
 func (s *serverComponent) Name() string { return s.name }
 
 func (s *serverComponent) Start(ctx context.Context) error {
-	var lc net.ListenConfig
-	ln, err := lc.Listen(ctx, "tcp", s.srv.Addr)
+	var ln net.Listener
+	var err error
+	if s.listen != nil {
+		ln, err = s.listen(ctx)
+	} else {
+		var lc net.ListenConfig
+		ln, err = lc.Listen(ctx, "tcp", s.srv.Addr)
+	}
 	if err != nil {
+		if s.optional {
+			s.log.Error("optional listener not started; continuing without it", "component", s.name, "error", err.Error())
+			s.disabled = true
+			return nil
+		}
 		return err
 	}
 	if s.srv.TLSConfig != nil {
@@ -195,6 +292,9 @@ func (s *serverComponent) Start(ctx context.Context) error {
 }
 
 func (s *serverComponent) Stop(ctx context.Context) error {
+	if s.disabled {
+		return nil
+	}
 	err := s.srv.Shutdown(ctx)
 	if err != nil {
 		_ = s.srv.Close()

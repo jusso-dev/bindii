@@ -1,0 +1,181 @@
+package proxy
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/jusso-dev/bindii/internal/admin"
+	"github.com/jusso-dev/bindii/internal/decision"
+)
+
+func TestAdminBackendOverServer(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok") }))
+	defer up.Close()
+	cfg := testDefaults()
+	cfg.Upstream.URL = up.URL
+	cfg.Server.Listen = "127.0.0.1:0"
+	cfg.State.DataDir = t.TempDir()
+	cfg.Allowlist.CIDRs = []string{"198.51.100.0/24"}
+	cfg.Allowlist.VerifiedBots.Enabled = false
+	srv, err := NewServer(newTestProvider(t, cfg), NewEngine(SettingsFromConfig(&cfg), quietLog()), quietLog())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := NewAdminBackend(srv, "abc")
+	if err := srv.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = srv.Stop(context.Background()) }()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go b.Run(ctx)
+	events, unsub := b.Subscribe(0)
+	defer unsub()
+
+	// A decoy hit is a detection, a decoy event and counted.
+	addr := srv.Addrs()[0].String()
+	for _, p := range []string{"/", "/.env"} {
+		resp, err := http.Get("http://" + addr + p) // #nosec G107 -- loopback test
+		if err == nil {
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+		}
+	}
+	st := b.Status(ctx)
+	if st.Version != "dev" || st.Commit != "abc" || st.Mode != "shadow" || st.Window.Requests < 2 || st.Health["proxy"] != "ok" {
+		t.Fatalf("status: %+v", st)
+	}
+
+	// Manual decision: counted, inspectable, streamed to the dashboard.
+	store := b.Decisions()
+	now := time.Now()
+	d, err := store.Add(ctx, decision.Decision{Scope: decision.ScopeIP, Value: "203.0.113.9", Action: "block", Origin: decision.OriginManual,
+		CreatedAt: now, ExpiresAt: now.Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.After(3 * time.Second)
+	for got := false; !got; {
+		select {
+		case ev := <-events:
+			got = ev.Kind == "decision" && ev.Client == "203.0.113.9"
+		case <-deadline:
+			t.Fatal("decision not streamed to the dashboard")
+		}
+	}
+	if st := b.Status(ctx); st.Decisions.ByOrigin["manual"] != 1 {
+		t.Fatalf("decision counts: %+v", st.Decisions)
+	}
+	in, err := b.Inspect("203.0.113.9")
+	if err != nil || in.Effective == nil || in.Effective.ID != d.ID || len(in.Decisions) != 1 {
+		t.Fatalf("inspect: %+v %v", in, err)
+	}
+	if len(in.Recent) == 0 || in.Recent[0].Kind != "decision" {
+		t.Fatalf("decision event missing from inspect: %+v", in.Recent)
+	}
+	if _, err := b.Inspect("not an address/key"); err == nil {
+		t.Fatal("bad inspect key accepted")
+	}
+
+	// Allowlist check.
+	if r, _ := b.AllowCheck("198.51.100.4"); !r.Allowlisted {
+		t.Fatalf("allowlist check: %+v", r)
+	}
+	if r, _ := b.AllowCheck("203.0.113.4"); r.Allowlisted {
+		t.Fatal("non-allowlisted address reported allowlisted")
+	}
+	if a := b.AllowList(); len(a.CIDRs) != 1 {
+		t.Fatalf("allowlist: %+v", a)
+	}
+
+	// Decoys and scenarios report.
+	if dr := b.Decoys(); len(dr.Decoys) == 0 {
+		t.Fatal("no decoys listed")
+	}
+	if sr := b.Scenarios(); len(sr.Scenarios) == 0 {
+		t.Fatal("no scenarios listed")
+	}
+	if _, err := b.ReloadScenarios(); err != nil {
+		t.Fatal(err)
+	}
+	if b.ResumeRollout() {
+		t.Fatal("resume reported a rollback that was not active")
+	}
+}
+
+func TestActivityRequestCounter(t *testing.T) {
+	now := time.Date(2026, 12, 21, 3, 0, 0, 0, time.UTC)
+	a := newActivity(func() time.Time { return now })
+	for i := 0; i < 5; i++ {
+		a.countRequest(now.Add(-time.Duration(i) * time.Hour))
+	}
+	// A minute 24 hours older shares a slot with a recent one; a stale
+	// slot is never counted in the window.
+	a.countRequest(now.Add(-24*time.Hour - 30*time.Minute))
+	if got := a.window().Requests; got != 5 {
+		t.Fatalf("24h requests: %d", got)
+	}
+	// Reusing that slot for the current minute 24 hours later starts over.
+	a.countRequest(now.Add(-30 * time.Minute))
+	if got := a.window().Requests; got != 6 {
+		t.Fatalf("after reuse: %d", got)
+	}
+}
+
+// A busy key arriving after the minute's list is full still reaches the
+// top (space-saving), and the map never grows past the cap.
+func TestTopListAdmitsLateHeavyHitter(t *testing.T) {
+	var m map[string]uint64
+	for i := 0; i < maxMinuteKeys; i++ {
+		m = incr(m, fmt.Sprintf("early-%d", i))
+	}
+	for i := 0; i < 100; i++ {
+		m = incr(m, "late-heavy")
+	}
+	if len(m) != maxMinuteKeys || m["late-heavy"] < 100 {
+		t.Fatalf("late heavy hitter: %d keys, count %d", len(m), m["late-heavy"])
+	}
+}
+
+// A reconnecting client gets exactly the events it missed, in order, and
+// a restarted recorder's ids are higher than the previous run's.
+func TestActivityReplayAfterLastEventID(t *testing.T) {
+	a := newActivity(time.Now)
+	for i := 0; i < 30; i++ {
+		a.mu.Lock()
+		a.addLocked(admin.Event{Kind: "decision", Client: fmt.Sprint(i)})
+		a.mu.Unlock()
+	}
+	a.mu.Lock()
+	mid := a.recent[24].Seq
+	a.mu.Unlock()
+	ch, unsub := a.subscribe(mid)
+	defer unsub()
+	var got []string
+	for len(got) < 5 {
+		got = append(got, (<-ch).Client)
+	}
+	if fmt.Sprint(got) != "[25 26 27 28 29]" {
+		t.Fatalf("replay after %d: %v", mid, got)
+	}
+	// New subscriber with no id: the last 20, oldest first.
+	ch2, unsub2 := a.subscribe(0)
+	defer unsub2()
+	if first := <-ch2; first.Client != "10" {
+		t.Fatalf("default backlog starts at %q", first.Client)
+	}
+	time.Sleep(time.Millisecond)
+	b := newActivity(time.Now)
+	b.mu.Lock()
+	b.addLocked(admin.Event{})
+	next := b.recent[0].Seq
+	b.mu.Unlock()
+	if next <= mid {
+		t.Fatalf("ids went backwards after a restart: %d <= %d", next, mid)
+	}
+}

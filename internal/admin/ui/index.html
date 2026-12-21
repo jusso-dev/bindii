@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Bindii status</title>
+<link rel="stylesheet" href="app.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<header>
+  <h1>Bindii</h1>
+  <p id="headline" class="muted">Loading</p>
+  <p id="conn" class="muted" aria-live="polite"></p>
+</header>
+<main>
+  <section aria-labelledby="h-overview">
+    <h2 id="h-overview">Overview</h2>
+    <dl id="overview" class="grid"></dl>
+  </section>
+  <section aria-labelledby="h-decisions">
+    <h2 id="h-decisions">Active decisions</h2>
+    <dl id="decision-counts" class="grid"></dl>
+    <table><thead><tr><th>ID</th><th>Scope</th><th>Value</th><th>Action</th><th>Origin</th><th>Scenario</th><th>Expires</th></tr></thead>
+    <tbody id="decisions"></tbody></table>
+  </section>
+  <section aria-labelledby="h-top">
+    <h2 id="h-top">Top detected clients (24h)</h2>
+    <table><thead><tr><th>Client</th><th>Detections</th></tr></thead><tbody id="top-clients"></tbody></table>
+  </section>
+  <section aria-labelledby="h-recent">
+    <h2 id="h-recent">Recent detections and decisions</h2>
+    <table><thead><tr><th>Time</th><th>Kind</th><th>Client</th><th>Action</th><th>Outcome</th><th>Scenario</th><th>Path</th></tr></thead>
+    <tbody id="recent"></tbody></table>
+  </section>
+  <section aria-labelledby="h-scenarios">
+    <h2 id="h-scenarios">Scenarios</h2>
+    <table><thead><tr><th>Scenario</th><th>Origin</th><th>Action</th><th>Matches</th></tr></thead><tbody id="scenarios"></tbody></table>
+  </section>
+  <section aria-labelledby="h-deception">
+    <h2 id="h-deception">Decoys and tarpit</h2>
+    <dl id="tarpit" class="grid"></dl>
+    <table><thead><tr><th>Decoy</th><th>Response</th><th>Hits</th><th>State</th></tr></thead><tbody id="decoys"></tbody></table>
+  </section>
+  <section aria-labelledby="h-feeds">
+    <h2 id="h-feeds">Feeds</h2>
+    <table><thead><tr><th>Source</th><th>Version</th><th>Phase</th><th>Verified</th><th>Last check</th><th>Error</th></tr></thead><tbody id="feeds"></tbody></table>
+  </section>
+</main>
+<footer class="muted">Read-only. Manage Bindii with the <code>bindii</code> command.</footer>
+</body>
+</html>

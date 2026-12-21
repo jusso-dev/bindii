@@ -6,6 +6,8 @@
 // every layer.
 package config
 
+import "runtime"
+
 // Config is the full Bindii configuration. Later features extend it.
 type Config struct {
 	Server     Server     `yaml:"server"`
@@ -431,12 +433,37 @@ type Server struct {
 	ProxyProtocol bool `yaml:"proxy_protocol"`
 }
 
+// DefaultAdminSocket is where the daemon listens for the CLI by default
+// (no socket on Windows).
+const DefaultAdminSocket = "/run/bindii/admin.sock"
+
+func defaultAdminSocket() string {
+	if runtime.GOOS == "windows" {
+		return ""
+	}
+	return DefaultAdminSocket
+}
+
 // Admin holds admin listener exposure settings.
 type Admin struct {
 	// AllowRemote must be true, with TLS configured, before the admin
 	// listener may bind to a non-loopback address.
 	AllowRemote bool     `yaml:"allow_remote"`
 	TLS         AdminTLS `yaml:"tls"`
+	// Socket is the Admin API Unix socket the CLI uses by default
+	// ("" disables it). Access is controlled by its permissions (0660)
+	// and SocketGroup.
+	Socket      string `yaml:"socket"`
+	SocketGroup string `yaml:"socket_group"`
+	// TokenFile holds the bearer token required for the Admin API over
+	// TCP (created with mode 0600 when missing). The socket needs none.
+	TokenFile string `yaml:"token_file"`
+	// AuditFile is the append-only audit log of mutating admin calls
+	// (mode 0600). Empty means <state.data_dir>/admin-audit.log.
+	AuditFile string `yaml:"audit_file"`
+	// UI serves the read-only status dashboard at /ui/ on the admin
+	// listener.
+	UI bool `yaml:"ui"`
 }
 
 // AdminTLS configures TLS for the admin listener.
@@ -483,6 +510,7 @@ func Defaults() Config {
 			ShutdownTimeout: Duration(15e9),
 			TrustedProxies:  []string{},
 		},
+		Admin: Admin{Socket: defaultAdminSocket(), UI: true},
 		Upstream: Upstream{
 			URL:     "http://127.0.0.1:3000",
 			Timeout: Duration(30e9),

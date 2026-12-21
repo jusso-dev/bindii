@@ -634,3 +634,25 @@ func BenchmarkLookup100k(b *testing.B) {
 		s.Lookup(cl, "sess")
 	}
 }
+
+func TestRecentlyRemoved(t *testing.T) {
+	now := time.Now()
+	s := NewStore(Options{Now: func() time.Time { return now }})
+	a, _ := s.Add(context.Background(), Decision{Scope: ScopeIP, Value: "203.0.113.1", Action: "block", Origin: OriginManual, ExpiresAt: now.Add(time.Minute)})
+	b, _ := s.Add(context.Background(), Decision{Scope: ScopeIP, Value: "203.0.113.2", Action: "block", Origin: OriginManual, ExpiresAt: now.Add(time.Hour)})
+	_, _ = s.Delete(context.Background(), b.ID)
+	now = now.Add(2 * time.Minute)
+	s.Sweep()
+	got := s.RecentlyRemoved(Filter{}, 10)
+	if len(got) != 2 || got[0].ID != a.ID || got[0].Cause != "expired" || got[1].Cause != "deleted" {
+		t.Fatalf("removed: %+v", got)
+	}
+	for i := 0; i < removedKeep+5; i++ {
+		d, _ := s.Add(context.Background(), Decision{Scope: ScopeIP, Value: fmt.Sprintf("198.51.%d.%d", i/250, i%250+1), Action: "log", Origin: OriginManual, ExpiresAt: now.Add(time.Hour)})
+		_, _ = s.Delete(context.Background(), d.ID)
+	}
+	got = s.RecentlyRemoved(Filter{}, 0)
+	if len(got) != removedKeep || got[0].Value != fmt.Sprintf("198.51.%d.%d", (removedKeep+4)/250, (removedKeep+4)%250+1) {
+		t.Fatalf("ring: %d, first %s", len(got), got[0].Value)
+	}
+}

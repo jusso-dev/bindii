@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/jusso-dev/bindii/internal/admin"
 	"github.com/jusso-dev/bindii/internal/config"
 	"github.com/jusso-dev/bindii/internal/identity"
 	"github.com/jusso-dev/bindii/internal/proxy"
@@ -25,7 +27,7 @@ import (
 
 func newScenariosCmd(g *globalOptions) *cobra.Command {
 	cmd := &cobra.Command{Use: "scenarios", Short: "List, validate and test behavioural scenarios"}
-	cmd.AddCommand(newScenariosListCmd(g), newScenariosValidateCmd(), newScenariosTestCmd(g))
+	cmd.AddCommand(newScenariosListCmd(g), newScenariosValidateCmd(g), newScenariosTestCmd(g), newScenariosReloadCmd(g))
 	return cmd
 }
 
@@ -58,7 +60,7 @@ func newScenariosListCmd(g *globalOptions) *cobra.Command {
 				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "error:", e.Error())
 			}
 			out := cmd.OutOrStdout()
-			if asJSON {
+			if g.wantJSON(asJSON) {
 				type row struct {
 					Name, Type, Origin, Source, Action, Scope, Duration string
 					Version                                             int
@@ -75,8 +77,8 @@ func newScenariosListCmd(g *globalOptions) *cobra.Command {
 			tw := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
 			_, _ = fmt.Fprintln(tw, "NAME\tTYPE\tSOURCE\tVERSION\tENABLED\tDECISION")
 			for _, s := range rep.Loaded {
-				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%t\t%s %s for %s\n", s.Name, s.Type, s.Origin, s.Version, !s.Disabled,
-					s.Action(), s.Scope().String(), time.Duration(s.Decision.Duration))
+				row(tw, s.Name, s.Type, s.Origin, s.Version, !s.Disabled,
+					fmt.Sprintf("%s %s for %s", s.Action(), s.Scope().String(), time.Duration(s.Decision.Duration)))
 			}
 			if err := tw.Flush(); err != nil {
 				return err
@@ -91,12 +93,36 @@ func newScenariosListCmd(g *globalOptions) *cobra.Command {
 	return cmd
 }
 
-func newScenariosValidateCmd() *cobra.Command {
+func newScenariosValidateCmd(g *globalOptions) *cobra.Command {
 	return &cobra.Command{
 		Use:   "validate [paths...]",
 		Short: "Parse and compile scenario files, reporting errors with file, line and field",
-		Args:  cobra.MinimumNArgs(1),
+		Long: `Parse and compile scenario files or directories. With no paths, validate
+the scenarios the configuration loads (bundled, local and feed scenarios).`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 0 {
+				cfg, err := loadConfigForCLI(g)
+				if err != nil {
+					return &ExitError{Code: ExitValidation, Err: err}
+				}
+				rep := scenario.NewLoader(proxy.LoaderOptionsFromConfig(cfg, slog.New(slog.DiscardHandler))).Load()
+				msgs := []string{}
+				for _, e := range rep.Errors {
+					msgs = append(msgs, e.Error())
+				}
+				if g.wantJSON(false) {
+					_ = writeJSON(cmd.OutOrStdout(), map[string]any{"valid": len(rep.Loaded), "errors": msgs})
+				} else {
+					for _, m := range msgs {
+						_, _ = fmt.Fprintln(cmd.ErrOrStderr(), m)
+					}
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%d valid scenario(s), %d error(s)\n", len(rep.Loaded), len(msgs))
+				}
+				if len(msgs) > 0 {
+					return &ExitError{Code: ExitValidation}
+				}
+				return nil
+			}
 			var files []string
 			for _, a := range args {
 				st, err := os.Stat(a)
@@ -114,22 +140,29 @@ func newScenariosValidateCmd() *cobra.Command {
 					return nil
 				})
 			}
-			bad, good := 0, 0
+			good := 0
+			msgs := []string{}
 			for _, f := range files {
 				data, err := os.ReadFile(f) // #nosec G304 -- operator supplied path
 				if err != nil {
-					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "%s: %v\n", f, err)
-					bad++
+					msgs = append(msgs, fmt.Sprintf("%s: %v", f, err))
 					continue
 				}
 				list, errs := scenario.ParseFile(f, data)
 				for _, e := range errs {
-					_, _ = fmt.Fprintln(cmd.ErrOrStderr(), e.Error())
+					msgs = append(msgs, e.Error())
 				}
-				bad += len(errs)
 				good += len(list)
 			}
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%d valid scenario(s), %d error(s)\n", good, bad)
+			bad := len(msgs)
+			if g.wantJSON(false) {
+				_ = writeJSON(cmd.OutOrStdout(), map[string]any{"valid": good, "errors": msgs})
+			} else {
+				for _, m := range msgs {
+					_, _ = fmt.Fprintln(cmd.ErrOrStderr(), m)
+				}
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%d valid scenario(s), %d error(s)\n", good, bad)
+			}
 			if bad > 0 {
 				return &ExitError{Code: ExitValidation}
 			}
@@ -230,9 +263,32 @@ Use --file to test a scenario file that is not installed.`,
 				return &ExitError{Code: ExitValidation, Err: err}
 			}
 			defer func() { _ = f.Close() }()
-			n, matches, err := replay(f, eng, cmd.OutOrStdout())
+			var found []scenario.Match
+			n, matches, err := replay(f, eng, func(m scenario.Match, line int) {
+				if g.wantJSON(false) {
+					found = append(found, m)
+					return
+				}
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s line %d: %s -> %s %s=%s for %s\n", m.Time.UTC().Format(time.RFC3339), line,
+					safe(m.Scenario), m.Action, m.Key.Kind, safe(m.Key.Val), m.Duration)
+			})
 			if err != nil {
 				return &ExitError{Code: ExitValidation, Err: err}
+			}
+			if g.wantJSON(false) {
+				type jm struct {
+					Time     time.Time `json:"time"`
+					Scenario string    `json:"scenario"`
+					Action   string    `json:"action"`
+					Scope    string    `json:"scope"`
+					Value    string    `json:"value"`
+					Duration string    `json:"duration"`
+				}
+				out := make([]jm, 0, len(found))
+				for _, m := range found {
+					out = append(out, jm{m.Time.UTC(), m.Scenario, m.Action, m.Key.Kind.String(), m.Key.Val, m.Duration.String()})
+				}
+				return writeJSON(cmd.OutOrStdout(), map[string]any{"events": n, "matches": out})
 			}
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%d event(s), %d match(es)\n", n, matches)
 			return nil
@@ -242,7 +298,7 @@ Use --file to test a scenario file that is not installed.`,
 	return cmd
 }
 
-func replay(r io.Reader, eng *scenario.Engine, out io.Writer) (int, int, error) {
+func replay(r io.Reader, eng *scenario.Engine, emit func(m scenario.Match, line int)) (int, int, error) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64<<10), 1<<20)
 	n, matches := 0, 0
@@ -262,7 +318,7 @@ func replay(r io.Reader, eng *scenario.Engine, out io.Writer) (int, int, error) 
 		}
 		for _, m := range eng.Process(&ev, re.Score) {
 			matches++
-			_, _ = fmt.Fprintf(out, "%s line %d: %s -> %s %s=%s for %s\n", m.Time.UTC().Format(time.RFC3339), n, m.Scenario, m.Action, m.Key.Kind, m.Key.Val, m.Duration)
+			emit(m, n)
 		}
 	}
 	if err := sc.Err(); err != nil {
@@ -272,4 +328,29 @@ func replay(r io.Reader, eng *scenario.Engine, out io.Writer) (int, int, error) 
 		return 0, 0, errors.New("no events")
 	}
 	return n, matches, nil
+}
+
+func newScenariosReloadCmd(g *globalOptions) *cobra.Command {
+	return &cobra.Command{
+		Use:   "reload",
+		Short: "Reload scenarios in the running daemon now",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			var rep admin.ScenarioReport
+			if err := adminDo(cmd.Context(), g, http.MethodPost, "/admin/v1/scenarios/reload", &rep); err != nil {
+				return err
+			}
+			if g.wantJSON(false) {
+				return writeJSON(cmd.OutOrStdout(), rep)
+			}
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%d scenarios loaded, %d errors\n", len(rep.Scenarios), len(rep.Errors))
+			for _, e := range rep.Errors {
+				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "error:", safe(e))
+			}
+			if len(rep.Errors) > 0 {
+				return &ExitError{Code: ExitValidation, Err: fmt.Errorf("%d scenario error(s)", len(rep.Errors))}
+			}
+			return nil
+		},
+	}
 }

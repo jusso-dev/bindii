@@ -13,6 +13,8 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,6 +23,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/jusso-dev/bindii/internal/admin"
 	"github.com/jusso-dev/bindii/internal/bouncer"
 	"github.com/jusso-dev/bindii/internal/feeds"
 	"github.com/jusso-dev/bindii/internal/proxy"
@@ -28,12 +31,12 @@ import (
 
 func newFeedsCmd(g *globalOptions, info BuildInfo) *cobra.Command {
 	cmd := &cobra.Command{Use: "feeds", Short: "Publish, verify and manage signed threat intelligence feeds"}
-	cmd.AddCommand(newFeedsKeygenCmd(), newFeedsBuildCmd(), newFeedsSignCmd(), newFeedsVerifyCmd(),
-		newFeedsIndexCmd(), newFeedsListCmd(g), newFeedsUpdateCmd(g, info), newFeedsRollbackCmd(g, info), newFeedsAllowDowngradeCmd(g, info))
+	cmd.AddCommand(newFeedsKeygenCmd(g), newFeedsBuildCmd(g), newFeedsSignCmd(g), newFeedsVerifyCmd(g),
+		newFeedsIndexCmd(g), newFeedsListCmd(g), newFeedsUpdateCmd(g, info), newFeedsRollbackCmd(g, info), newFeedsAllowDowngradeCmd(g, info))
 	return cmd
 }
 
-func newFeedsKeygenCmd() *cobra.Command {
+func newFeedsKeygenCmd(g *globalOptions) *cobra.Command {
 	var out string
 	cmd := &cobra.Command{
 		Use:   "keygen",
@@ -60,7 +63,8 @@ printed in the form subscribers put in feeds.sources[].trusted_keys.`,
 				return &ExitError{Code: ExitFailure, Err: errors.Join(werr, cerr)}
 			}
 			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "private key written to %s (key id %s)\n", out, feeds.KeyID(pub))
-			_, _ = fmt.Fprintln(cmd.OutOrStdout(), feeds.FormatPublicKey(pub))
+			_ = g.emit(cmd, map[string]string{"public_key": feeds.FormatPublicKey(pub), "key_id": feeds.KeyID(pub), "private_key_file": out},
+				"%s\n", feeds.FormatPublicKey(pub))
 			return nil
 		},
 	}
@@ -114,7 +118,7 @@ func readTree(dir string) (map[string][]byte, error) {
 	return files, err
 }
 
-func newFeedsBuildCmd() *cobra.Command {
+func newFeedsBuildCmd(g *globalOptions) *cobra.Command {
 	var feed, version, base, out, keyFile, minVersion, removedFile string
 	var validity time.Duration
 	cmd := &cobra.Command{
@@ -204,7 +208,8 @@ the signed result can be listed.`,
 				return &ExitError{Code: ExitFailure, Err: err}
 			}
 			sum := sha256.Sum256(buf.Bytes())
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s\t%d bytes\tsha256 %s\tsigned %v\n", out, buf.Len(), hex.EncodeToString(sum[:]), sign != nil)
+			_ = g.emit(cmd, map[string]any{"bundle": out, "bytes": buf.Len(), "sha256": hex.EncodeToString(sum[:]), "signed": sign != nil},
+				"%s\t%d bytes\tsha256 %s\tsigned %v\n", out, buf.Len(), hex.EncodeToString(sum[:]), sign != nil)
 			return nil
 		},
 	}
@@ -223,7 +228,7 @@ the signed result can be listed.`,
 	return cmd
 }
 
-func newFeedsSignCmd() *cobra.Command {
+func newFeedsSignCmd(g *globalOptions) *cobra.Command {
 	var keyFile string
 	cmd := &cobra.Command{
 		Use:   "sign <bundle>",
@@ -258,7 +263,7 @@ func newFeedsSignCmd() *cobra.Command {
 			if err := os.WriteFile(args[0], buf.Bytes(), 0o644); err != nil { // #nosec G306 -- bundles are public
 				return &ExitError{Code: ExitFailure, Err: err}
 			}
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "signed %s with key %s\n", args[0], b.Manifest.Signature.KeyID)
+			_ = g.emit(cmd, map[string]string{"bundle": args[0], "key_id": b.Manifest.Signature.KeyID}, "signed %s with key %s\n", args[0], b.Manifest.Signature.KeyID)
 			return nil
 		},
 	}
@@ -267,7 +272,7 @@ func newFeedsSignCmd() *cobra.Command {
 	return cmd
 }
 
-func newFeedsVerifyCmd() *cobra.Command {
+func newFeedsVerifyCmd(g *globalOptions) *cobra.Command {
 	var keys []string
 	var allowBroad bool
 	cmd := &cobra.Command{
@@ -306,10 +311,15 @@ func newFeedsVerifyCmd() *cobra.Command {
 			if time.Now().After(m.ExpiresAt) {
 				state = "EXPIRED"
 			}
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s: feed %s version %s, %d files, signed by %s, expires %s (%s)\n",
-				args[0], m.Feed, m.Version, len(m.Files), m.Signature.KeyID, m.ExpiresAt.Format(time.RFC3339), state)
-			if m.IsDelta() {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "delta from %s\n", m.BaseVersion)
+			if g.wantJSON(false) {
+				_ = writeJSON(cmd.OutOrStdout(), map[string]any{"bundle": args[0], "feed": m.Feed, "version": m.Version, "files": len(m.Files),
+					"key_id": m.Signature.KeyID, "expires_at": m.ExpiresAt, "state": state, "base_version": m.BaseVersion})
+			} else {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s: feed %s version %s, %d files, signed by %s, expires %s (%s)\n",
+					safe(args[0]), safe(m.Feed), safe(m.Version), len(m.Files), safe(m.Signature.KeyID), m.ExpiresAt.Format(time.RFC3339), state)
+				if m.IsDelta() {
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "delta from %s\n", safe(m.BaseVersion))
+				}
 			}
 			if state == "EXPIRED" {
 				return &ExitError{Code: ExitValidation, Err: errors.New("bundle has expired")}
@@ -322,7 +332,7 @@ func newFeedsVerifyCmd() *cobra.Command {
 	return cmd
 }
 
-func newFeedsIndexCmd() *cobra.Command {
+func newFeedsIndexCmd(g *globalOptions) *cobra.Command {
 	var keyFile, feed, out string
 	var deltas []string
 	var validity time.Duration
@@ -380,7 +390,8 @@ directory can be served from any HTTPS location. Deltas are given as
 			if err := os.WriteFile(out, append(b, '\n'), 0o644); err != nil { // #nosec G306 -- public index
 				return &ExitError{Code: ExitFailure, Err: err}
 			}
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "wrote %s: %s %s, %d deltas\n", out, feed, m.Version, len(ix.Deltas))
+			_ = g.emit(cmd, map[string]any{"index": out, "feed": feed, "version": m.Version, "deltas": len(ix.Deltas)},
+				"wrote %s: %s %s, %d deltas\n", out, feed, m.Version, len(ix.Deltas))
 			return nil
 		},
 	}
@@ -417,17 +428,17 @@ func newFeedsListCmd(g *globalOptions) *cobra.Command {
 				return &ExitError{Code: ExitValidation, Err: err}
 			}
 			store := &feeds.Store{Root: proxy.FeedRoot(cfg)}
-			type row struct {
+			type feedRow struct {
 				Source string            `json:"source"`
 				State  feeds.SourceState `json:"state"`
 				Stored []string          `json:"stored_versions"`
 			}
-			var rows []row
+			var rows []feedRow
 			for _, s := range cfg.Feeds.Sources {
 				st, _ := store.LoadState(s.Name)
-				rows = append(rows, row{s.Name, st, store.Versions(s.Name)})
+				rows = append(rows, feedRow{s.Name, st, store.Versions(s.Name)})
 			}
-			if asJSON {
+			if g.wantJSON(asJSON) {
 				return writeJSON(cmd.OutOrStdout(), rows)
 			}
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 2, 2, ' ', 0)
@@ -440,7 +451,7 @@ func newFeedsListCmd(g *globalOptions) *cobra.Command {
 				if !r.State.LastCheck.IsZero() {
 					check = r.State.LastCheck.Format(time.RFC3339)
 				}
-				_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.Source, orDash(r.State.Current), orDash(string(r.State.Phase)), orDash(exp),
+				row(tw, r.Source, orDash(r.State.Current), orDash(string(r.State.Phase)), orDash(exp),
 					orDash(strings.Join(r.State.Previous, ",")), check, r.State.LastError)
 			}
 			return tw.Flush()
@@ -458,14 +469,45 @@ func orDash(s string) string {
 }
 
 func newFeedsUpdateCmd(g *globalOptions, info BuildInfo) *cobra.Command {
+	var local bool
 	cmd := &cobra.Command{
 		Use:   "update [source]",
 		Short: "Check feed sources now and install verified new versions",
-		Long: `Check one source (or all) now, verify and stage any new version. A
-running daemon applies the new version within about 10 seconds; when no
-daemon is running this prepares the state it will load at start-up.`,
+		Long: `Check one source (or all) now, verify and stage any new version. When the
+daemon is reachable the update runs in the daemon through the Admin API
+(audited, applied at once). Otherwise, or with --local, it updates the
+state directory: a running daemon picks the new version up within about
+10 seconds, and a stopped one loads it at start-up.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if !local {
+				if c, err := g.adminClient(); !fallBackLocally(err) {
+					if err != nil {
+						return err
+					}
+					q := ""
+					if len(args) == 1 {
+						q = "?source=" + url.QueryEscape(args[0])
+					}
+					var res struct {
+						Feeds []admin.FeedStatus `json:"feeds"`
+					}
+					err := c.do(cmd.Context(), http.MethodPost, "/admin/v1/feeds/update"+q, nil, &res)
+					if err == nil || !errors.Is(err, errDaemonUnreachable) {
+						if g.wantJSON(false) {
+							if res.Feeds == nil {
+								res.Feeds = []admin.FeedStatus{}
+							}
+							_ = writeJSON(cmd.OutOrStdout(), res)
+							return err
+						}
+						for _, f := range res.Feeds {
+							_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s: %s (%s)\n", safe(f.Source), safe(orDash(f.Version)), safe(orDash(f.Phase)))
+						}
+						return err
+					}
+				}
+			}
 			u, err := feedService(g, info)
 			if err != nil {
 				return err
@@ -481,14 +523,30 @@ daemon is running this prepares the state it will load at start-up.`,
 				return &ExitError{Code: ExitValidation, Err: errors.New("no matching feed source")}
 			}
 			failed := 0
+			type res struct {
+				Source  string `json:"source"`
+				Version string `json:"version,omitempty"`
+				Phase   string `json:"phase,omitempty"`
+				Error   string `json:"error,omitempty"`
+			}
+			var results []res
 			for _, n := range names {
 				if err := u.Update(context.Background(), n, true); err != nil {
 					failed++
-					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "%s: %v\n", n, err)
+					results = append(results, res{Source: n, Error: err.Error()})
+					if !g.wantJSON(false) {
+						_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "%s: %s\n", safe(n), safe(err.Error()))
+					}
 					continue
 				}
 				st, _ := u.Store().LoadState(n)
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s: %s (%s)\n", n, orDash(st.Current), orDash(string(st.Phase)))
+				results = append(results, res{Source: n, Version: st.Current, Phase: string(st.Phase)})
+				if !g.wantJSON(false) {
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s: %s (%s)\n", safe(n), safe(orDash(st.Current)), safe(orDash(string(st.Phase))))
+				}
+			}
+			if g.wantJSON(false) {
+				_ = writeJSON(cmd.OutOrStdout(), map[string]any{"feeds": results})
 			}
 			if failed > 0 {
 				return &ExitError{Code: ExitFailure, Err: fmt.Errorf("%d source(s) failed", failed)}
@@ -496,6 +554,7 @@ daemon is running this prepares the state it will load at start-up.`,
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&local, "local", false, "update the state directory directly instead of through the daemon")
 	return cmd
 }
 
@@ -506,6 +565,22 @@ func newFeedsRollbackCmd(g *globalOptions, info BuildInfo) *cobra.Command {
 		Short: "Roll a feed back to its previous version",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if c, err := g.adminClient(); !fallBackLocally(err) {
+				if err != nil {
+					return err
+				}
+				var res struct {
+					Version string `json:"version"`
+				}
+				q := url.Values{"source": {args[0]}, "reason": {reason}}.Encode()
+				err := c.do(cmd.Context(), http.MethodPost, "/admin/v1/feeds/rollback?"+q, nil, &res)
+				if err == nil {
+					return rollbackResult(g, cmd, args[0], res.Version)
+				}
+				if !errors.Is(err, errDaemonUnreachable) {
+					return err
+				}
+			}
 			u, err := feedService(g, info)
 			if err != nil {
 				return err
@@ -514,13 +589,8 @@ func newFeedsRollbackCmd(g *globalOptions, info BuildInfo) *cobra.Command {
 			if err != nil {
 				return &ExitError{Code: ExitFailure, Err: err}
 			}
-			if prev == "" {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s: no previous version; the source is deactivated\n", args[0])
-			} else {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s: rolled back to %s\n", args[0], prev)
-			}
 			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "a running daemon applies the change within about 10 seconds")
-			return nil
+			return rollbackResult(g, cmd, args[0], prev)
 		},
 	}
 	cmd.Flags().StringVar(&reason, "reason", "operator rollback", "reason recorded with the rolled-back version")
@@ -540,8 +610,17 @@ func newFeedsAllowDowngradeCmd(g *globalOptions, info BuildInfo) *cobra.Command 
 			if err := u.AllowDowngrade(args[0], args[1]); err != nil {
 				return &ExitError{Code: ExitValidation, Err: err}
 			}
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s: the next update may install versions down to %s\n", args[0], args[1])
+			_ = g.emit(cmd, map[string]string{"source": args[0], "allow_downgrade_to": args[1]},
+				"%s: the next update may install versions down to %s\n", args[0], args[1])
 			return nil
 		},
 	}
+}
+
+func rollbackResult(g *globalOptions, cmd *cobra.Command, source, version string) error {
+	if version == "" {
+		return g.emit(cmd, map[string]any{"source": source, "version": nil, "deactivated": true},
+			"%s: no previous version; the source is deactivated\n", safe(source))
+	}
+	return g.emit(cmd, map[string]any{"source": source, "version": version}, "%s: rolled back to %s\n", safe(source), safe(version))
 }

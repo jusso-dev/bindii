@@ -31,6 +31,14 @@ func newConfigCmd(g *globalOptions) *cobra.Command {
 			out := cmd.OutOrStdout()
 			if err != nil {
 				var errs config.Errors
+				if errors.As(err, &errs) && g.wantJSON(false) {
+					msgs := make([]string, 0, len(errs))
+					for _, e := range errs {
+						msgs = append(msgs, e.Error())
+					}
+					_ = writeJSON(out, map[string]any{"file": path, "valid": false, "errors": msgs})
+					return &ExitError{Code: ExitValidation}
+				}
 				if errors.As(err, &errs) {
 					for _, e := range errs {
 						_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "%s: %s\n", path, e.Error())
@@ -38,6 +46,9 @@ func newConfigCmd(g *globalOptions) *cobra.Command {
 					return &ExitError{Code: ExitValidation, Err: fmt.Errorf("%d configuration error(s)", len(errs))}
 				}
 				return &ExitError{Code: ExitValidation, Err: err}
+			}
+			if g.wantJSON(false) {
+				return writeJSON(out, map[string]any{"file": path, "valid": true, "errors": []string{}, "warnings": append([]string{}, snap.Warnings...)})
 			}
 			for _, w := range snap.Warnings {
 				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", w)

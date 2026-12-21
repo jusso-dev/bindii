@@ -63,7 +63,12 @@ func TestAdminServesTLS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	admin := comps[0].(*serverComponent)
+	var admin *serverComponent
+	for _, c := range comps {
+		if sc, ok := c.(*serverComponent); ok && sc.name == "admin" {
+			admin = sc
+		}
+	}
 	if err := admin.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
