@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"crypto/subtle"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -99,7 +101,14 @@ func runServe(ctx context.Context, g *globalOptions, info BuildInfo) error {
 		Components:      components,
 		ShutdownTimeout: cfg.Server.ShutdownTimeout.D(),
 		Log:             logger,
-		OnReload:        func() { _ = prov.Reload() },
+		OnReload: func() {
+			// SIGHUP: reload the configuration and reopen log files after
+			// rotation.
+			_ = prov.Reload()
+			if r, ok := findReopener(components); ok {
+				r.ReopenLogs()
+			}
+		},
 	}
 	if err := group.Run(ctx); err != nil {
 		return &ExitError{Code: ExitFailure, Err: err}
@@ -112,7 +121,7 @@ func buildComponents(prov config.Provider, logger *slog.Logger, info BuildInfo) 
 	cfg := prov.Current().Config()
 
 	engine := proxy.NewEngine(proxy.SettingsFromConfig(cfg), logger)
-	proxySrv, err := proxy.NewServerVersion(prov, engine, logger, info.Version)
+	proxySrv, err := proxy.NewServerBuild(prov, engine, logger, info.Version, info.Commit)
 	if err != nil {
 		return nil, err
 	}
@@ -122,7 +131,9 @@ func buildComponents(prov config.Provider, logger *slog.Logger, info BuildInfo) 
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = w.Write([]byte("ok\n"))
 	})
-	admin.Handle("GET /metrics", observe.Default.Handler())
+	if cfg.Observability.Metrics.Enabled {
+		admin.Handle("GET /metrics", observe.Default.Handler())
+	}
 	if api := proxySrv.DecisionAPI(); api != nil {
 		api.Register(admin)
 	}
@@ -183,7 +194,39 @@ func buildComponents(prov config.Provider, logger *slog.Logger, info BuildInfo) 
 			}})
 	}
 	comps = append(comps, proxySrv)
+	if mc := cfg.Observability.Metrics; mc.Enabled && mc.Listen != "" {
+		mh, err := metricsHandler(mc.BearerTokenFile)
+		if err != nil {
+			_ = audit.Close()
+			return nil, err
+		}
+		mux := http.NewServeMux()
+		mux.Handle("GET /metrics", mh)
+		comps = append(comps, &serverComponent{name: "metrics", srv: newHTTPServer(mc.Listen, mux, logger, "metrics"), log: logger})
+	}
 	return comps, nil
+}
+
+// metricsHandler serves /metrics, requiring a bearer token when a token
+// file is configured (always for a non-loopback listener).
+func metricsHandler(tokenFile string) (http.Handler, error) {
+	h := observe.Default.Handler()
+	if tokenFile == "" {
+		return h, nil
+	}
+	tok, err := adminapi.LoadOrCreateToken(tokenFile)
+	if err != nil {
+		return nil, fmt.Errorf("metrics token: %w", err)
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !ok || subtle.ConstantTimeCompare([]byte(got), []byte(tok)) != 1 {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="bindii-metrics"`)
+			http.Error(w, "unauthorised", http.StatusUnauthorized)
+			return
+		}
+		h.ServeHTTP(w, r)
+	}), nil
 }
 
 // funcComponent runs a function until stopped.
@@ -307,4 +350,15 @@ func (s *serverComponent) Stop(ctx context.Context) error {
 		_ = s.srv.Close()
 		return ctx.Err()
 	}
+}
+
+type logReopener interface{ ReopenLogs() }
+
+func findReopener(comps []lifecycle.Component) (logReopener, bool) {
+	for _, c := range comps {
+		if r, ok := c.(logReopener); ok {
+			return r, true
+		}
+	}
+	return nil, false
 }

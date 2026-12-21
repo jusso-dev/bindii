@@ -56,12 +56,15 @@ type SourceState struct {
 	Highest string `json:"highest,omitempty"`
 	// Rejected maps versions to the reason they were rolled back or
 	// rejected, so they are not activated again.
-	Rejected   map[string]string `json:"rejected,omitempty"`
-	ETag       string            `json:"etag,omitempty"`
-	LastMod    string            `json:"last_modified,omitempty"`
-	LastCheck  time.Time         `json:"last_check,omitzero"`
-	LastError  string            `json:"last_error,omitempty"`
-	AllowBelow string            `json:"allow_downgrade_to,omitempty"`
+	Rejected  map[string]string `json:"rejected,omitempty"`
+	ETag      string            `json:"etag,omitempty"`
+	LastMod   string            `json:"last_modified,omitempty"`
+	LastCheck time.Time         `json:"last_check,omitzero"`
+	LastError string            `json:"last_error,omitempty"`
+	// FailingSince is when updates started failing (zero once one
+	// succeeds), for the feed_update_failed_for alert.
+	FailingSince time.Time `json:"failing_since,omitzero"`
+	AllowBelow   string    `json:"allow_downgrade_to,omitempty"`
 }
 
 // Store keeps verified versions on disk.

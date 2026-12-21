@@ -33,6 +33,119 @@ type Config struct {
 	Challenge   Challenge   `yaml:"challenge"`
 	Feeds       Feeds       `yaml:"feeds"`
 	Collab      Collab      `yaml:"collab"`
+	// Observability configures metrics, tracing, SIEM decision logs and
+	// alerting.
+	Observability Observability `yaml:"observability"`
+	Privacy       Privacy       `yaml:"privacy"`
+}
+
+// Privacy controls personal data in Bindii's own output.
+type Privacy struct {
+	// HashClientIP replaces client addresses in decision logs, traces and
+	// alerts with a keyed hash (stable per deployment, not reversible).
+	HashClientIP bool `yaml:"hash_client_ip"`
+}
+
+// Observability groups the observability settings.
+type Observability struct {
+	Metrics      MetricsConfig `yaml:"metrics"`
+	Tracing      Tracing       `yaml:"tracing"`
+	DecisionsLog DecisionsLog  `yaml:"decisions_log"`
+	Alerts       Alerts        `yaml:"alerts"`
+}
+
+// MetricsConfig configures Prometheus metrics.
+type MetricsConfig struct {
+	Enabled bool `yaml:"enabled"`
+	// Listen serves /metrics on a dedicated listener as well as the admin
+	// listener ("" for the admin listener only). A non-loopback address
+	// requires BearerTokenFile.
+	Listen          string `yaml:"listen"`
+	BearerTokenFile string `yaml:"bearer_token_file"`
+}
+
+// Tracing configures OpenTelemetry tracing.
+type Tracing struct {
+	Enabled bool `yaml:"enabled"`
+	// Exporter is otlp (gRPC, default port 4317) or otlphttp (port 4318).
+	Exporter string `yaml:"exporter"`
+	Endpoint string `yaml:"endpoint"`
+	// Insecure sends spans without TLS; only allowed to a loopback
+	// endpoint.
+	Insecure bool `yaml:"insecure"`
+	// CAFile adds a trusted CA for a collector with a private certificate.
+	CAFile string `yaml:"ca_file"`
+	// SampleRatio of requests without a decision; requests that produce
+	// a decision are always sampled.
+	SampleRatio float64 `yaml:"sample_ratio"`
+	// PropagateUpstream sends W3C traceparent to the upstream.
+	PropagateUpstream bool `yaml:"propagate_upstream"`
+}
+
+// DecisionsLog configures the SIEM decision and detection log.
+type DecisionsLog struct {
+	Enabled bool   `yaml:"enabled"`
+	Format  string `yaml:"format"` // json | ecs | cef
+	// File is the log file ("" or "stderr" for standard error). It is
+	// reopened on SIGHUP for log rotation.
+	File string `yaml:"file"`
+	// Buffer is how many records may wait for the writer; when it is full
+	// records are dropped and counted rather than slowing requests.
+	Buffer int          `yaml:"buffer"`
+	Syslog SyslogConfig `yaml:"syslog"`
+}
+
+// SyslogConfig sends decision records to a syslog collector (RFC 5424
+// with octet-counted framing over TCP).
+type SyslogConfig struct {
+	Enabled bool   `yaml:"enabled"`
+	Network string `yaml:"network"` // tcp | udp
+	Address string `yaml:"address"`
+	TLS     bool   `yaml:"tls"`
+	CAFile  string `yaml:"ca_file"`
+}
+
+// Alerts configures alert webhooks and rules.
+type Alerts struct {
+	Webhooks []Webhook  `yaml:"webhooks"`
+	Rules    AlertRules `yaml:"rules"`
+	// AllowedHosts restricts webhook destinations (host names, exactly or
+	// as "*.suffix"). Empty allows any public host.
+	AllowedHosts []string `yaml:"allowed_hosts"`
+	// PrivateHosts are webhook hosts allowed to resolve to private
+	// addresses (on-premises receivers). Every other host must resolve
+	// to a public address.
+	PrivateHosts []string `yaml:"private_hosts"`
+	// RepeatInterval suppresses repeats of an alert that is still firing.
+	RepeatInterval Duration `yaml:"repeat_interval"`
+}
+
+// Webhook is one alert destination.
+type Webhook struct {
+	Name string `yaml:"name"`
+	// URL, or URLFile (mode 0600) holding it: webhook URLs often embed
+	// secrets.
+	URL         string `yaml:"url"`
+	URLFile     string `yaml:"url_file"`
+	Format      string `yaml:"format"`       // generic | slack | teams
+	MinSeverity string `yaml:"min_severity"` // low | medium | high | critical
+}
+
+// AlertRules enables and tunes the built-in alert rules.
+type AlertRules struct {
+	CampaignDetected    CampaignRule `yaml:"campaign_detected"`
+	RollbackTriggered   bool         `yaml:"rollback_triggered"`
+	FeedUpdateFailedFor Duration     `yaml:"feed_update_failed_for"`
+	BouncerMissingFor   Duration     `yaml:"bouncer_missing_for"`
+	CircuitBreakerOpen  bool         `yaml:"circuit_breaker_open"`
+}
+
+// CampaignRule fires when many distinct clients trigger scenarios.
+type CampaignRule struct {
+	Enabled            bool     `yaml:"enabled"`
+	Window             Duration `yaml:"window"`
+	MinDistinctClients int      `yaml:"min_distinct_clients"`
+	MinDecisions       int      `yaml:"min_decisions"`
 }
 
 // Collab configures opt-in collaborative signal sharing.
@@ -511,6 +624,19 @@ func Defaults() Config {
 			TrustedProxies:  []string{},
 		},
 		Admin: Admin{Socket: defaultAdminSocket(), UI: true},
+		Observability: Observability{
+			Metrics:      MetricsConfig{Enabled: true},
+			Tracing:      Tracing{Exporter: "otlp", Endpoint: "127.0.0.1:4317", SampleRatio: 0.01},
+			DecisionsLog: DecisionsLog{Format: "json", File: "stderr", Buffer: 10000, Syslog: SyslogConfig{Network: "tcp"}},
+			Alerts: Alerts{Webhooks: []Webhook{}, AllowedHosts: []string{}, PrivateHosts: []string{}, RepeatInterval: Duration(15 * 60e9),
+				Rules: AlertRules{
+					CampaignDetected:    CampaignRule{Enabled: true, Window: Duration(10 * 60e9), MinDistinctClients: 20, MinDecisions: 50},
+					RollbackTriggered:   true,
+					FeedUpdateFailedFor: Duration(6 * 3600e9),
+					BouncerMissingFor:   Duration(5 * 60e9),
+					CircuitBreakerOpen:  true,
+				}},
+		},
 		Upstream: Upstream{
 			URL:     "http://127.0.0.1:3000",
 			Timeout: Duration(30e9),

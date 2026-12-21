@@ -44,6 +44,11 @@ var hotReloadable = map[string]bool{
 	"collab.community_feed":                        true,
 	"collab.receive_community_feed":                true,
 	"collab.min_score":                             true,
+	"observability.alerts":                         true,
+	"observability.decisions_log.format":           true,
+	"observability.tracing.sample_ratio":           true,
+	"observability.tracing.propagate_upstream":     true,
+	"privacy":                                      true,
 }
 
 // MarkHotReloadable records that a key prefix is applied on reload. Feature

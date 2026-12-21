@@ -76,6 +76,7 @@ func Validate(c *Config) Errors {
 	validateDecisionAPI(c, add)
 	validateFeeds(c, add)
 	validateCollab(c, add)
+	validateObservability(c, add)
 
 	if c.State.DataDir == "" {
 		add("state.data_dir", "must not be empty")
@@ -713,3 +714,92 @@ func validateCollab(c *Config, add func(path, format string, args ...any)) {
 
 // CommunityFeedName is the feed source name of the community feed.
 const CommunityFeedName = "community"
+
+func validateObservability(c *Config, add func(path, format string, args ...any)) {
+	o := c.Observability
+	if l := o.Metrics.Listen; l != "" {
+		if err := checkHostPort(l); err != nil {
+			add("observability.metrics.listen", "%v", err)
+		} else if !IsLoopbackAddr(l) && o.Metrics.BearerTokenFile == "" {
+			add("observability.metrics.bearer_token_file", "is required when observability.metrics.listen is not on loopback")
+		}
+	}
+	t := o.Tracing
+	switch t.Exporter {
+	case "otlp", "otlphttp":
+	default:
+		add("observability.tracing.exporter", "must be otlp or otlphttp")
+	}
+	if t.SampleRatio < 0 || t.SampleRatio > 1 {
+		add("observability.tracing.sample_ratio", "must be between 0 and 1")
+	}
+	if t.Enabled {
+		if err := checkHostPort(t.Endpoint); err != nil {
+			add("observability.tracing.endpoint", "%v", err)
+		} else if t.Insecure && !IsLoopbackAddr(t.Endpoint) {
+			add("observability.tracing.insecure", "plain-text export is only allowed to a loopback endpoint")
+		}
+	}
+	d := o.DecisionsLog
+	switch d.Format {
+	case "json", "ecs", "cef":
+	default:
+		add("observability.decisions_log.format", "must be json, ecs or cef")
+	}
+	if d.Buffer < 1 || d.Buffer > 1_000_000 {
+		add("observability.decisions_log.buffer", "must be between 1 and 1000000")
+	}
+	if d.Syslog.Enabled {
+		switch d.Syslog.Network {
+		case "tcp", "udp":
+		default:
+			add("observability.decisions_log.syslog.network", "must be tcp or udp")
+		}
+		if d.Syslog.TLS && d.Syslog.Network != "tcp" {
+			add("observability.decisions_log.syslog.tls", "TLS requires network: tcp")
+		}
+		if err := checkHostPort(d.Syslog.Address); err != nil {
+			add("observability.decisions_log.syslog.address", "%v", err)
+		}
+	}
+	if c.Privacy.HashClientIP && c.Identity.Correlation.SecretFile == "" && c.State.DataDir == "" {
+		add("privacy.hash_client_ip", "needs a deployment secret (identity.correlation.secret_file or state.data_dir)")
+	}
+	a := o.Alerts
+	names := map[string]bool{}
+	for i, w := range a.Webhooks {
+		p := fmt.Sprintf("observability.alerts.webhooks[%d]", i)
+		if w.Name == "" || names[w.Name] {
+			add(p+".name", "must be set and unique")
+		}
+		names[w.Name] = true
+		if (w.URL == "") == (w.URLFile == "") {
+			add(p, "set exactly one of url and url_file")
+		}
+		if w.URL != "" && !strings.HasPrefix(w.URL, "https://") {
+			add(p+".url", "must be an https:// URL")
+		}
+		switch w.Format {
+		case "", "generic", "slack", "teams":
+		default:
+			add(p+".format", "must be generic, slack or teams")
+		}
+		switch w.MinSeverity {
+		case "", "low", "medium", "high", "critical":
+		default:
+			add(p+".min_severity", "must be low, medium, high or critical")
+		}
+	}
+	for _, h := range a.PrivateHosts {
+		if h == "" || strings.ContainsAny(h, "/:") {
+			add("observability.alerts.private_hosts", "must be host names (or *.suffix), got %q", h)
+		}
+	}
+	if a.RepeatInterval.D() < 60e9 {
+		add("observability.alerts.repeat_interval", "must be at least 1m")
+	}
+	cr := a.Rules.CampaignDetected
+	if cr.Enabled && (cr.Window.D() < 60e9 || cr.MinDistinctClients < 1 || cr.MinDecisions < 1) {
+		add("observability.alerts.rules.campaign_detected", "window must be at least 1m and the minimums at least 1")
+	}
+}

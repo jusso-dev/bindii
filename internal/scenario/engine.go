@@ -25,6 +25,12 @@ type Match struct {
 	Time     time.Time
 	Origin   string
 	Source   string // file the scenario was loaded from
+	// Client fingerprint of the event that completed the match (for
+	// alert summaries and SIEM records).
+	ClientIP string
+	ASN      uint32
+	JA4      string
+	Path     string // normalised path of that event
 }
 
 // EngineOptions configure an Engine.
@@ -530,8 +536,13 @@ func (st *scenState) match(s *Scenario, ev *scoring.Event, groupVal string, now 
 	for k, v := range s.Labels {
 		labels[k] = v
 	}
-	return Match{Scenario: s.Name, Key: scoring.Key{Kind: s.scope, Val: val}, Group: groupVal, Action: s.action,
-		Duration: time.Duration(s.Decision.Duration), Labels: labels, Time: now, Origin: s.Origin, Source: s.Source}
+	m := Match{Scenario: s.Name, Key: scoring.Key{Kind: s.scope, Val: val}, Group: groupVal, Action: s.action,
+		Duration: time.Duration(s.Decision.Duration), Labels: labels, Time: now, Origin: s.Origin, Source: s.Source,
+		ASN: ev.Client.ASN, JA4: ev.Client.JA4, Path: ev.Path}
+	if ev.Client.IP.IsValid() {
+		m.ClientIP = ev.Client.IP.String()
+	}
+	return m
 }
 
 // Sweep drops group state idle longer than maxIdle.

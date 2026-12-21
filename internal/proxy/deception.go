@@ -369,7 +369,10 @@ func (d *DeceptionService) onHit(h deception.Hit) {
 	}
 }
 
-// Matched implements MatchSink: scenario matches become decisions.
+// Matched implements MatchSink: scenario matches become decisions. The
+// decision is added synchronously, on the scenario worker, after the
+// observability sink (prepended) has seen the match; its campaign
+// accounting relies on that order to count each match once.
 func (d *DeceptionService) Matched(m scenario.Match) {
 	kind, ok := ParseActionKind(m.Action)
 	if !ok || kind == ActionLog || m.Duration <= 0 || m.Key.Val == "" {

@@ -56,6 +56,9 @@ type Store struct {
 
 	persist Persister
 	evicted atomic.Uint64
+	// onCreate observers are told about every newly inserted decision
+	// (not extensions), outside the lock.
+	onCreate atomic.Pointer[[]func(Decision)]
 
 	// Enforcement visibility for the Decision API (guarded by mu). In
 	// shadow mode only enforce_in_shadow decisions reach bouncers; during
@@ -352,12 +355,24 @@ func (s *Store) Cursor() int64 {
 // and action extends the existing one (the later expiry wins) instead of
 // adding a duplicate; an enforcing decision upgrades a shadow one and is
 // never downgraded by a later shadow decision.
-func (s *Store) Add(_ context.Context, d Decision) (Decision, error) {
+func (s *Store) Add(ctx context.Context, d Decision) (Decision, error) {
+	out, created, err := s.add(ctx, d)
+	if created {
+		if obs := s.onCreate.Load(); obs != nil {
+			for _, f := range *obs {
+				f(out)
+			}
+		}
+	}
+	return out, err
+}
+
+func (s *Store) add(_ context.Context, d Decision) (Decision, bool, error) {
 	if d.CreatedAt.IsZero() {
 		d.CreatedAt = s.now()
 	}
 	if err := Normalise(&d); err != nil {
-		return Decision{}, err
+		return Decision{}, false, err
 	}
 	d.Exempt, d.Except = false, nil
 	if f := s.exempt.Load(); f != nil {
@@ -392,18 +407,34 @@ func (s *Store) Add(_ context.Context, d Decision) (Decision, error) {
 			heap.Fix(&s.tiers[cur.tier], cur.index)
 			s.recordLocked(c, false)
 		}
-		return c, nil
+		return c, false, nil
 	}
 	if len(s.byID) >= s.max {
 		if !s.evictLocked(tierOf(d)) {
-			return Decision{}, ErrFull
+			return Decision{}, false, ErrFull
 		}
 	}
 	d.ID = s.nextID
 	s.nextID++
 	s.insertLocked(d)
 	s.recordLocked(d, false)
-	return d, nil
+	return d, true, nil
+}
+
+// OnCreate registers an observer for newly created decisions. Observers
+// must be fast and must not block; they run on the caller's goroutine.
+func (s *Store) OnCreate(f func(Decision)) {
+	for {
+		old := s.onCreate.Load()
+		var next []func(Decision)
+		if old != nil {
+			next = append(next, (*old)...)
+		}
+		next = append(next, f)
+		if s.onCreate.CompareAndSwap(old, &next) {
+			return
+		}
+	}
 }
 
 func (s *Store) retierLocked(e *entry, t int) {
@@ -823,6 +854,20 @@ func (s *Store) Counts() (total int, byOrigin, byAction map[string]int) {
 		byAction[e.d.Action]++
 	}
 	return total, byOrigin, byAction
+}
+
+// CountsByScopeAction returns active decisions by scope and action.
+func (s *Store) CountsByScopeAction() map[[2]string]int {
+	now := s.now()
+	out := map[[2]string]int{}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, e := range s.byID {
+		if e.d.ExpiresAt.After(now) {
+			out[[2]string{string(e.d.Scope), e.d.Action}]++
+		}
+	}
+	return out
 }
 
 // Find returns up to limit active decisions (newest first) matching f

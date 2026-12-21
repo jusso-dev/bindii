@@ -123,6 +123,14 @@ func NewScenarioService(cfg *config.Config, pipeline *Engine, score *ScoringServ
 	return s
 }
 
+// PrependSink registers a match sink that runs before the existing ones
+// (observability, which must see a match before the decision it creates).
+func (s *ScenarioService) PrependSink(sink MatchSink) {
+	s.mu.Lock()
+	s.sinks = append([]MatchSink{sink}, s.sinks...)
+	s.mu.Unlock()
+}
+
 // AddSink registers a match sink.
 func (s *ScenarioService) AddSink(sink MatchSink) {
 	s.mu.Lock()

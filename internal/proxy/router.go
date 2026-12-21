@@ -26,6 +26,7 @@ type Router struct {
 }
 
 type route struct {
+	label    string // route template for metrics: host and path prefix from config
 	host     string // "" for any, "*.example.com" suffix form stored as ".example.com"
 	wildcard bool
 	prefix   string
@@ -69,7 +70,11 @@ func NewRouter(o RouterOptions) (*Router, error) {
 			cache[key] = tr
 			rt.transports = append(rt.transports, tr)
 		}
-		r := &route{prefix: cr.PathPrefix}
+		host := cr.Host
+		if host == "" {
+			host = "*"
+		}
+		r := &route{prefix: cr.PathPrefix, label: host + cr.PathPrefix}
 		switch {
 		case cr.Host == "*" || cr.Host == "":
 		case strings.HasPrefix(cr.Host, "*."):
@@ -192,14 +197,26 @@ func isTimeout(err error) bool {
 
 // ServeHTTP routes the request.
 func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if p := rt.match(r); p != nil {
-		p.ServeHTTP(w, r)
+	if rr := rt.match(r); rr != nil {
+		if rc, ok := FromContext(r.Context()); ok {
+			rc.Route = rr.label
+		}
+		rr.proxy.ServeHTTP(w, r)
 		return
 	}
 	writeGeneric(w, http.StatusNotFound)
 }
 
-func (rt *Router) match(r *http.Request) *httputil.ReverseProxy {
+// RouteFor returns the route template a request would be sent to
+// ("unmatched" when none).
+func (rt *Router) RouteFor(r *http.Request) string {
+	if rr := rt.match(r); rr != nil {
+		return rr.label
+	}
+	return "unmatched"
+}
+
+func (rt *Router) match(r *http.Request) *route {
 	host := strings.ToLower(hostOnly(r.Host))
 	path := r.URL.Path
 	if path == "" {
@@ -218,7 +235,7 @@ func (rt *Router) match(r *http.Request) *httputil.ReverseProxy {
 			}
 		}
 		if prefixMatch(path, rr.prefix) {
-			return rr.proxy
+			return rr
 		}
 	}
 	return nil

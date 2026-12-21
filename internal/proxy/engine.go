@@ -57,6 +57,17 @@ func (s StageFunc) Process(ctx context.Context, rc *RequestContext) (Action, err
 	return s.F(ctx, rc)
 }
 
+// Tracer instruments requests (OpenTelemetry). StartRequest returns a
+// context carrying the request span; StartStage returns a function that
+// ends the stage's child span. Nil means tracing is off.
+type Tracer interface {
+	StartRequest(ctx context.Context, r *http.Request) (context.Context, func(rc *RequestContext))
+	StartStage(ctx context.Context, name string) (context.Context, func(err error))
+}
+
+// StageTimer records the duration of each inspection stage (metrics).
+type StageTimer func(stage string, d time.Duration)
+
 // Observer is notified after each response completes. Observers run on the
 // request goroutine and must be fast; heavy work belongs on a queue. They
 // must not retain rc after returning.
@@ -132,6 +143,8 @@ type Engine struct {
 	gate       atomic.Pointer[Gate]
 	// challenge handles challenge passes and the solution endpoint.
 	challenge  atomic.Pointer[ChallengeHandler]
+	tracer     atomic.Pointer[Tracer]
+	stageTimer atomic.Pointer[StageTimer]
 	responders sync.Map // ActionKind -> Responder
 	breaker    *breaker
 	limiter    *logging.ErrorLimiter
@@ -177,6 +190,18 @@ func (e *Engine) Apply(s Settings) {
 
 // Settings returns the current settings.
 func (e *Engine) Settings() Settings { return *e.settings.Load() }
+
+// SetTracer installs (or, with nil, removes) request tracing.
+func (e *Engine) SetTracer(t Tracer) {
+	if t == nil {
+		e.tracer.Store(nil)
+		return
+	}
+	e.tracer.Store(&t)
+}
+
+// SetStageTimer installs the per-stage duration recorder.
+func (e *Engine) SetStageTimer(f StageTimer) { e.stageTimer.Store(&f) }
 
 // SetStages replaces the inspection stages.
 func (e *Engine) SetStages(stages []Stage) {
@@ -333,6 +358,12 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request, next http.Handler
 	rc.maxBody = s.MaxBodyInspect
 	rc.holder = &rcHolder{}
 	rc.holder.rc.Store(rc)
+	if t := e.tracer.Load(); t != nil {
+		ctx, end := (*t).StartRequest(r.Context(), r)
+		r = r.WithContext(ctx)
+		rc.Request = r
+		defer end(rc)
+	}
 	if e.breaker.isOpen(start) {
 		// Identity resolution is part of inspection: skip it with the rest.
 		rc.Client = identity.FromRemoteAddr(r.RemoteAddr)
@@ -498,8 +529,21 @@ func (e *Engine) inspect(ctx context.Context, s *Settings, rc *RequestContext) {
 	deadline := e.now().Add(s.Budget)
 	sctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
+	tracer, timer := e.tracer.Load(), e.stageTimer.Load()
 	for _, st := range stages {
-		a, err := e.runStage(sctx, st, rc)
+		stageStart := e.now()
+		stx := sctx
+		var endSpan func(error)
+		if tracer != nil {
+			stx, endSpan = (*tracer).StartStage(sctx, st.Name())
+		}
+		a, err := e.runStage(stx, st, rc)
+		if endSpan != nil {
+			endSpan(err)
+		}
+		if timer != nil {
+			(*timer)(st.Name(), e.now().Sub(stageStart))
+		}
 		overran := !e.now().Before(deadline)
 		// Classify by cause first, timing second.
 		switch {

@@ -91,6 +91,9 @@ type RequestContext struct {
 	// was actually done after shadow and fail-mode handling.
 	Intended Action
 	Applied  Action
+	// Route is the matched route template ("host/prefix" from the
+	// configuration), set when the request reaches the router.
+	Route string
 	// Rollout is the rollout gate outcome for gated actions: enforced,
 	// shadow, forced_shadow, canary_excluded, allowlisted or gate_error.
 	Rollout string

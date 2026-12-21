@@ -92,6 +92,7 @@ type Updater struct {
 	// updated is called with the scenario names a version added or
 	// changed (the rollback breaker watches spikes after updates).
 	onUpdate func(source string, names []string, changed bool)
+	onResult func(source, result string)
 }
 
 // NewUpdater returns an updater storing versions under root.
@@ -236,6 +237,16 @@ func (u *Updater) OnStaged(f func(source string, since time.Time) string) { u.st
 // and scenario names; changed is false for restores of an unchanged
 // version.
 func (u *Updater) OnUpdate(f func(source string, names []string, changed bool)) { u.onUpdate = f }
+
+// OnResult registers a callback for every update attempt's result (ok,
+// error or rejected), for metrics.
+func (u *Updater) OnResult(f func(source, result string)) { u.onResult = f }
+
+func (u *Updater) countUpdate(source, result string) {
+	if u.onResult != nil {
+		u.onResult(source, result)
+	}
+}
 
 // Store returns the version store.
 func (u *Updater) Store() *Store { return u.store }
@@ -499,13 +510,21 @@ func (u *Updater) Update(ctx context.Context, name string, force bool) error {
 	fetchedFor := st.Current
 	cur.LastCheck = u.now()
 	commit := func() error {
-		cur.LastError, cur.ETag, cur.LastMod = "", etag, lastMod
+		cur.LastError, cur.ETag, cur.LastMod, cur.FailingSince = "", etag, lastMod, time.Time{}
+		u.countUpdate(name, "ok")
 		return u.store.SaveState(name, cur)
+	}
+	failing := func() {
+		if cur.FailingSince.IsZero() {
+			cur.FailingSince = cur.LastCheck
+		}
 	}
 	if errors.Is(err, ErrNotModified) {
 		return commit()
 	}
 	if err != nil {
+		failing()
+		u.countUpdate(name, "error")
 		cur.LastError = err.Error()
 		_ = u.store.SaveState(name, cur)
 		u.log.Warn("feed update failed; keeping the current version", "source", name, "error", err.Error())
@@ -531,6 +550,8 @@ func (u *Updater) Update(ctx context.Context, name string, force bool) error {
 		return commit()
 	}
 	cur.LastError = strings.Join(errs, "; ")
+	failing()
+	u.countUpdate(name, "rejected")
 	_ = u.store.SaveState(name, cur)
 	return errors.New(cur.LastError)
 }

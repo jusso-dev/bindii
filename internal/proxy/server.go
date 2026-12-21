@@ -40,6 +40,7 @@ type Server struct {
 	scen   *ScenarioService
 	decep  *DeceptionService
 	collab *CollabService
+	obs    *ObservabilityService
 	// collabEnabled is collab.enabled at start (restart-only).
 	collabEnabled bool
 	gate          *RolloutGate
@@ -49,6 +50,8 @@ type Server struct {
 	feeds         *FeedService
 	// Version is the running Bindii version (feed min_bindii_version).
 	Version string
+	// Commit is the build commit (build info metric).
+	Commit string
 	// keysStop stops the bouncer key refresh.
 	keysStop context.CancelFunc
 	active   *config.Config // configuration the router was built from
@@ -78,11 +81,17 @@ func NewServer(prov config.Provider, engine *Engine, log *slog.Logger) (*Server,
 
 // NewServerVersion is NewServer with the running Bindii version.
 func NewServerVersion(prov config.Provider, engine *Engine, log *slog.Logger, version string) (*Server, error) {
+	return NewServerBuild(prov, engine, log, version, "")
+}
+
+// NewServerBuild is NewServer with the running Bindii version and commit.
+func NewServerBuild(prov config.Provider, engine *Engine, log *slog.Logger, version, commit string) (*Server, error) {
 	if log == nil {
 		log = slog.Default()
 	}
 	s := &Server{
 		Version:     version,
+		Commit:      commit,
 		prov:        prov,
 		log:         log.With("component", "proxy"),
 		engine:      engine,
@@ -142,6 +151,11 @@ func NewServerVersion(prov config.Provider, engine *Engine, log *slog.Logger, ve
 	s.feeds = fs
 	wireFeeds(gate, decep, fs)
 	s.collabEnabled = cfg.Collab.Enabled
+	obs, err := NewObservabilityService(cfg, s, ObservabilityOptions{Version: s.Version, Commit: s.Commit, Secret: ident.Secret}, log)
+	if err != nil {
+		return nil, err
+	}
+	s.obs = obs
 	// Collaboration failures never affect local detection: a node key or
 	// queue problem is logged and Bindii runs without sharing.
 	if cs, err := NewCollabService(cfg, engine, ident, decep, s.scen, gate, s.Version, log); err != nil {
@@ -257,6 +271,20 @@ func (s *Server) Handler() http.Handler {
 	})
 }
 
+// ReopenLogs reopens the decision log (after log rotation; SIGHUP).
+func (s *Server) ReopenLogs() { s.obs.ReopenLogs() }
+
+// Observability returns the observability service.
+func (s *Server) Observability() *ObservabilityService { return s.obs }
+
+// routeFor returns the route template a request will use.
+func (s *Server) routeFor(r *http.Request) string {
+	if rt := s.router.Load(); rt != nil {
+		return rt.RouteFor(r)
+	}
+	return "unmatched"
+}
+
 // Addrs returns the bound listener addresses (after Start).
 func (s *Server) Addrs() []net.Addr {
 	out := make([]net.Addr, 0, len(s.lns))
@@ -316,6 +344,7 @@ func (s *Server) Start(ctx context.Context) error {
 
 	s.feeds.Start(feedsActive(cfg))
 	s.collab.Start()
+	s.obs.Start()
 	snaps, unsub := s.prov.Subscribe()
 	s.wg.Add(1)
 	go func() {
@@ -390,6 +419,7 @@ func (s *Server) reload(cfg *config.Config) {
 	fcfg.Collab.Enabled = s.collabEnabled
 	s.feeds.Reload(&fcfg, FeedOptions{BindiiVersion: s.Version})
 	s.collab.Reload(cfg)
+	s.obs.Reload(cfg)
 	// Listeners share these, so a proxy removed from trusted_proxies stops
 	// being able to set PROXY headers on the next connection.
 	if trusted, err := ParseTrusted(cfg.Server.TrustedProxies); err == nil {
@@ -480,6 +510,9 @@ func (s *Server) Stop(ctx context.Context) error {
 	}
 	s.keysStop()
 	if err := s.collab.Close(ctx); err != nil {
+		errs = append(errs, err)
+	}
+	if err := s.obs.Close(ctx); err != nil {
 		errs = append(errs, err)
 	}
 	if err := s.feeds.Close(ctx); err != nil {

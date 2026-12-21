@@ -97,3 +97,20 @@ collab:
     url: ""
     trusted_keys: []
     action: challenge              # non-blocking until you trust the feed
+
+observability:                     # see docs/observability.md
+  metrics:
+    enabled: true                  # /metrics on the admin listener
+  tracing:
+    enabled: false
+    exporter: otlp
+    endpoint: "127.0.0.1:4317"
+    sample_ratio: 0.01
+  decisions_log:
+    enabled: false
+    format: ecs                    # json | ecs | cef
+    file: stderr                   # reopened on SIGHUP
+  alerts:
+    webhooks: []                   # name, url or url_file, format (generic|slack|teams), min_severity
+privacy:
+  hash_client_ip: false
