@@ -219,11 +219,13 @@ dockers_v2:
       org.opencontainers.image.version: "{{ .Version }}"
       org.opencontainers.image.revision: "{{ .FullCommit }}"
       org.opencontainers.image.created: "{{ .CommitDate }}"
+    # Snapshots export one image per platform, where index annotations are
+    # not supported; releases annotate the index too.
     annotations:
-      "index,manifest:org.opencontainers.image.source": "https://github.com/jusso-dev/bindii"
-      "index,manifest:org.opencontainers.image.licenses": "Apache-2.0"
-      "index,manifest:org.opencontainers.image.revision": "{{ .FullCommit }}"
-      "index,manifest:org.opencontainers.image.version": "{{ .Version }}"
+      "{{ if not .IsSnapshot }}index,{{ end }}manifest:org.opencontainers.image.source": "https://github.com/jusso-dev/bindii"
+      "{{ if not .IsSnapshot }}index,{{ end }}manifest:org.opencontainers.image.licenses": "Apache-2.0"
+      "{{ if not .IsSnapshot }}index,{{ end }}manifest:org.opencontainers.image.revision": "{{ .FullCommit }}"
+      "{{ if not .IsSnapshot }}index,{{ end }}manifest:org.opencontainers.image.version": "{{ .Version }}"
   - id: bindii-bouncer-nft
     ids: [bindii-bouncer-nft]
     dockerfile: deploy/docker/bouncer-nft.Dockerfile
@@ -237,11 +239,13 @@ dockers_v2:
       org.opencontainers.image.version: "{{ .Version }}"
       org.opencontainers.image.revision: "{{ .FullCommit }}"
       org.opencontainers.image.created: "{{ .CommitDate }}"
+    # Snapshots export one image per platform, where index annotations are
+    # not supported; releases annotate the index too.
     annotations:
-      "index,manifest:org.opencontainers.image.source": "https://github.com/jusso-dev/bindii"
-      "index,manifest:org.opencontainers.image.licenses": "Apache-2.0"
-      "index,manifest:org.opencontainers.image.revision": "{{ .FullCommit }}"
-      "index,manifest:org.opencontainers.image.version": "{{ .Version }}"
+      "{{ if not .IsSnapshot }}index,{{ end }}manifest:org.opencontainers.image.source": "https://github.com/jusso-dev/bindii"
+      "{{ if not .IsSnapshot }}index,{{ end }}manifest:org.opencontainers.image.licenses": "Apache-2.0"
+      "{{ if not .IsSnapshot }}index,{{ end }}manifest:org.opencontainers.image.revision": "{{ .FullCommit }}"
+      "{{ if not .IsSnapshot }}index,{{ end }}manifest:org.opencontainers.image.version": "{{ .Version }}"
 
 # Images are signed keylessly by their index digest after they are pushed.
 # "" (the default) also selects dockers_v2 images; "images" says so
