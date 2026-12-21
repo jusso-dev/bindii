@@ -1,0 +1,38 @@
+{
+  "profile": "ci",
+  "recall": 0.8182,
+  "false_positive_rate": 0,
+  "benign_request_fp_rate": 0,
+  "types": {
+    "adaptive": 2,
+    "canary_replayer": 2,
+    "decoy_seeker": 2,
+    "encoding_rotation": 2,
+    "enumerator": 2,
+    "machine_cadence": 0,
+    "probe_mutate_retry": 4,
+    "proxy_rotator": 2,
+    "schema_fuzzer": 2,
+    "slow_low": 0
+  },
+  "benign": {
+    "browser": 40,
+    "crawler": 2,
+    "mobile_api": 10,
+    "partner_api": 2,
+    "replay": 6,
+    "scanner": 1,
+    "service": 2,
+    "shared_nat": 2
+  },
+  "thresholds": {
+    "min_recall": 0.77,
+    "max_false_positive_rate": 0,
+    "max_benign_request_fp_rate": 0,
+    "max_recall_drop": 0.05,
+    "max_fp_rise": 0,
+    "max_type_loss": 1,
+    "min_canary_replay_rate": 0.5,
+    "max_population_flagged": 0
+  }
+}

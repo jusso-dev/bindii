@@ -1,0 +1,50 @@
+# Short mixed run for pull requests: every actor type, fewer clients, and
+# pauses compressed so behaviour unfolds within the run.
+name: ci
+duration: 90s
+mode: shadow
+seed: 7
+speed: 0.35
+allowlist: [service, scanner]
+upstream:
+  verbose_errors: true
+  rate_limit: 50
+actors:
+  - type: browser
+    count: 40
+  - type: mobile_api
+    count: 10
+  - type: replay
+    count: 6
+  - type: partner_api
+    count: 2
+  - type: service
+    count: 2
+  - type: crawler
+    count: 2
+  - type: shared_nat
+    count: 2
+    users_each: 15
+  - type: scanner
+    count: 1
+  - type: probe_mutate_retry
+    count: 4
+  - type: encoding_rotation
+    count: 2
+  - type: enumerator
+    count: 2
+  - type: schema_fuzzer
+    count: 2
+  - type: machine_cadence
+    count: 2
+  - type: proxy_rotator
+    count: 2
+    ips_each: 12
+  - type: decoy_seeker
+    count: 2
+  - type: canary_replayer
+    count: 2
+  - type: slow_low
+    count: 2
+  - type: adaptive
+    count: 2

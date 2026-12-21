@@ -1,0 +1,49 @@
+# Mixed traffic: many benign clients of every kind, and every adversarial
+# behaviour. Shadow mode, so actors see the same responses throughout and
+# the report measures intended actions.
+name: mixed
+duration: 10m
+mode: shadow
+seed: 42
+speed: 1
+allowlist: [service]
+upstream:
+  verbose_errors: true
+  rate_limit: 50
+actors:
+  - type: browser
+    count: 200
+  - type: mobile_api
+    count: 50
+  - type: replay
+    count: 30
+  - type: partner_api
+    count: 5
+  - type: service
+    count: 5
+  - type: crawler
+    count: 5
+  - type: shared_nat
+    count: 5
+    users_each: 40
+  - type: probe_mutate_retry
+    count: 10
+  - type: encoding_rotation
+    count: 5
+  - type: enumerator
+    count: 5
+  - type: schema_fuzzer
+    count: 5
+  - type: machine_cadence
+    count: 5
+  - type: proxy_rotator
+    count: 5
+    ips_each: 20
+  - type: decoy_seeker
+    count: 5
+  - type: canary_replayer
+    count: 5
+  - type: slow_low
+    count: 5
+  - type: adaptive
+    count: 5

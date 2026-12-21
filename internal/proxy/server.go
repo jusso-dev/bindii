@@ -15,6 +15,7 @@ import (
 	"github.com/jusso-dev/bindii/internal/config"
 	"github.com/jusso-dev/bindii/internal/decision"
 	"github.com/jusso-dev/bindii/internal/identity"
+	"github.com/jusso-dev/bindii/internal/rollout"
 )
 
 // Server timeouts. WriteTimeout is deliberately zero: a non-zero write
@@ -52,6 +53,9 @@ type Server struct {
 	Version string
 	// Commit is the build commit (build info metric).
 	Commit string
+	// CrawlerResolver overrides DNS for crawler verification (the test
+	// harness simulates verified crawlers). Set it with NewServerWith.
+	CrawlerResolver rollout.Resolver
 	// keysStop stops the bouncer key refresh.
 	keysStop context.CancelFunc
 	active   *config.Config // configuration the router was built from
@@ -86,17 +90,30 @@ func NewServerVersion(prov config.Provider, engine *Engine, log *slog.Logger, ve
 
 // NewServerBuild is NewServer with the running Bindii version and commit.
 func NewServerBuild(prov config.Provider, engine *Engine, log *slog.Logger, version, commit string) (*Server, error) {
+	return NewServerWith(prov, engine, log, ServerOptions{Version: version, Commit: commit})
+}
+
+// ServerOptions configure NewServerWith.
+type ServerOptions struct {
+	Version, Commit string
+	// CrawlerResolver overrides DNS for crawler verification.
+	CrawlerResolver rollout.Resolver
+}
+
+// NewServerWith builds the proxy with options.
+func NewServerWith(prov config.Provider, engine *Engine, log *slog.Logger, o ServerOptions) (*Server, error) {
 	if log == nil {
 		log = slog.Default()
 	}
 	s := &Server{
-		Version:     version,
-		Commit:      commit,
-		prov:        prov,
-		log:         log.With("component", "proxy"),
-		engine:      engine,
-		failed:      make(chan error, 4),
-		ConnContext: identity.ConnContext,
+		Version:         o.Version,
+		Commit:          o.Commit,
+		CrawlerResolver: o.CrawlerResolver,
+		prov:            prov,
+		log:             log.With("component", "proxy"),
+		engine:          engine,
+		failed:          make(chan error, 4),
+		ConnContext:     identity.ConnContext,
 	}
 	cfg := prov.Current().Config()
 	trusted, err := ParseTrusted(cfg.Server.TrustedProxies)
@@ -138,7 +155,7 @@ func NewServerBuild(prov config.Provider, engine *Engine, log *slog.Logger, vers
 	}
 	s.chal = NewChallenger(ident.Secret, cfg)
 	UseChallenger(engine, decep, s.chal)
-	gate, err := NewRolloutGate(cfg, engine, GateOptions{Secret: ident.Secret, Persist: true}, log)
+	gate, err := NewRolloutGate(cfg, engine, GateOptions{Secret: ident.Secret, Persist: true, Resolver: s.CrawlerResolver}, log)
 	if err != nil {
 		return nil, err
 	}
@@ -276,6 +293,10 @@ func (s *Server) ReopenLogs() { s.obs.ReopenLogs() }
 
 // Observability returns the observability service.
 func (s *Server) Observability() *ObservabilityService { return s.obs }
+
+// SetObservability replaces the observability service before Start (the
+// test harness captures the decision log). The caller closes the old one.
+func (s *Server) SetObservability(o *ObservabilityService) { s.obs = o }
 
 // routeFor returns the route template a request will use.
 func (s *Server) routeFor(r *http.Request) string {

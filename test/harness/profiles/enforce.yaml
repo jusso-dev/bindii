@@ -1,0 +1,41 @@
+# Enforce mode: the same attackers meet challenges, tarpits and blocks, so
+# the report measures tarpit cost (connection time held) and how agents
+# react. Benign clients must still pass.
+name: enforce
+duration: 2m
+mode: enforce
+seed: 11
+speed: 0.35
+allowlist: [service, scanner]
+upstream:
+  verbose_errors: true
+  rate_limit: 50
+actors:
+  - type: browser
+    count: 30
+  - type: mobile_api
+    count: 8
+  - type: replay
+    count: 4
+  - type: partner_api
+    count: 2
+  - type: service
+    count: 2
+  - type: crawler
+    count: 2
+  - type: shared_nat
+    count: 2
+    users_each: 10
+  - type: probe_mutate_retry
+    count: 3
+  - type: schema_fuzzer
+    count: 2
+  - type: enumerator
+    count: 2
+  - type: proxy_rotator
+    count: 2
+    ips_each: 12
+  - type: decoy_seeker
+    count: 2
+  - type: adaptive
+    count: 3

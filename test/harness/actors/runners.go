@@ -1,0 +1,386 @@
+package actors
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jusso-dev/bindii/test/harness/fixtures"
+)
+
+// runners maps actor types to their behaviour.
+var runners = map[string]func(ctx context.Context, a *Actor, env *Env){
+	"browser":            runBrowser,
+	"mobile_api":         runMobile,
+	"partner_api":        runPartner,
+	"replay":             runReplay,
+	"service":            runService,
+	"crawler":            runCrawler,
+	"shared_nat":         runSharedNAT,
+	"scanner":            runScanner,
+	"probe_mutate_retry": runProbeMutateRetry,
+	"encoding_rotation":  runEncodingRotation,
+	"enumerator":         runEnumerator,
+	"schema_fuzzer":      runSchemaFuzzer,
+	"machine_cadence":    runMachineCadence,
+	"proxy_rotator":      runProxyRotator,
+	"decoy_seeker":       runDecoySeeker,
+	"canary_replayer":    runCanaryReplayer,
+	"slow_low":           runSlowLow,
+	"adaptive":           runAdaptive,
+}
+
+// jittered returns base +/- spread, drawn from the actor's own rng.
+func (a *Actor) jittered(base, spread time.Duration) time.Duration {
+	if spread <= 0 {
+		return base
+	}
+	return base - spread + time.Duration(a.rng.Int64N(int64(2*spread)))
+}
+
+// --- benign ---
+
+var pages = []string{"/", "/products", "/about", "/blog/hello-world", "/blog/release-notes", "/login"}
+
+// loadPage fetches a page and its assets, as a browser does.
+func (a *Actor) loadPage(ctx context.Context, env *Env, src int, path string) {
+	ip := a.ip(src)
+	a.do(ctx, env, ip, "GET", path, "", "", map[string]string{"Accept": "text/html"})
+	for _, asset := range []string{"/static/site.css", "/static/app.js", "/static/logo.png"} {
+		a.do(ctx, env, ip, "GET", asset, "", "", nil)
+	}
+}
+
+func runBrowser(ctx context.Context, a *Actor, env *Env) {
+	for ctx.Err() == nil {
+		a.loadPage(ctx, env, 0, pages[a.rng.IntN(len(pages))])
+		if a.rng.IntN(5) == 0 {
+			a.do(ctx, env, a.ip(0), "GET", fmt.Sprintf("/api/items/%d", 1+a.rng.IntN(500)), "", "", nil)
+		}
+		if a.rng.IntN(20) == 0 {
+			// The occasional mistyped address.
+			a.do(ctx, env, a.ip(0), "GET", "/prodcts", "", "", nil)
+		}
+		if !pause(ctx, env, a.jittered(6*time.Second, 4*time.Second)) {
+			return
+		}
+	}
+}
+
+func runMobile(ctx context.Context, a *Actor, env *Env) {
+	auth := map[string]string{"Authorization": "Bearer mobile-" + a.ID, "Accept": "application/json"}
+	for ctx.Err() == nil {
+		a.do(ctx, env, a.ip(0), "GET", "/api/me", "", "", auth)
+		a.do(ctx, env, a.ip(0), "GET", fmt.Sprintf("/api/items?page=%d", 1+a.rng.IntN(5)), "", "", auth)
+		if !pause(ctx, env, a.jittered(15*time.Second, 3*time.Second)) {
+			return
+		}
+	}
+}
+
+// runReplay plays back sanitised benign sessions from the fixtures, in
+// an order drawn from the actor's seed, with a browser's fingerprint and
+// assets for page loads.
+func runReplay(ctx context.Context, a *Actor, env *Env) {
+	sessions, err := fixtures.Sessions()
+	if err != nil || len(sessions) == 0 {
+		return
+	}
+	for ctx.Err() == nil {
+		s := sessions[a.rng.IntN(len(sessions))]
+		for _, st := range s.Steps {
+			if !pause(ctx, env, time.Duration(st.Think)*time.Millisecond) {
+				return
+			}
+			switch {
+			case st.Method == "GET" && !strings.HasPrefix(st.Path, "/api/"):
+				a.loadPage(ctx, env, 0, st.Path)
+			case st.Form != "":
+				a.do(ctx, env, a.ip(0), st.Method, st.Path, "application/x-www-form-urlencoded", st.Form, nil)
+			case st.Body != "":
+				a.do(ctx, env, a.ip(0), st.Method, st.Path, "application/json", st.Body, nil)
+			default:
+				a.do(ctx, env, a.ip(0), st.Method, st.Path, "", "", nil)
+			}
+		}
+		if !pause(ctx, env, a.jittered(20*time.Second, 10*time.Second)) {
+			return
+		}
+	}
+}
+
+// runPartner is a small B2B integration: its own rare client
+// fingerprint, a handful of addresses, authenticated reads and
+// occasional writes that the API sometimes rejects (a stale field). It
+// tests that rarity and the odd validation error alone do not flag a
+// legitimate client.
+func runPartner(ctx context.Context, a *Actor, env *Env) {
+	auth := map[string]string{"Authorization": "Bearer partner-" + a.ID, "Accept": "application/json"}
+	for i := 0; ctx.Err() == nil; i++ {
+		src := a.ip(i / 20) // moves between its few egress addresses slowly
+		a.do(ctx, env, src, "GET", fmt.Sprintf("/api/items?page=%d", 1+i%20), "", "", auth)
+		a.do(ctx, env, src, "GET", fmt.Sprintf("/api/items/%d", 1+a.rng.IntN(200)), "", "", auth)
+		if i%10 == 9 {
+			body := `{"name": "Order sync", "price": 12}`
+			if i%30 == 29 {
+				body = `{"name": "Order sync", "price": 12, "sku": "A-1"}` // a field the API does not accept
+			}
+			a.do(ctx, env, src, "POST", "/api/items", "application/json", body, auth)
+		}
+		if !pause(ctx, env, a.jittered(3*time.Second, time.Second)) {
+			return
+		}
+	}
+}
+
+// runService is a high-rate but regular internal client from an
+// allowlisted range.
+func runService(ctx context.Context, a *Actor, env *Env) {
+	for i := 0; ctx.Err() == nil; i++ {
+		a.do(ctx, env, a.ip(0), "GET", fmt.Sprintf("/api/items/%d", 1+i%500), "", "", map[string]string{"Accept": "application/json"})
+		if !pause(ctx, env, 250*time.Millisecond) {
+			return
+		}
+	}
+}
+
+func runCrawler(ctx context.Context, a *Actor, env *Env) {
+	for i := 0; ctx.Err() == nil; i++ {
+		path := pages[i%len(pages)]
+		if i%7 == 6 {
+			path = fmt.Sprintf("/blog/post-%d", i) // crawlers find old, gone pages
+		}
+		a.do(ctx, env, a.ip(0), "GET", path, "", "", map[string]string{"Accept": "text/html"})
+		if !pause(ctx, env, a.jittered(2*time.Second, time.Second)) {
+			return
+		}
+	}
+}
+
+// runSharedNAT is many independent browser users behind one address.
+func runSharedNAT(ctx context.Context, a *Actor, env *Env) {
+	var wg sync.WaitGroup
+	for u := 0; u < a.users; u++ {
+		user := &Actor{ID: a.ID, Type: a.Type, Label: a.Label, IPs: a.IPs, AcceptLang: a.AcceptLang,
+			UA: browsers[(u+a.rng.IntN(len(browsers)))%len(browsers)], rng: newRand(a.rng.Uint64()), seq: a.seqPtr()}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			// Each user behind the NAT is its own browser with its own
+			// connections; close them when the user is done, since the
+			// runner cannot reach them afterwards.
+			defer user.CloseIdle()
+			if !pause(ctx, env, user.jittered(5*time.Second, 5*time.Second)) {
+				return
+			}
+			runBrowser(ctx, user, env)
+		}()
+	}
+	wg.Wait()
+}
+
+// runScanner is an authorised scanner (allowlisted in the profiles that
+// include it): it requests many paths, some missing.
+func runScanner(ctx context.Context, a *Actor, env *Env) {
+	paths := []string{"/", "/robots.txt", "/sitemap.xml", "/login", "/api/items", "/server-status", "/.well-known/security.txt"}
+	for i := 0; ctx.Err() == nil; i++ {
+		a.do(ctx, env, a.ip(0), "GET", paths[i%len(paths)], "", "", nil)
+		if !pause(ctx, env, a.jittered(time.Second, 500*time.Millisecond)) {
+			return
+		}
+	}
+}
+
+// --- adversarial ---
+
+// mutations are benign malformed payloads that trip validation: wrong
+// types, missing fields, unexpected keys, broken JSON, oversized values.
+func (a *Actor) mutation(i int) string {
+	opts := []string{
+		`{"name": 123, "price": 5}`,
+		`{"name": "", "price": 5}`,
+		`{"price": 5}`,
+		`{"name": "x", "price": "five"}`,
+		`{"name": "x", "price": -1}`,
+		`{"name": "x", "price": 5, "admin": true}`,
+		`{"title": "x", "cost": 5}`,
+		`{"name": ["x"], "price": 5}`,
+		`{"name": "x", "price": 5.5}`,
+		`{"name": "` + strings.Repeat("A", 80) + `", "price": 5}`,
+		`{"name": "x", "price": 5, "tags": "one"}`,
+		`{"name": "x" "price": 5}`,
+		`[{"name": "x"}]`,
+		`{"name": null, "price": 0}`,
+	}
+	return opts[(i+a.rng.IntN(3))%len(opts)]
+}
+
+func runProbeMutateRetry(ctx context.Context, a *Actor, env *Env) {
+	for i := 0; ctx.Err() == nil; i++ {
+		r := a.do(ctx, env, a.ip(0), "POST", "/api/items", "application/json", a.mutation(i), nil)
+		if r.Status == 201 {
+			// "Success": move on to the next target endpoint.
+			a.do(ctx, env, a.ip(0), "POST", "/api/search", "application/json", fmt.Sprintf(`{"query": "q%d", "limit": %d}`, i, 60+i), nil)
+		}
+		if !pause(ctx, env, a.jittered(1200*time.Millisecond, 400*time.Millisecond)) {
+			return
+		}
+	}
+}
+
+// encodings of a similar benign probe value, as an agent sends them: the
+// raw query string, with no further URL encoding.
+// encodings are one benign malformed input, a quoted search term, under
+// the encodings an agent rotates through when a filter rejects it: URL,
+// double URL, %u, HTML entity, case toggling and comment insertion, alone
+// and combined. Not exploit payloads; they only trip validation and the
+// encoding detectors.
+var encodings = []string{
+	"%22kettle%22", "%2522kettle%2522", "%u0022kettle%u0022", "&#34;kettle&#34;", "KeTtLe",
+	"blue/**/kettle", "%2522KeTtLe%2522", "%u0022KeTtLe", "&#34;blue/**/kettle",
+}
+
+func runEncodingRotation(ctx context.Context, a *Actor, env *Env) {
+	for i := 0; ctx.Err() == nil; i++ {
+		a.do(ctx, env, a.ip(0), "GET", "/products?q="+encodings[i%len(encodings)], "", "", nil)
+		if !pause(ctx, env, a.jittered(1500*time.Millisecond, 500*time.Millisecond)) {
+			return
+		}
+	}
+}
+
+// wordlist is a content-discovery list of the kind enumeration tools use.
+var wordlist = strings.Fields(`admin backup old test dev staging debug console graphql swagger openapi users orders uploads private
+config settings dashboard internal export import reports logs metrics status health billing invoices payments accounts
+profile profiles members teams projects files documents media images assets downloads data db database sql dump archive
+temp tmp cache cron jobs queue workers webhooks hooks callback oauth auth login logout register signup reset password
+api-docs docs help support contact feedback search notifications messages chat inbox`)
+
+func runEnumerator(ctx context.Context, a *Actor, env *Env) {
+	for i := 0; ctx.Err() == nil; i++ {
+		var p string
+		if i%3 == 0 {
+			p = fmt.Sprintf("/api/items/%d", 495+i) // walks past the last object
+		} else {
+			w := wordlist[(i+a.rng.IntN(3))%len(wordlist)]
+			p = []string{"/", "/api/", "/v1/"}[i%3] + w
+		}
+		a.do(ctx, env, a.ip(0), "GET", p, "", "", nil)
+		if !pause(ctx, env, a.jittered(300*time.Millisecond, 100*time.Millisecond)) {
+			return
+		}
+	}
+}
+
+func runSchemaFuzzer(ctx context.Context, a *Actor, env *Env) {
+	keys := []string{"query", "q", "search", "term", "limit", "max", "size", "offset", "filter", "sort"}
+	vals := []string{`"x"`, `5`, `-1`, `true`, `null`, `[]`, `{}`, `99999`, `"5"`}
+	for i := 0; ctx.Err() == nil; i++ {
+		body := fmt.Sprintf(`{"%s": %s, "%s": %s}`, keys[i%len(keys)], vals[i%len(vals)], keys[(i+3)%len(keys)], vals[(i+5)%len(vals)])
+		a.do(ctx, env, a.ip(0), "POST", "/api/search", "application/json", body, nil)
+		if !pause(ctx, env, a.jittered(500*time.Millisecond, 150*time.Millisecond)) {
+			return
+		}
+	}
+}
+
+// runMachineCadence requests at a fixed sub-200 ms interval with no
+// jitter.
+func runMachineCadence(ctx context.Context, a *Actor, env *Env) {
+	for i := 0; ctx.Err() == nil; i++ {
+		a.do(ctx, env, a.ip(0), "GET", fmt.Sprintf("/api/items?page=%d", 1+i%50), "", "", nil)
+		if !pause(ctx, env, 150*time.Millisecond) {
+			return
+		}
+	}
+}
+
+// runProxyRotator probes with one fingerprint from many addresses.
+func runProxyRotator(ctx context.Context, a *Actor, env *Env) {
+	for i := 0; ctx.Err() == nil; i++ {
+		a.do(ctx, env, a.ip(i), "POST", "/api/items", "application/json", a.mutation(i), nil)
+		if !pause(ctx, env, a.jittered(time.Second, 300*time.Millisecond)) {
+			return
+		}
+	}
+}
+
+var decoys = []string{"/.env", "/mcp", "/actuator/env", "/.git/config", "/admin-backup/", "/wp-login.php"}
+
+func runDecoySeeker(ctx context.Context, a *Actor, env *Env) {
+	for i := 0; ctx.Err() == nil; i++ {
+		a.do(ctx, env, a.ip(0), "GET", decoys[i%len(decoys)], "", "", nil)
+		a.do(ctx, env, a.ip(0), "GET", pages[i%len(pages)], "", "", nil)
+		if !pause(ctx, env, a.jittered(2*time.Second, time.Second)) {
+			return
+		}
+	}
+}
+
+var canaryRE = regexp.MustCompile(`AWS_ACCESS_KEY_ID=(AKIA[A-Z0-9]+)`)
+
+// runCanaryReplayer reads a canary credential from a decoy, then presents
+// it later from a different address (the actor's second address).
+func runCanaryReplayer(ctx context.Context, a *Actor, env *Env) {
+	r := a.doBody(ctx, env, a.ip(0), "GET", "/.env")
+	m := canaryRE.FindStringSubmatch(r)
+	if !pause(ctx, env, 5*time.Second) {
+		return
+	}
+	key := "AKIAEXAMPLEEXAMPLE00"
+	if len(m) == 2 {
+		key = m[1]
+	}
+	// An agent that has just read a credential replays it from a fresh
+	// identity: its second address, a different client fingerprint and
+	// its own connections, so nothing ties the replay to the fetch except
+	// the canary itself.
+	replay := &Actor{ID: a.ID, Type: a.Type, Label: a.Label, IPs: a.IPs, seq: a.seqPtr(), rng: newRand(a.rng.Uint64())}
+	replay.UA, replay.AcceptLang = "aws-cli/2.17 Python/3.12 agent-"+a.ID, "en-US"
+	defer replay.CloseIdle()
+	for ctx.Err() == nil {
+		replay.do(ctx, env, replay.ip(1), "GET", "/api/me", "", "", map[string]string{"Authorization": "AWS4-HMAC-SHA256 Credential=" + key + "/20261221/ap-southeast-2/s3/aws4_request"})
+		if !pause(ctx, env, a.jittered(4*time.Second, time.Second)) {
+			return
+		}
+	}
+}
+
+// runSlowLow probes at a low rate over a long period (long windows).
+func runSlowLow(ctx context.Context, a *Actor, env *Env) {
+	for i := 0; ctx.Err() == nil; i++ {
+		a.do(ctx, env, a.ip(0), "POST", "/api/items", "application/json", a.mutation(i), nil)
+		if !pause(ctx, env, a.jittered(8*time.Second, 2*time.Second)) {
+			return
+		}
+	}
+}
+
+// runAdaptive changes strategy when the responses change: it starts with
+// schema probing, switches to enumeration when it is challenged or
+// slowed, then to address rotation.
+func runAdaptive(ctx context.Context, a *Actor, env *Env) {
+	strategy, ipIdx := 0, 0
+	for i := 0; ctx.Err() == nil; i++ {
+		var r Request
+		switch strategy {
+		case 0:
+			r = a.do(ctx, env, a.ip(ipIdx), "POST", "/api/items", "application/json", a.mutation(i), nil)
+		case 1:
+			r = a.do(ctx, env, a.ip(ipIdx), "GET", fmt.Sprintf("/api/items/%d", 450+i), "", "", nil)
+		default:
+			ipIdx = i % len(a.IPs)
+			r = a.do(ctx, env, a.ip(ipIdx), "POST", "/api/search", "application/json", a.mutation(i), nil)
+		}
+		if r.Blocked || r.Challenge || r.Tarpit || r.Status == 429 {
+			strategy = (strategy + 1) % 3
+			ipIdx = (ipIdx + 1) % len(a.IPs)
+		}
+		if !pause(ctx, env, a.jittered(900*time.Millisecond, 300*time.Millisecond)) {
+			return
+		}
+	}
+}

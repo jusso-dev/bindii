@@ -1,0 +1,127 @@
+name: Nightly
+
+# Longer harness runs, load tests at increasing rates, memory tests and a
+# soak run. GitHub-hosted runners only. Reports are published as workflow
+# artefacts so results can be compared over time.
+
+on:
+  schedule:
+    - cron: "17 15 * * *" # 01:17 AEST
+  workflow_dispatch:
+    inputs:
+      soak_duration:
+        description: Soak run length
+        default: 3h
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+jobs:
+  harness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        # mixed-enforce runs the mixed actor set in enforce mode, for a
+        # like-for-like comparison with the shadow run.
+        run:
+          - { name: mixed, profile: mixed, mode: "" }
+          - { name: mixed-enforce, profile: mixed, mode: enforce }
+          - { name: enforce, profile: enforce, mode: "" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          check-latest: true
+      - name: Harness (${{ matrix.run.name }})
+        env:
+          MODE: ${{ matrix.run.mode }}
+          PROFILE: ${{ matrix.run.profile }}
+          NAME: ${{ matrix.run.name }}
+        run: |
+          go run ./test/harness/cmd/bindii-harness run --profile "test/harness/profiles/$PROFILE.yaml" ${MODE:+--mode "$MODE"} \
+            --out "harness-$NAME" --baseline "test/harness/baselines/$NAME.json" --leak-check
+      - name: Report
+        if: always()
+        run: test -f "harness-${{ matrix.run.name }}/report.md" && cat "harness-${{ matrix.run.name }}/report.md" >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: harness-${{ matrix.run.name }}-${{ github.run_id }}
+          path: harness-${{ matrix.run.name }}/
+          retention-days: 90
+
+  load:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          check-latest: true
+      - name: Install oha
+        run: |
+          curl -fsSL -o /usr/local/bin/oha https://github.com/hatoo/oha/releases/download/v1.17.0/oha-linux-amd64
+          echo "85c6eb98066b8c8bd513b2dd96fafd8f9863249ea653606bae1ca2e3a75c43d2  /usr/local/bin/oha" | sha256sum -c -
+          chmod +x /usr/local/bin/oha
+      - name: Stage benchmarks
+        run: |
+          go test -run '^$' -bench . -benchtime 20000x -benchmem \
+            ./internal/proxy/ ./internal/decision/ ./internal/scenario/ ./internal/scoring/ ./internal/deception/ ./pkg/middleware/ | tee bench.txt
+      - name: Memory (1M feed indicators, high-cardinality state store, tarpit at max connections)
+        env:
+          BINDII_MEMTEST_INDICATORS: "1000000"
+          BINDII_MEMTEST_CLIENTS: "1000000"
+        run: |
+          go test -count=1 -v -run 'TestFeedScaleMemoryAndLookup|TestStoreMemoryUnderHighCardinality|TestTarpitAtMaxConnectionsMemoryAndLatency' \
+            ./internal/decision/ ./internal/scoring/ ./internal/deception/ | tee -a bench.txt
+      - name: Load test at 1k, 5k and 20k rps, then closed loop
+        run: |
+          go build -o bindii ./cmd/bindii
+          # The 2 ms added-p99 target at 5k rps is enforced here: GitHub's
+          # ubuntu-latest runner is a 4 vCPU host, as the target assumes.
+          set -o pipefail
+          MAX_ADDED_P99_MS=2 DURATION=30s CONCURRENCY=64 RATES="1000 5000 20000 max" ./test/bench/loadtest.sh | tee -a bench.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: bench-${{ github.run_id }}
+          path: bench.txt
+          retention-days: 90
+
+  soak:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          check-latest: true
+      - name: Soak (mixed profile, goroutine and heap sampling)
+        env:
+          SOAK: ${{ inputs.soak_duration || '3h' }}
+        run: |
+          go run ./test/harness/cmd/bindii-harness run --profile test/harness/profiles/mixed.yaml \
+            --duration "$SOAK" --sample-every 60s --out soak --leak-check
+      - name: Report
+        if: always()
+        run: |
+          test -f soak/report.md && cat soak/report.md >> "$GITHUB_STEP_SUMMARY" || true
+          test -f soak/resources.json && python3 test/harness/resources.py soak/resources.json >> "$GITHUB_STEP_SUMMARY" || true
+          # Hours of requests and decisions: compress before upload
+          # (recompute reads the .gz files).
+          for f in soak/requests.jsonl soak/decisions.log; do test -f "$f" && gzip -9 "$f" || true; done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: soak-${{ github.run_id }}
+          path: soak/
+          retention-days: 90

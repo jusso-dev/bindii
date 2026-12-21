@@ -588,3 +588,13 @@ func TestProbeCatchAllAndServerErrors(t *testing.T) {
 		t.Fatalf("5xx must be inconclusive, not served: %+v", res)
 	}
 }
+
+func BenchmarkDecoyMatch(b *testing.B) {
+	m := NewMatcher(defaultDecoys())
+	paths := []string{"/api/items/42", "/static/app.js", "/.env", "/wp-login.php", "/products?page=2"}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = m.Match(paths[i%len(paths)], "GET")
+	}
+}

@@ -108,6 +108,30 @@ jobs:
           go test -c -tags integration -o integration.test ./test/integration/
           sudo CI=true ./integration.test -test.v -test.count=1
 
+  harness:
+    # Short adversarial harness run (ci profile, about two minutes)
+    # against an in-process Bindii; fails on a recall or false-positive
+    # regression against the stored baseline, or on a goroutine leak.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          check-latest: true
+      - name: Harness (ci profile)
+        run: |
+          go run ./test/harness/cmd/bindii-harness run --profile test/harness/profiles/ci.yaml \
+            --out harness-report --baseline test/harness/baselines/ci.json --leak-check
+      - name: Report
+        if: always()
+        run: test -f harness-report/report.md && cat harness-report/report.md >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: harness-ci
+          path: harness-report/
+
   goreleaser-snapshot:
     runs-on: ubuntu-latest
     steps:
@@ -144,7 +168,7 @@ jobs:
       - name: Load test (added latency under concurrency)
         run: |
           go build -o bindii ./cmd/bindii
-          ./test/bench/loadtest.sh | tee -a bench.txt
+          RATES="1000 5000" ./test/bench/loadtest.sh | tee -a bench.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bench
