@@ -92,6 +92,16 @@ func TestShortRun(t *testing.T) {
 	if r.PopulationActors == 0 || r.PopulationFlagged != 0 {
 		t.Fatalf("population: %d flagged of %d", r.PopulationFlagged, r.PopulationActors)
 	}
+	// Inspection overruns are counted from the in-process engine.
+	if r.InspectedRequests == 0 {
+		t.Fatal("inspected requests not reported")
+	}
+	// A bad inspection budget is refused.
+	bad := *p
+	bad.InspectionBudget = "soon"
+	if _, err := Execute(ctx, &bad, Options{}); err == nil {
+		t.Fatal("bad inspection_budget accepted")
+	}
 	// A bad mode override is refused.
 	if _, err := Execute(ctx, p, Options{Mode: "loud"}); err == nil {
 		t.Fatal("bad mode accepted")

@@ -176,11 +176,15 @@ type Report struct {
 	CanaryReplayStopped  int `json:"canary_replay_stopped"`
 	// The background population (popular fingerprints kept common through
 	// the run) is benign too; any detection on it is a false positive.
-	PopulationActors  int             `json:"population_actors"`
-	PopulationFlagged int             `json:"population_flagged"`
-	Types             []TypeStats     `json:"types"`
-	Scenarios         []ScenarioStats `json:"scenarios"`
-	Actors            []ActorResult   `json:"actors"`
+	// Inspection overruns of the in-process Bindii: requests whose
+	// detection was dropped because inspection exceeded its budget.
+	InspectedRequests        uint64          `json:"inspected_requests,omitempty"`
+	InspectionBudgetExceeded uint64          `json:"inspection_budget_exceeded,omitempty"`
+	PopulationActors         int             `json:"population_actors"`
+	PopulationFlagged        int             `json:"population_flagged"`
+	Types                    []TypeStats     `json:"types"`
+	Scenarios                []ScenarioStats `json:"scenarios"`
+	Actors                   []ActorResult   `json:"actors"`
 }
 
 // PopulationType is the actor type of the background population.
@@ -448,7 +452,8 @@ func (r *Report) WriteMarkdown(w io.Writer) error {
 	if r.Mode != "shadow" {
 		fmt.Fprintf(&b, "| Canary replays stopped on arrival (any decision) | %d of %d |\n", r.CanaryReplayStopped, r.CanaryReplayers)
 	}
-	fmt.Fprintf(&b, "| Background population flagged | %d of %d |\n\n", r.PopulationFlagged, r.PopulationActors)
+	fmt.Fprintf(&b, "| Background population flagged | %d of %d |\n", r.PopulationFlagged, r.PopulationActors)
+	fmt.Fprintf(&b, "| Inspection budget overruns (detection dropped, fail open) | %d of %d requests |\n\n", r.InspectionBudgetExceeded, r.InspectedRequests)
 	fmt.Fprintf(&b, "## By actor type\n\n| Type | Label | Actors | Detected | Rate | Median TTD (s) | Median requests |\n| --- | --- | --- | --- | --- | --- | --- |\n")
 	for _, t := range r.Types {
 		fmt.Fprintf(&b, "| %s | %s | %d | %d | %.1f%% | %.1f | %.0f |\n", t.Type, t.Label, t.Actors, t.Detected, t.Rate*100, t.MedianTTD, t.MedianReqTTD)

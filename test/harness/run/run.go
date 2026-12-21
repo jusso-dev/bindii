@@ -48,6 +48,15 @@ type Profile struct {
 	// Allowlist lists actor types whose addresses are allowlisted in the
 	// in-process Bindii (service clients, an authorised scanner).
 	Allowlist []string `yaml:"allowlist"`
+	// InspectionBudget overrides Bindii's inspection.budget for the
+	// in-process run (default 20ms). Bindii fails open when a request's
+	// inspection overruns its budget and drops that request's detection,
+	// including serving a decoy. With every actor starting together on a
+	// shared CI runner, the production default (1ms) is overrun often
+	// enough to make detection results depend on the runner rather than
+	// on Bindii's logic. Overruns are counted in the report. Inspection
+	// latency is measured separately (docs/benchmarks.md).
+	InspectionBudget string `yaml:"inspection_budget"`
 	// Upstream tunes the dummy app.
 	Upstream struct {
 		VerboseErrors bool `yaml:"verbose_errors"`
@@ -151,6 +160,10 @@ func localOnlyControl(_, address string, _ syscall.RawConn) error {
 // browser and app fingerprint is warmed up from: above the default
 // identity.correlation.common_threshold (50), as for any real site.
 const PopulationPerFingerprint = 60
+
+// DefaultInspectionBudget is the in-process Bindii's inspection budget
+// (see Profile.InspectionBudget).
+const DefaultInspectionBudget = 20 * time.Millisecond
 
 // BackgroundPeriod is how often each population client visits again
 // during the run: well inside the default common_window (10 minutes).
@@ -344,8 +357,9 @@ func Execute(ctx context.Context, p *Profile, o Options) (*Result, error) {
 	// Bindii: external target, or in-process with a captured decision log.
 	target := p.Target
 	var stop func()
+	var engineStats func() proxy.Stats
 	if target == "" {
-		target, stop, err = startBindii(ctx, p, acts, "http://"+upLn.Addr().String(), logBuf, o.Log)
+		target, stop, engineStats, err = startBindii(ctx, p, acts, "http://"+upLn.Addr().String(), logBuf, o.Log)
 		if err != nil {
 			return nil, err
 		}
@@ -506,6 +520,10 @@ func Execute(ctx context.Context, p *Profile, o Options) (*Result, error) {
 		}
 	}
 	rep := report.Compute(p.Name, seed, p.Mode, dur, infos, reqs, recs)
+	if engineStats != nil {
+		st := engineStats()
+		rep.InspectedRequests, rep.InspectionBudgetExceeded = st.Requests, st.BudgetExceeded
+	}
 	reqSink.Close()
 	keepSpill = true
 	return &Result{Report: rep, Actors: infos, Requests: reqs, RequestLog: reqSink.path, Records: recs, DecisionLog: logBytes,
@@ -513,10 +531,10 @@ func Execute(ctx context.Context, p *Profile, o Options) (*Result, error) {
 }
 
 // startBindii starts Bindii in-process on a loopback port.
-func startBindii(ctx context.Context, p *Profile, acts []*actors.Actor, upstreamURL string, logW io.Writer, log *slog.Logger) (string, func(), error) {
+func startBindii(ctx context.Context, p *Profile, acts []*actors.Actor, upstreamURL string, logW io.Writer, log *slog.Logger) (string, func(), func() proxy.Stats, error) {
 	dir, err := os.MkdirTemp("", "bindii-harness-")
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
 	cfg := config.Defaults()
 	cfg.Mode = p.Mode
@@ -543,6 +561,14 @@ func startBindii(ctx context.Context, p *Profile, acts []*actors.Actor, upstream
 	// period) and a tarpit short enough to measure within a run.
 	cfg.Rollout.MinShadowPeriod = 0
 	cfg.Tarpit.MaxDuration = config.Duration(8 * time.Second)
+	cfg.Inspection.Budget = config.Duration(DefaultInspectionBudget)
+	if p.InspectionBudget != "" {
+		d, err := time.ParseDuration(p.InspectionBudget)
+		if err != nil || d <= 0 {
+			return "", nil, nil, fmt.Errorf("inspection_budget %q: must be a positive duration", p.InspectionBudget)
+		}
+		cfg.Inspection.Budget = config.Duration(d)
+	}
 	allow := map[string]bool{}
 	for _, t := range p.Allowlist {
 		allow[t] = true
@@ -557,7 +583,7 @@ func startBindii(ctx context.Context, p *Profile, acts []*actors.Actor, upstream
 	snap, err := config.FromConfig(cfg)
 	if err != nil {
 		_ = os.RemoveAll(dir)
-		return "", nil, fmt.Errorf("harness Bindii configuration: %w", err)
+		return "", nil, nil, fmt.Errorf("harness Bindii configuration: %w", err)
 	}
 	engine := proxy.NewEngine(proxy.SettingsFromConfig(&cfg), log)
 	if os.Getenv("BINDII_HARNESS_DEBUG") != "" {
@@ -566,7 +592,7 @@ func startBindii(ctx context.Context, p *Profile, acts []*actors.Actor, upstream
 	srv, err := proxy.NewServerWith(config.NewStatic(snap), engine, log, proxy.ServerOptions{Version: "harness", CrawlerResolver: fakeDNS{}})
 	if err != nil {
 		_ = os.RemoveAll(dir)
-		return "", nil, err
+		return "", nil, nil, err
 	}
 	// Capture the decision log in memory.
 	if err := srv.Observability().Close(ctx); err != nil {
@@ -575,12 +601,12 @@ func startBindii(ctx context.Context, p *Profile, acts []*actors.Actor, upstream
 	obs, err := proxy.NewObservabilityService(&cfg, srv, proxy.ObservabilityOptions{Version: "harness", DecisionLogStderr: logW}, log)
 	if err != nil {
 		_ = os.RemoveAll(dir)
-		return "", nil, err
+		return "", nil, nil, err
 	}
 	srv.SetObservability(obs)
 	if err := srv.Start(ctx); err != nil {
 		_ = os.RemoveAll(dir)
-		return "", nil, err
+		return "", nil, nil, err
 	}
 	target := "http://" + srv.Addrs()[0].String()
 	// Bindii enables a decoy only once its background conflict check has
@@ -592,13 +618,13 @@ func startBindii(ctx context.Context, p *Profile, acts []*actors.Actor, upstream
 			if time.Now().After(deadline) {
 				_ = srv.Stop(context.Background())
 				_ = os.RemoveAll(dir)
-				return "", nil, errors.New("decoys were not enabled within 30s (the upstream conflict check did not complete)")
+				return "", nil, nil, errors.New("decoys were not enabled within 30s (the upstream conflict check did not complete)")
 			}
 			select {
 			case <-ctx.Done():
 				_ = srv.Stop(context.Background())
 				_ = os.RemoveAll(dir)
-				return "", nil, ctx.Err()
+				return "", nil, nil, ctx.Err()
 			case <-time.After(50 * time.Millisecond):
 			}
 		}
@@ -612,7 +638,7 @@ func startBindii(ctx context.Context, p *Profile, acts []*actors.Actor, upstream
 			_ = os.RemoveAll(dir)
 		})
 	}
-	return target, stop, nil
+	return target, stop, srv.Engine().Stats, nil
 }
 
 // decoysLive reports whether the conflict check has run: at least one

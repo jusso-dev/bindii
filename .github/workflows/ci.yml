@@ -185,7 +185,8 @@ jobs:
           sudo cp deploy/systemd/bindii.service /etc/systemd/system/bindii-analyse.service
           sudo systemctl daemon-reload
           systemd-analyze security bindii-analyse.service --no-pager | tail -1
-          score=$(systemd-analyze security bindii-analyse.service --no-pager | awk '/Overall exposure level/ {print $(NF-1)}')
+          # "-> Overall exposure level for x.service: 1.4 OK :-)": the number follows the colon.
+          score=$(systemd-analyze security bindii-analyse.service --no-pager | sed -n 's/.*Overall exposure level for [^:]*: \([0-9.]*\).*/\1/p')
           echo "exposure $score"
           awk -v s="$score" 'BEGIN { exit !(s <= 2.0) }'
 
