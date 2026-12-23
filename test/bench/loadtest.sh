@@ -8,7 +8,28 @@ RPS_DURATION=${DURATION:-15s}
 CONC=${CONCURRENCY:-32}
 work=$(mktemp -d)
 pids=()
-cleanup() { for p in "${pids[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null || true; done; rm -rf "$work"; }
+# Bindii writes its state snapshot into $work/data while it drains after
+# SIGTERM, so stop every child and wait for it to exit before removing the
+# directory; otherwise rm races with the final writes. Escalate to SIGKILL
+# after STOP_TIMEOUT seconds (above the 15 s default shutdown_timeout).
+# The script keeps its own exit status, not the cleanup's.
+STOP_TIMEOUT=${STOP_TIMEOUT:-20}
+cleanup() {
+  local rc=$? p i
+  set +e
+  for p in "${pids[@]:-}"; do [ -n "$p" ] && kill -TERM "$p" 2>/dev/null; done
+  for p in "${pids[@]:-}"; do
+    [ -n "$p" ] || continue
+    for ((i = 0; i < STOP_TIMEOUT * 10; i++)); do kill -0 "$p" 2>/dev/null || break; sleep 0.1; done
+    if kill -0 "$p" 2>/dev/null; then
+      echo "process $p did not exit within ${STOP_TIMEOUT}s, killing it" >&2
+      kill -KILL "$p" 2>/dev/null
+    fi
+    wait "$p" 2>/dev/null
+  done
+  rm -rf "$work" || echo "warning: could not remove $work" >&2
+  exit "$rc"
+}
 trap cleanup EXIT
 # Local traffic must never go through an environment proxy.
 unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy ALL_PROXY all_proxy
