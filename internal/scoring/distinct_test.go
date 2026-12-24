@@ -32,16 +32,21 @@ func TestDistinctCountsAcrossMinute(t *testing.T) {
 }
 
 // One client's keys must not push each other out, whichever shards they
-// fall into, however small the store.
-func TestSmallestStoreHoldsOneClient(t *testing.T) {
-	for range 200 { // the hash seed differs each time
-		s := NewStore(StoreOptions{})
-		c := client("198.51.100.9", "corr")
-		keys := []Key{{KeyIP, "198.51.100.9"}, {KeyCorrelation, "corr"}, {KeySession, "s"}, {KeyPrefix, "198.51.100.0/24"}}
-		s.Observe(&Event{Time: time.Now(), Client: c, Path: "/"}, keys)
-		for _, k := range keys {
-			if _, ok := s.Get(k); !ok {
-				t.Fatalf("%s key evicted by the client's others", k.Kind)
+// fall into, and a small store keeps to its limit.
+func TestSmallStoreHoldsOneClient(t *testing.T) {
+	for _, limit := range []int{1, 8, 20, 100, 1000} {
+		for range 100 { // the hash seed differs each time
+			s := NewStore(StoreOptions{MaxEntries: limit})
+			if s.Capacity() > max(limit, maxKinds) {
+				t.Fatalf("capacity %d with a limit of %d", s.Capacity(), limit)
+			}
+			c := client("198.51.100.9", "corr")
+			keys := []Key{{KeyIP, "198.51.100.9"}, {KeyCorrelation, "corr"}, {KeySession, "s"}, {KeyPrefix, "198.51.100.0/24"}}
+			s.Observe(&Event{Time: time.Now(), Client: c, Path: "/"}, keys)
+			for _, k := range keys {
+				if _, ok := s.Get(k); !ok {
+					t.Fatalf("limit %d: %s key evicted by the client's others", limit, k.Kind)
+				}
 			}
 		}
 	}

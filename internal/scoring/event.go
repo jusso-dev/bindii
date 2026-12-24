@@ -7,6 +7,7 @@ import (
 	"math/bits"
 	"net/url"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,6 +28,7 @@ const (
 	// liked. Each part has its own limit: a padded query must not push the
 	// body out of view, nor one long parameter the others.
 	maxPathText      = 32 << 10 // the proxy's header limit: padding cannot hide the end
+	maxPathParams    = 2 << 10
 	maxQueryText     = 8 << 10
 	maxQueryScan     = 256 << 10 // raw bytes a longer query is sampled from
 	maxBodyText      = 8 << 10
@@ -76,11 +78,7 @@ func (ev *Event) SetText(rawPath, rawQuery string, body []byte) {
 	ev.IsAsset = IsAssetPath(ev.Path)
 	q := sampleQuery(rawQuery)
 	ev.QueryKeys = QueryKeys(q)
-	payload := q
-	if params := pathParams(rawPath); params != "" {
-		payload = params + "&" + q // not part of Path, but a place for payloads
-	}
-	ev.PayloadSig, ev.PayloadHash = Payload(ev.Path, payload, body)
+	ev.PayloadSig, ev.PayloadHash = payload(ev.Path, pathParams(rawPath), q, body)
 	ev.Encoding = EncodingIndicators(ev.RawPath, q, body)
 	if len(q) < len(rawQuery) {
 		// The sample cuts parameters short; read the start in full too.
@@ -119,11 +117,24 @@ func sampleQuery(raw string) string {
 		part, raw, _ = strings.Cut(raw, "&")
 		parts = append(parts, part)
 	}
+	// Share the space fairly: parameters that need less than an even share
+	// are kept whole, and the longer ones split what those leave.
+	lengths := make([]int, len(parts))
+	for i, part := range parts {
+		lengths[i] = len(part)
+	}
+	slices.Sort(lengths)
+	left, share := maxQueryText-len(parts), 0
+	for i, n := range lengths {
+		if share = left / (len(parts) - i); n > share {
+			break
+		}
+		left -= n
+		share = n
+	}
 	var b strings.Builder
 	b.Grow(maxQueryText)
-	for i, part := range parts {
-		// What short parameters leave goes to the ones after them.
-		share := (maxQueryText-b.Len())/(len(parts)-i) - 1
+	for _, part := range parts {
 		b.WriteString(truncEscaped(part, share))
 		b.WriteByte('&')
 	}
@@ -273,7 +284,7 @@ func pathParams(rawPath string) string {
 		return ""
 	}
 	_, params := cleanPath(truncEscaped(rawPath, maxPathText))
-	return params[:min(len(params), maxQueryText)]
+	return params[:min(len(params), maxPathParams)]
 }
 
 func cleanPath(p string) (clean, params string) {
@@ -570,6 +581,13 @@ func normToken(t string) string {
 // Hamming distance measures how different two payloads are. hash is exact:
 // any other change gives a new value, for distinct counting.
 func Payload(normPath, rawQuery string, body []byte) (sig, hash uint64) {
+	return payload(normPath, "", rawQuery, body)
+}
+
+// payload is Payload with the path parameters that Path leaves out. They
+// have a section and limits of their own, like the query and the body, so
+// that filling one does not push out another.
+func payload(normPath, params, rawQuery string, body []byte) (sig, hash uint64) {
 	var v [64]int32
 	add := func(prefix, tok string, weight int32) {
 		x := fnvString(fnvString(fnvOffset, prefix), tok)
@@ -579,6 +597,14 @@ func Payload(normPath, rawQuery string, body []byte) (sig, hash uint64) {
 	}
 	add("p:", normPath, 2)
 	hash = fnvString(fnvOffset, normPath)
+	if params != "" {
+		hash = fnvByte(hash, 2)
+		for _, t := range tokens(params) {
+			t = normToken(t)
+			add("m:", t, 1)
+			hash = fnvString(fnvByte(hash, 0), t)
+		}
+	}
 	q := truncEscaped(rawQuery, maxQueryText)
 	if dq, err := url.QueryUnescape(q); err == nil {
 		q = dq

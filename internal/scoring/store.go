@@ -580,6 +580,9 @@ type entry struct {
 	w   Window
 }
 
+// defaultEntries is the size of a store with no limit configured.
+const defaultEntries = 10000
+
 // NewStore returns a store bounded by both MaxEntries and MaxMemory.
 func NewStore(o StoreOptions) *MemStore {
 	if o.Shards <= 0 {
@@ -591,11 +594,14 @@ func NewStore(o StoreOptions) *MemStore {
 			limit = byMem
 		}
 	}
-	if limit < o.Shards*maxKinds {
-		// Room in every shard for all keys of one client, or they would evict
-		// each other when they fall into the same one.
-		limit = o.Shards * maxKinds
+	if o.MaxEntries <= 0 && o.MaxMemory <= 0 {
+		limit = defaultEntries
 	}
+	// Every shard needs room for all keys of one client, or they would evict
+	// each other when they fall into the same one. A small store therefore
+	// has fewer shards, not more entries than it was given.
+	limit = max(limit, maxKinds)
+	o.Shards = min(o.Shards, limit/maxKinds)
 	if o.IdleTTL <= 0 {
 		o.IdleTTL = 30 * time.Minute
 	}

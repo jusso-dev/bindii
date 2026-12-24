@@ -142,6 +142,9 @@ type Firewall struct {
 	stale   bool
 	timer   *time.Timer
 	stopped bool
+	// life ends on Stop; every update runs under it.
+	life context.Context
+	end  context.CancelFunc
 }
 
 // firewallRetry is how soon a failed update is tried again.
@@ -154,7 +157,8 @@ type held struct {
 
 // NewFirewall returns a firewall handler.
 func NewFirewall(b Backend, allowBroad bool, log *slog.Logger) *Firewall {
-	return &Firewall{Backend: b, AllowBroad: allowBroad, Log: log, Now: time.Now, byID: map[int64]held{}, applied: map[netip.Prefix]time.Time{}}
+	life, end := context.WithCancel(context.Background())
+	return &Firewall{Backend: b, AllowBroad: allowBroad, Log: log, Now: time.Now, byID: map[int64]held{}, applied: map[netip.Prefix]time.Time{}, life: life, end: end}
 }
 
 // desired collapses the held decisions into non-overlapping elements: a
@@ -295,9 +299,10 @@ func (f *Firewall) armLocked(applied map[netip.Prefix]time.Time) {
 	f.scheduleLocked(max(next.Sub(f.Now())-2*time.Second, time.Second))
 }
 
-// Stop waits for an update under way and makes no more on its own. Call it
-// before removing the backend's sets, which an update would create again.
+// Stop interrupts an update under way and prevents any more. Call it before
+// removing the backend's sets, which an update would create again.
 func (f *Firewall) Stop() {
+	f.end()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.stopped = true
@@ -314,7 +319,7 @@ func (f *Firewall) scheduleLocked(in time.Duration) {
 		return
 	}
 	f.timer = time.AfterFunc(in, func() {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		ctx, cancel := context.WithTimeout(f.life, time.Minute)
 		defer cancel()
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -354,7 +359,7 @@ func (f *Firewall) accept(d client.Decision) (Element, bool) {
 
 // Snapshot implements client.Handler: flush and reload.
 func (f *Firewall) Snapshot(ds []client.Decision) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(f.life, 2*time.Minute)
 	defer cancel()
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -373,7 +378,7 @@ func (f *Firewall) Snapshot(ds []client.Decision) {
 
 // Apply implements client.Handler.
 func (f *Firewall) Apply(added []client.Decision, deleted []client.Deleted) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	ctx, cancel := context.WithTimeout(f.life, time.Minute)
 	defer cancel()
 	f.mu.Lock()
 	defer f.mu.Unlock()

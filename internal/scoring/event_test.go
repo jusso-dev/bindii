@@ -99,6 +99,27 @@ func TestPaddingDoesNotHideTheRest(t *testing.T) {
 	}
 }
 
+// Whatever fills one part, a change in another gives another PayloadHash.
+// (PayloadSig is a majority vote of the tokens, so enough constant filler
+// keeps it where it is. The detectors count distinct hashes too.)
+func TestFillerDoesNotHideMutations(t *testing.T) {
+	many := strings.Repeat("&a", 254)
+	for name, c := range map[string][2]string{ // path and query, with %s for the payload
+		"path parameters":         {"/items;" + strings.Repeat("a,", 1000), "q=%s"},
+		"a long query parameter":  {"/items", "q=%s&z=" + strings.Repeat("A", 20<<10)},
+		"many parameters":         {"/items", "q=" + "xx%s" + many + "&z=" + strings.Repeat("A", 20<<10)},
+		"a long parameter before": {"/items", "z=" + strings.Repeat("A", 20<<10) + "&q=%s"},
+		"a query":                 {"/items;id=%s", "z=" + strings.Repeat("A,", 10<<10)},
+	} {
+		fill := func(p string) Event {
+			return text(strings.Replace(c[0], "%s", p, 1), strings.Replace(c[1], "%s", p, 1), "")
+		}
+		if one, two := fill("UNION-SELECT"), fill("SLEEP-CALL"); one.PayloadHash == two.PayloadHash {
+			t.Errorf("%s hides the payload", name)
+		}
+	}
+}
+
 // A long query is sampled, but its start is still read in full.
 func TestLongQuerySampling(t *testing.T) {
 	inside := text("/s", "q="+strings.Repeat("a", 600)+"../../etc/passwd&x="+strings.Repeat("b", 9<<10), "")
