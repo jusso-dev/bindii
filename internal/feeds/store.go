@@ -43,8 +43,11 @@ const (
 
 // SourceState is persisted per source.
 type SourceState struct {
-	Current     string    `json:"current,omitempty"`
-	Previous    []string  `json:"previous,omitempty"` // most recent first
+	Current  string   `json:"current,omitempty"`
+	Previous []string `json:"previous,omitempty"` // most recent first
+	// Live is the version that enforces while Current is staged; empty when
+	// none did.
+	Live        string    `json:"live,omitempty"`
 	Phase       Phase     `json:"phase,omitempty"`
 	StagedAt    time.Time `json:"staged_at,omitzero"`
 	ActivatedAt time.Time `json:"activated_at,omitzero"`

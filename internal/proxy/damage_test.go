@@ -3,10 +3,13 @@ package proxy
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -16,6 +19,8 @@ import (
 
 	"github.com/jusso-dev/bindii/internal/config"
 	"github.com/jusso-dev/bindii/internal/decision"
+	"github.com/jusso-dev/bindii/internal/feeds"
+	"github.com/jusso-dev/bindii/internal/identity"
 	"github.com/jusso-dev/bindii/internal/observe"
 	"github.com/jusso-dev/bindii/internal/rollout"
 )
@@ -121,5 +126,74 @@ func TestDeactivateRemovesDecisionsOfEarlierRuns(t *testing.T) {
 	left, _ := store.Snapshot(decision.Filter{IncludeShadow: true})
 	if len(left) != 1 || left[0].Reason != FeedReasonPrefix+"kept" {
 		t.Fatalf("left: %+v", left)
+	}
+}
+
+// A feed whose state is repaired while a new version is staged must get the
+// version that was enforcing back too, not only the staged one.
+func TestRepairedStateRestoresTheLiveVersion(t *testing.T) {
+	f, store := feedService(t)
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	in, root := t.TempDir(), t.TempDir()
+	src := feeds.Source{Name: "intel", Path: in, Trusted: []feeds.PublicKey{{ID: feeds.KeyID(pub), Key: pub}},
+		Subscribe: map[feeds.IndicatorKind]bool{feeds.KindIPv4: true}}
+	publish := func(v string) {
+		t.Helper()
+		m := &feeds.Manifest{Feed: "intel", Version: v, CreatedAt: time.Now().Add(-time.Minute), ExpiresAt: time.Now().Add(24 * time.Hour)}
+		files := map[string][]byte{"indicators/ipv4.txt": []byte("203.0.113.7\n")}
+		raw, err := feeds.Build(m, files, func(m *feeds.Manifest) error { return feeds.Sign(m, priv) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		var buf bytes.Buffer
+		_ = feeds.Pack(&buf, raw, files)
+		if err := os.WriteFile(filepath.Join(in, v+".bundle.tar.zst"), buf.Bytes(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Updater.Update(context.Background(), "intel", false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	blocked := func() bool {
+		d, ok := store.Lookup(identity.Client{IP: netip.MustParseAddr("203.0.113.7")}, "")
+		return ok && !d.Shadow
+	}
+	s := feeds.Settings{Limits: feeds.DefaultLimits(), StagingPeriod: time.Hour}
+	f.Updater = feeds.NewUpdater(root, s, []feeds.Source{src}, f, nil)
+	publish("1.0.0") // enforcing
+	s.Staged = true
+	f.Updater.Apply(s, []feeds.Source{src})
+	publish("1.0.1") // staged beside it
+	if !blocked() {
+		t.Fatal("the test itself: the live version does not enforce")
+	}
+
+	path := filepath.Join(root, "intel", "state.json")
+	good, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, good[:len(good)/2], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A new process, with the decisions the database kept.
+	cfg := testDefaults()
+	f2, err := NewFeedService(&cfg, func() *decision.Store { return store }, nil, nil, FeedOptions{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f2.Updater = feeds.NewUpdater(root, s, []feeds.Source{src}, f2, nil)
+	f2.Updater.Restore()
+	if err := os.WriteFile(path, good, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		f2.Updater.Tick()
+	}
+	if st, err := f2.Updater.Store().LoadState("intel"); err != nil || st.Phase != feeds.PhaseStaged || len(st.Previous) != 1 {
+		t.Fatalf("the test itself: %+v %v", st, err)
+	}
+	if !blocked() {
+		t.Error("the state is repaired, but the live version 1.0.0 enforces nothing while 1.0.1 is staged")
 	}
 }

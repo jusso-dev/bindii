@@ -1148,3 +1148,63 @@ func TestUnreadableStateIsReported(t *testing.T) {
 		}
 	}
 }
+
+// While a version is staged, only the one that enforced when it was staged
+// may enforce. An older one must not come back because nothing is active.
+func TestStagingDoesNotReviveOldVersions(t *testing.T) {
+	for _, why := range []string{"expired", "tampered"} {
+		k := newKey(t)
+		fs := &feedServer{files: map[string][]byte{}}
+		srv := httptest.NewTLSServer(fs)
+		daemon, sink := newUpdater(t, srv, k, false)
+		daemon.settings.ExpiredGrace = time.Hour
+		now := base.Add(time.Hour)
+		daemon.now = func() time.Time { return now }
+		install := func(u *Updater, version string, expires time.Time) {
+			t.Helper()
+			m := manifest("community", version)
+			m.CreatedAt, m.ExpiresAt = now.Add(-time.Minute), expires
+			fs.publish(t, k, version, bundle(t, k, m, v1Files), nil)
+			if err := u.Update(context.Background(), "community", true); err != nil {
+				t.Fatalf("%s: %v", version, err)
+			}
+		}
+		install(daemon, "1.0.1", now.Add(1000*time.Hour))
+		install(daemon, "1.0.2", now.Add(10*time.Hour))
+		if why == "expired" {
+			now = now.Add(12 * time.Hour)
+			daemon.Tick()
+			if st, _ := daemon.store.LoadState("community"); st.Phase != PhaseExpired || st.Previous[0] != "1.0.1" {
+				t.Fatalf("control: %+v", st)
+			}
+		}
+		// The CLI stages a new version; the daemon follows the disk.
+		cli := NewUpdater(daemon.store.Root, daemon.settings, []Source{daemon.sources["community"]}, &recSink{}, nil)
+		cli.settings.Staged = true
+		cli.client, cli.now = daemon.client, daemon.now
+		install(cli, "1.0.3", now.Add(1000*time.Hour))
+		if why == "tampered" {
+			if st, _ := daemon.store.LoadState("community"); st.Live != "1.0.2" {
+				t.Fatalf("control: %+v", st)
+			}
+			file := filepath.Join(daemon.store.Root, "community", "versions", "1.0.2", "indicators", "ipv4.txt")
+			if err := os.WriteFile(file, []byte("192.0.2.1\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		sink.mu.Lock()
+		sink.acts = nil
+		sink.mu.Unlock()
+		daemon.Tick()
+		daemon.Tick()
+		for _, a := range sink.acts {
+			if !a.Shadow {
+				t.Errorf("%s: %s enforces while %s is staged", why, a.Version, "1.0.3")
+			}
+		}
+		if len(sink.acts) == 0 {
+			t.Errorf("%s: the staged version was not picked up", why)
+		}
+		srv.Close()
+	}
+}

@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -319,7 +320,7 @@ func (u *Updater) Restore() {
 			func() {
 				defer u.lock(src.Name)()
 				if cur, lerr := u.loadState(src.Name); lerr == nil && cur.Current == st.Current {
-					cur.Phase, cur.LastError = PhaseEvicted, why
+					cur.Phase, cur.Live, cur.LastError = PhaseEvicted, "", why
 					_ = u.store.SaveState(src.Name, cur)
 				}
 			}()
@@ -333,16 +334,7 @@ func (u *Updater) Restore() {
 			unlock()
 			continue // changed meanwhile (CLI): maintain applies it
 		}
-		if st.Phase == PhaseStaged && len(st.Previous) > 0 {
-			// The version that was live before staging keeps enforcing.
-			if prev, err := u.store.Read(src.Name, st.Previous[0], u.verifyOptions(src, s)); err == nil {
-				if err := u.activateQuiet(src, s, prev, false); err != nil {
-					u.log.Error("restoring the live feed version failed", "source", src.Name, "error", err.Error())
-				}
-			} else {
-				u.log.Error("previous feed version failed verification; not loading it", "source", src.Name, "version", st.Previous[0], "error", err.Error())
-			}
-		}
+		u.activateLive(src, s, st)
 		if err := u.activateQuiet(src, s, b, st.Phase == PhaseStaged); err != nil {
 			u.log.Error("restoring feed failed", "source", src.Name, "error", err.Error())
 			unlock()
@@ -357,6 +349,22 @@ func (u *Updater) Restore() {
 		}
 		u.setLive(src.Name, st.Current, st.Phase, trustOf(src, s))
 		unlock()
+	}
+}
+
+// activateLive activates the version that was live before the current one was
+// staged: it keeps enforcing.
+func (u *Updater) activateLive(src Source, s Settings, st SourceState) {
+	if st.Phase != PhaseStaged || st.Live == "" {
+		return
+	}
+	prev, err := u.store.Read(src.Name, st.Live, u.verifyOptions(src, s))
+	if err != nil {
+		u.log.Error("the live feed version failed verification; not loading it", "source", src.Name, "version", st.Live, "error", err.Error())
+		return
+	}
+	if err := u.activateQuiet(src, s, prev, false); err != nil {
+		u.log.Error("restoring the live feed version failed", "source", src.Name, "error", err.Error())
 	}
 }
 
@@ -440,19 +448,22 @@ func (u *Updater) maintain(name string) {
 			u.log.Error("feed version on disk failed verification; removing its content", "source", src.Name, "version", st.Current, "error", err.Error())
 			u.sink.Deactivate(src.Name)
 			u.clearLive(src.Name)
-			st.Phase, st.LastError = PhaseEvicted, "evicted: "+err.Error()
+			st.Phase, st.Live, st.LastError = PhaseEvicted, "", "evicted: "+err.Error()
 			_ = u.store.SaveState(src.Name, st)
 			return
 		}
-		if st.Phase == PhaseStaged && len(st.Previous) > 0 {
-			// While a version is staged the one before it is enforcing, and
-			// must pass the same checks.
-			if _, err := u.store.Read(src.Name, st.Previous[0], u.verifyOptions(src, s)); err != nil {
-				u.log.Error("the live feed version failed verification; removing its content", "source", src.Name, "version", st.Previous[0], "error", err.Error())
+		if st.Phase == PhaseStaged && st.Live != "" {
+			// It must pass the same checks as the staged one.
+			if _, err := u.store.Read(src.Name, st.Live, u.verifyOptions(src, s)); err != nil {
+				u.log.Error("the live feed version failed verification; removing its content", "source", src.Name, "version", st.Live, "error", err.Error())
 				u.sink.Deactivate(src.Name)
-				st.Previous = st.Previous[1:]
+				st.Previous = slices.DeleteFunc(st.Previous, func(v string) bool { return v == st.Live })
+				st.Live = ""
 				_ = u.store.SaveState(src.Name, st)
 			}
+		}
+		if !ok {
+			u.activateLive(src, s, st) // nothing is active: the state could not be read at start
 		}
 		// A version that changed on disk (CLI update) is reported to the
 		// breaker like any update; re-applying the same version is not. A
@@ -491,7 +502,7 @@ func (u *Updater) maintain(name string) {
 			u.log.Error("promoting feed failed", "source", src.Name, "error", err.Error())
 			return
 		}
-		st.Phase, st.ActivatedAt = PhaseActive, now
+		st.Phase, st.Live, st.ActivatedAt = PhaseActive, "", now
 		_ = u.store.SaveState(src.Name, st)
 		u.setLive(src.Name, st.Current, st.Phase, trustOf(src, s))
 		u.log.Info("feed promoted after staging", "source", src.Name, "version", st.Current)
@@ -499,7 +510,7 @@ func (u *Updater) maintain(name string) {
 	if !st.ExpiresAt.IsZero() && now.After(st.ExpiresAt) {
 		if s.ExpiredGrace > 0 && now.After(st.ExpiresAt.Add(s.ExpiredGrace)) {
 			// Persisted, so the next tick (and a restart) keeps it off.
-			st.Phase = PhaseExpired
+			st.Phase, st.Live = PhaseExpired, ""
 			_ = u.store.SaveState(src.Name, st)
 			u.sink.Deactivate(src.Name)
 			u.clearLive(src.Name)
@@ -687,6 +698,14 @@ func (u *Updater) install(src Source, s Settings, st *SourceState, b *Bundle) er
 			st.Previous = st.Previous[:keepVersions-1]
 		}
 	}
+	switch {
+	case !staged:
+		st.Live = ""
+	case st.Phase == PhaseActive:
+		st.Live = st.Current
+	case st.Phase != PhaseStaged: // expired or evicted: nothing enforces
+		st.Live = ""
+	}
 	st.Current = b.Manifest.Version
 	st.ExpiresAt = b.Manifest.ExpiresAt
 	if CompareVersions(b.Manifest.Version, st.Highest) > 0 {
@@ -842,7 +861,7 @@ func (u *Updater) rollbackLocked(src Source, s Settings, reason string) (string,
 		if err := u.store.Switch(name, prev); err != nil {
 			return "", err
 		}
-		st.Current, st.Phase, st.ActivatedAt, st.ExpiresAt = prev, PhaseActive, u.now(), b.Manifest.ExpiresAt
+		st.Current, st.Phase, st.Live, st.ActivatedAt, st.ExpiresAt = prev, PhaseActive, "", u.now(), b.Manifest.ExpiresAt
 		if err := u.store.SaveState(name, st); err != nil {
 			return "", err
 		}
@@ -853,7 +872,7 @@ func (u *Updater) rollbackLocked(src Source, s Settings, reason string) (string,
 	// Nothing to fall back to: deactivate the source entirely.
 	u.sink.Deactivate(name)
 	u.clearLive(name)
-	st.Current, st.Phase = "", ""
+	st.Current, st.Phase, st.Live = "", "", ""
 	if err := u.store.SaveState(name, st); err != nil {
 		return "", err
 	}
