@@ -185,7 +185,10 @@ func TestProxyIsTransparent(t *testing.T) {
 			rdata = ""
 		}
 		mu.Lock()
-		response = "HTTP/1.1 " + status + "\r\n" + some(answers, 7) + rhead + "\r\n" + rdata
+		// The application closes the connection after each answer and says so.
+		// If it did not, Bindii could pick the connection for the next request
+		// as it closes, and answer a DELETE, which Go does not repeat, with 502.
+		response = "HTTP/1.1 " + status + "\r\nConnection: close\r\n" + some(answers, 7) + rhead + "\r\n" + rdata
 		if r.IntN(10) == 0 {
 			response = "HTTP/1.1 103 Early Hints\r\nLink: </s.css>; rel=preload\r\n\r\n" + response
 		}
