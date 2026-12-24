@@ -126,6 +126,40 @@ jobs:
           path: internal/**/testdata/fuzz/
           retention-days: 90
 
+  models:
+    # Randomised tests that compare code with a plain model of it. CI repeats
+    # the same few seeds; these are new ones every night. A failure names its
+    # seed, and MODEL_SEEDS=<seed>:1 repeats it.
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          check-latest: true
+      - name: New seeds
+        env:
+          RUN: ${{ github.run_number }}
+        run: |
+          failed=0
+          run() {
+            echo "::group::$3"
+            MODEL_SEEDS="${RUN}00000:$1" go test $4 -count=1 -timeout 20m -v -run "^$3\$" "$2" > out.txt 2>&1 || failed=1
+            grep -aE '^(---|ok|FAIL|panic)|_test.go:' out.txt | head -40
+            # A test that was renamed must not look like success.
+            grep -aq "^--- PASS: $3 " out.txt || { failed=1; echo "::error::$3 failed, or did not run"; }
+            echo "::endgroup::"
+          }
+          run 5000 ./internal/decision TestStoreAgainstModel
+          run 5000 ./internal/bouncer TestBouncersAgainstModel
+          run 1000 ./internal/feeds TestFeedStatesAgainstRules
+          run 20000 ./internal/scenario TestSequencesAgainstExhaustiveSearch
+          run 3000 ./internal/proxy TestProxyIsTransparent
+          run 1000 ./internal/proxy TestValidConfigStarts
+          run 1 ./internal/proxy TestHostileClientsHarmNobodyElse -race
+          exit "$failed"
+
   soak:
     runs-on: ubuntu-latest
     timeout-minutes: 300

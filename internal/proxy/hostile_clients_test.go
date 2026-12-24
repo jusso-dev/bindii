@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jusso-dev/bindii/internal/config"
+	"github.com/jusso-dev/bindii/internal/modeltest"
 )
 
 // TestHostileClientsHarmNobodyElse mixes clients that break off, send
@@ -112,7 +113,7 @@ func TestHostileClientsHarmNobodyElse(t *testing.T) {
 				}()
 			}
 			rounds := 60
-			if os.Getenv("MODEL_SEEDS") != "" {
+			if os.Getenv(modeltest.Env) != "" {
 				rounds = 2000
 			}
 			for range 4 {

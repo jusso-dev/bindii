@@ -7,13 +7,13 @@ import (
 	"maps"
 	"math/rand/v2"
 	"net/netip"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jusso-dev/bindii/internal/modeltest"
 	"github.com/jusso-dev/bindii/pkg/client"
 )
 
@@ -106,17 +106,12 @@ func (s *nftSim) blocks(a netip.Addr) bool {
 // HTTP bouncers use, and compares both, for every address in a small
 // network, with a plain reading of the decisions held.
 func TestBouncersAgainstModel(t *testing.T) {
-	seeds := 60
-	if s := os.Getenv("MODEL_SEEDS"); s != "" {
-		if _, err := fmt.Sscan(s, &seeds); err != nil {
-			t.Fatal(err)
-		}
-	}
+	first, end := modeltest.Seeds(t, 60)
 	var probes []netip.Addr
 	for i := range 32 {
 		probes = append(probes, netip.AddrFrom4([4]byte{10, 0, 0, byte(i)}), netip.MustParseAddr(fmt.Sprintf("2001:db8::%x", i)))
 	}
-	for seed := range seeds {
+	for seed := first; seed < end; seed++ {
 		r := rand.New(rand.NewPCG(uint64(seed), 3)) // #nosec G404 -- repeatable test input
 		// The matcher reads the real clock, so expiry is for the firewall
 		// only: its clock runs ahead.

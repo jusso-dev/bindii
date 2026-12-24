@@ -7,13 +7,13 @@ import (
 	"maps"
 	"math/rand/v2"
 	"net/netip"
-	"os"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jusso-dev/bindii/internal/identity"
+	"github.com/jusso-dev/bindii/internal/modeltest"
 )
 
 const modelSize = 15 // small, so that it is often full
@@ -89,13 +89,8 @@ func covers(d Decision, c identity.Client, session string) bool {
 // follow the changes, at whatever pace, hold what a snapshot would give
 // them. The clock moves with the operations.
 func TestStoreAgainstModel(t *testing.T) {
-	seeds, steps := 40, 400
-	if s := os.Getenv("MODEL_SEEDS"); s != "" {
-		if _, err := fmt.Sscan(s, &seeds); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for seed := range seeds {
+	first, end := modeltest.Seeds(t, 40)
+	for seed := first; seed < end; seed++ {
 		r := rand.New(rand.NewPCG(uint64(seed), 7)) // #nosec G404 -- repeatable test input
 		now := time.Unix(1_800_000_000, 0)
 		db, boot := rows{}, int64(1)
@@ -141,7 +136,7 @@ func TestStoreAgainstModel(t *testing.T) {
 			t.Helper()
 			t.Fatalf("seed %d: %s\nlast operations:\n%s", seed, fmt.Sprintf(format, args...), strings.Join(trace[max(0, len(trace)-25):], "\n"))
 		}
-		for range steps {
+		for range 400 {
 			op := ""
 			switch k := r.IntN(100); {
 			case k < 45:

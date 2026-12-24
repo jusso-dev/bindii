@@ -31,6 +31,7 @@ Thanks for helping. Bindii is a security tool, so correctness, small dependencie
 - Parsing of untrusted input (headers, TLS records, frames, feeds, scenarios) must be bounds-checked and covered by fuzz tests. Malformed input must never panic.
 - Use Australian English in docs, comments and commit messages. No em dashes and no emojis.
 - Write tests alongside code. Race-free tests are required.
+- For state that many things change (decisions, feeds, sequences, what passes through the proxy), extend the randomised tests that compare the code with a plain model. They name the seed of a failure: `MODEL_SEEDS=9123:1 go test -run TestStoreAgainstModel ./internal/decision` repeats it, and `MODEL_SEEDS=5000` runs that many. The nightly workflow tries new seeds every time.
 
 ## Commits and pull requests
 

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jusso-dev/bindii/internal/modeltest"
 )
 
 // modelSink keeps what is active as the proxy does. Its content outlives the
@@ -33,16 +35,8 @@ func (s *modelSink) Deactivate(string) { s.live, s.staged = "", "" }
 // up, what enforces must be what the state says, must verify, and must not
 // have started to enforce by itself.
 func TestFeedStatesAgainstRules(t *testing.T) {
-	first, seeds := 0, 12
-	if s := os.Getenv("MODEL_SEEDS"); s != "" { // how many, or for example 1000:500
-		if _, err := fmt.Sscanf(s, "%d:%d", &first, &seeds); err != nil {
-			first = 0
-			if _, err := fmt.Sscan(s, &seeds); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	for seed := first; seed < first+seeds; seed++ {
+	first, end := modeltest.Seeds(t, 12)
+	for seed := first; seed < end; seed++ {
 		r := rand.New(rand.NewPCG(uint64(seed), 17)) // #nosec G404 -- repeatable test input
 		keys := []keypair{newKey(t), newKey(t)}
 		fs := &feedServer{files: map[string][]byte{}}

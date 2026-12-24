@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -18,6 +17,7 @@ import (
 	"time"
 
 	"github.com/jusso-dev/bindii/internal/config"
+	"github.com/jusso-dev/bindii/internal/modeltest"
 )
 
 // describe renders what one side saw, one fact a line.
@@ -58,12 +58,7 @@ func diffLines(a, b []string) string {
 // "Content-Length: 0" goes without saying, and trailers of requests are
 // dropped.
 func TestProxyIsTransparent(t *testing.T) {
-	seeds := 300
-	if s := os.Getenv("MODEL_SEEDS"); s != "" {
-		if _, err := fmt.Sscan(s, &seeds); err != nil {
-			t.Fatal(err)
-		}
-	}
+	first, end := modeltest.Seeds(t, 300)
 	var mu sync.Mutex
 	var seen []string
 	var response string // what the application answers, as it is on the wire
@@ -142,7 +137,7 @@ func TestProxyIsTransparent(t *testing.T) {
 		"x_under: 1", "Authorization: Bearer t", "If-None-Match: \"x\"", "Range: bytes=0-3", "Origin: null", "X-Request-Id: abc", "Content-Type: application/json", "X-Long: " + strings.Repeat("y", 9000), "Via: 1.1 other", "Cache-Control: no-cache", "Upgrade-Insecure-Requests: 1", "X-Real-Time: 1", "Priority: u=1"}
 	answers := []string{"Content-Type: text/html", "Content-Type: ", "Set-Cookie: a=1; Path=/", "Set-Cookie: b=2", "Location: /next?x=%zz", "ETag: \"x\"", "Vary: Accept", "Vary: Origin", "X-Empty:", "Server: app", "WWW-Authenticate: Basic", "WWW-Authenticate: Bearer",
 		"Content-Encoding: gzip", "Cache-Control: no-store", "X-Accel-Buffering: no", "Link: </a>; rel=preload", "Content-Disposition: attachment; filename=\"a;b\"", "Via: 1.1 inner", "Last-Modified: Thu, 24 Dec 2026 00:00:00 GMT"}
-	for seed := range seeds {
+	for seed := first; seed < end; seed++ {
 		r := rand.New(rand.NewPCG(uint64(seed), 9)) // #nosec G404 -- repeatable test input
 		some := func(from []string, n int) string {
 			var b strings.Builder

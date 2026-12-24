@@ -3,13 +3,13 @@ package scenario
 import (
 	"fmt"
 	"math/rand/v2"
-	"os"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 	"unsafe"
 
+	"github.com/jusso-dev/bindii/internal/modeltest"
 	"github.com/jusso-dev/bindii/internal/scoring"
 )
 
@@ -92,14 +92,9 @@ func scaled(steps []modelStep, window time.Duration, n int) []modelStep {
 // steps counted in buckets, as those with large counts are, it must not miss
 // one, and may be off by the events of one bucket.
 func TestSequencesAgainstExhaustiveSearch(t *testing.T) {
-	seeds := 300
-	if s := os.Getenv("MODEL_SEEDS"); s != "" {
-		if _, err := fmt.Sscan(s, &seeds); err != nil {
-			t.Fatal(err)
-		}
-	}
+	first, end := modeltest.Seeds(t, 300)
 	fired := 0
-	for seed := range seeds {
+	for seed := first; seed < end; seed++ {
 		r := rand.New(rand.NewPCG(uint64(seed), 5)) // #nosec G404 -- repeatable test input
 		var steps []modelStep
 		var y strings.Builder
@@ -152,8 +147,8 @@ func TestSequencesAgainstExhaustiveSearch(t *testing.T) {
 			}
 		}
 	}
-	if fired < seeds {
-		t.Fatalf("only %d sequences in %d runs: the test proves little", fired, seeds)
+	if n := end - first; n > 50 && fired < n {
+		t.Fatalf("only %d sequences in %d runs: the test proves little", fired, n)
 	}
 }
 

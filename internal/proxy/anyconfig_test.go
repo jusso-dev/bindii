@@ -9,7 +9,6 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -17,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jusso-dev/bindii/internal/config"
+	"github.com/jusso-dev/bindii/internal/modeltest"
 )
 
 // anyStrings are tried for every text setting: valid values of some, and
@@ -129,14 +129,9 @@ func fullConfig(t *testing.T) config.Config {
 // the configuration of a running server, or "bindii config validate" promises
 // too much.
 func TestValidConfigStarts(t *testing.T) {
-	first, n := 0, 100
-	if s := os.Getenv("ANY_CONFIGS"); s != "" { // for example 1000:500
-		if _, err := fmt.Sscanf(s, "%d:%d", &first, &n); err != nil {
-			t.Fatal(err)
-		}
-	}
+	first, end := modeltest.Seeds(t, 100)
 	seen, accepted := map[string]bool{}, 0
-	for seed := first; seed < first+n; seed++ {
+	for seed := first; seed < end; seed++ {
 		r := rand.New(rand.NewPCG(uint64(seed), 1)) // #nosec G404 -- repeatable test input
 		start, cfg := fullConfig(t), fullConfig(t)
 		var all []leaf
@@ -201,7 +196,7 @@ func TestValidConfigStarts(t *testing.T) {
 			}
 		}()
 	}
-	if accepted < n/2 {
+	if n := end - first; accepted < n/2 {
 		t.Errorf("only %d changes accepted in %d configurations: the test proves little", accepted, n)
 	}
 }
