@@ -160,9 +160,17 @@ func (u *Updater) configured(name string) bool {
 }
 
 type liveState struct {
-	version string
-	phase   Phase
-	trust   string // trustOf the source and settings it was verified with
+	verified
+	phase Phase
+	// enforcing is what enforces: this version, or while it is staged
+	// perhaps another. Its trust may be older.
+	enforcing verified
+}
+
+// verified is an activated version, and trustOf the source and settings it
+// was verified with.
+type verified struct {
+	version, trust string
 }
 
 // current returns a source and the settings that go with it, as one.
@@ -236,13 +244,19 @@ func (u *Updater) loadState(name string) (SourceState, error) {
 	return st, err
 }
 
-func (u *Updater) setLive(name, version string, phase Phase, trust string) {
+// setLive notes that the current version of st has been activated, and what
+// enforces while it is staged.
+func (u *Updater) setLive(name string, st SourceState, beside verified, trust string) {
 	u.liveMu.Lock()
 	defer u.liveMu.Unlock()
 	if u.live == nil {
 		u.live = map[string]liveState{}
 	}
-	u.live[name] = liveState{version, phase, trust}
+	current := verified{st.Current, trust}
+	if st.Phase == PhaseActive {
+		beside = current
+	}
+	u.live[name] = liveState{verified: current, phase: st.Phase, enforcing: beside}
 }
 
 func (u *Updater) clearLive(name string) {
@@ -327,6 +341,7 @@ func (u *Updater) Restore() {
 			continue
 		}
 		if st.Phase == PhaseExpired || st.Phase == PhaseEvicted {
+			u.sink.Deactivate(src.Name)
 			continue // past its grace: stays off until a new version arrives
 		}
 		unlock := u.lock(src.Name)
@@ -334,7 +349,7 @@ func (u *Updater) Restore() {
 			unlock()
 			continue // changed meanwhile (CLI): maintain applies it
 		}
-		u.activateLive(src, s, st)
+		enforcing := u.activateLive(src, s, &st, verified{}, false)
 		if err := u.activateQuiet(src, s, b, st.Phase == PhaseStaged); err != nil {
 			u.log.Error("restoring feed failed", "source", src.Name, "error", err.Error())
 			unlock()
@@ -347,25 +362,43 @@ func (u *Updater) Restore() {
 			st.StagedAt = u.now()
 			_ = u.store.SaveState(src.Name, st)
 		}
-		u.setLive(src.Name, st.Current, st.Phase, trustOf(src, s))
+		u.setLive(src.Name, st, enforcing, trustOf(src, s))
 		unlock()
 	}
 }
 
-// activateLive activates the version that was live before the current one was
-// staged: it keeps enforcing.
-func (u *Updater) activateLive(src Source, s Settings, st SourceState) {
-	if st.Phase != PhaseStaged || st.Live == "" {
-		return
+// activateLive makes sure that, beside a staged version, the one that st says
+// enforces is active and nothing else is, and returns it. was is what enforced
+// so far, if this process has activated it (known).
+//
+// If the version no longer verifies, everything of the source is removed,
+// and the state says that nothing enforces.
+func (u *Updater) activateLive(src Source, s Settings, st *SourceState, was verified, known bool) verified {
+	want := verified{st.Live, trustOf(src, s)}
+	if st.Live == "" {
+		want = verified{}
 	}
-	prev, err := u.store.Read(src.Name, st.Live, u.verifyOptions(src, s))
+	if st.Phase != PhaseStaged || known && was == want {
+		return was
+	}
+	if st.Live == "" {
+		u.sink.Deactivate(src.Name) // what is left of one that did
+		return want
+	}
+	b, err := u.store.Read(src.Name, st.Live, u.verifyOptions(src, s))
 	if err != nil {
-		u.log.Error("the live feed version failed verification; not loading it", "source", src.Name, "version", st.Live, "error", err.Error())
-		return
+		u.log.Error("the live feed version failed verification; removing its content", "source", src.Name, "version", st.Live, "error", err.Error())
+		u.sink.Deactivate(src.Name)
+		st.Previous = slices.DeleteFunc(st.Previous, func(v string) bool { return v == st.Live })
+		st.Live = ""
+		_ = u.store.SaveState(src.Name, *st)
+		return verified{}
 	}
-	if err := u.activateQuiet(src, s, prev, false); err != nil {
-		u.log.Error("restoring the live feed version failed", "source", src.Name, "error", err.Error())
+	if err := u.activateFull(src, s, b, false, false, was.version != "" && was.version != st.Live); err != nil {
+		u.log.Error("activating the live feed version failed", "source", src.Name, "version", st.Live, "error", err.Error())
+		return was
 	}
+	return want
 }
 
 // Run polls every source until ctx ends: each poll is followed by a wait
@@ -442,7 +475,7 @@ func (u *Updater) maintain(name string) {
 			u.log.Warn("feed deactivated", "source", src.Name, "phase", st.Phase)
 		}
 		return
-	} else if !ok || live.version != st.Current || live.phase != st.Phase || live.trust != trustOf(src, s) {
+	} else if !ok || live.version != st.Current || live.phase != st.Phase || live.trust != trustOf(src, s) || live.enforcing != st.enforcing(trustOf(src, s)) {
 		b, err := u.store.Read(src.Name, st.Current, u.verifyOptions(src, s))
 		if err != nil {
 			u.log.Error("feed version on disk failed verification; removing its content", "source", src.Name, "version", st.Current, "error", err.Error())
@@ -452,19 +485,7 @@ func (u *Updater) maintain(name string) {
 			_ = u.store.SaveState(src.Name, st)
 			return
 		}
-		if st.Phase == PhaseStaged && st.Live != "" {
-			// It must pass the same checks as the staged one.
-			if _, err := u.store.Read(src.Name, st.Live, u.verifyOptions(src, s)); err != nil {
-				u.log.Error("the live feed version failed verification; removing its content", "source", src.Name, "version", st.Live, "error", err.Error())
-				u.sink.Deactivate(src.Name)
-				st.Previous = slices.DeleteFunc(st.Previous, func(v string) bool { return v == st.Live })
-				st.Live = ""
-				_ = u.store.SaveState(src.Name, st)
-			}
-		}
-		if !ok {
-			u.activateLive(src, s, st) // nothing is active: the state could not be read at start
-		}
+		enforcing := u.activateLive(src, s, &st, live.enforcing, ok)
 		// A version that changed on disk (CLI update) is reported to the
 		// breaker like any update; re-applying the same version is not. A
 		// rollback on disk also drops what the bad version decided.
@@ -474,7 +495,7 @@ func (u *Updater) maintain(name string) {
 			u.log.Error("activating feed version set on disk failed", "source", src.Name, "error", err.Error())
 			return
 		}
-		u.setLive(src.Name, st.Current, st.Phase, trustOf(src, s))
+		u.setLive(src.Name, st, enforcing, trustOf(src, s))
 		u.log.Info("feed version applied from disk", "source", src.Name, "version", st.Current, "phase", st.Phase)
 	}
 	now := u.now()
@@ -488,7 +509,7 @@ func (u *Updater) maintain(name string) {
 	}
 	if st.Phase == PhaseStaged && (st.StagedFailed != "" || now.Sub(st.StagedAt) >= s.StagingPeriod) {
 		if st.StagedFailed != "" {
-			if _, err := u.rollbackLocked(src, s, "staged version tripped the rollback thresholds in shadow: "+st.StagedFailed); err != nil {
+			if _, err := u.rollbackLocked(src, s, "staged version tripped the rollback thresholds in shadow: "+st.StagedFailed, true); err != nil {
 				u.log.Error("rolling back a failed staged feed failed", "source", src.Name, "error", err.Error())
 			}
 			return
@@ -504,7 +525,7 @@ func (u *Updater) maintain(name string) {
 		}
 		st.Phase, st.Live, st.ActivatedAt = PhaseActive, "", now
 		_ = u.store.SaveState(src.Name, st)
-		u.setLive(src.Name, st.Current, st.Phase, trustOf(src, s))
+		u.setLive(src.Name, st, verified{}, trustOf(src, s))
 		u.log.Info("feed promoted after staging", "source", src.Name, "version", st.Current)
 	}
 	if !st.ExpiresAt.IsZero() && now.After(st.ExpiresAt) {
@@ -682,11 +703,14 @@ func (u *Updater) install(src Source, s Settings, st *SourceState, b *Bundle) er
 	if err := u.activate(src, s, b, staged); err != nil {
 		return err
 	}
+	next := SourceState{Current: b.Manifest.Version, Phase: PhaseActive}
 	if staged {
-		u.setLive(src.Name, b.Manifest.Version, PhaseStaged, trustOf(src, s))
-	} else {
-		u.setLive(src.Name, b.Manifest.Version, PhaseActive, trustOf(src, s))
+		next.Phase, next.Live = PhaseStaged, st.enforcing("").version
 	}
+	// What enforces beside it is what this process has activated. If the state
+	// says otherwise, the CLI has changed it, and maintain follows.
+	was, _ := u.getLive(src.Name)
+	u.setLive(src.Name, next, was.enforcing, trustOf(src, s))
 	if err := u.store.Switch(src.Name, b.Manifest.Version); err != nil {
 		return err
 	}
@@ -698,15 +722,7 @@ func (u *Updater) install(src Source, s Settings, st *SourceState, b *Bundle) er
 			st.Previous = st.Previous[:keepVersions-1]
 		}
 	}
-	switch {
-	case !staged:
-		st.Live = ""
-	case st.Phase == PhaseActive:
-		st.Live = st.Current
-	case st.Phase != PhaseStaged: // expired or evicted: nothing enforces
-		st.Live = ""
-	}
-	st.Current = b.Manifest.Version
+	st.Current, st.Live = b.Manifest.Version, next.Live
 	st.ExpiresAt = b.Manifest.ExpiresAt
 	if CompareVersions(b.Manifest.Version, st.Highest) > 0 {
 		st.Highest = b.Manifest.Version
@@ -827,10 +843,14 @@ func (u *Updater) Rollback(name, reason string) (string, error) {
 		return "", fmt.Errorf("unknown feed source %q", name)
 	}
 	defer u.lock(name)()
-	return u.rollbackLocked(src, s, reason)
+	return u.rollbackLocked(src, s, reason, false)
 }
 
-func (u *Updater) rollbackLocked(src Source, s Settings, reason string) (string, error) {
+// rollbackLocked goes back to the version before. With ofTrial set, a staged
+// version failed its trial: only the version that enforced beside it may go
+// on. Going back further could start enforcing, unattended, where nothing
+// did.
+func (u *Updater) rollbackLocked(src Source, s Settings, reason string, ofTrial bool) (string, error) {
 	name := src.Name
 	st, err := u.loadState(name)
 	if err != nil {
@@ -844,6 +864,14 @@ func (u *Updater) rollbackLocked(src Source, s Settings, reason string) (string,
 	}
 	st.Rejected[st.Current] = reason
 	bad := st.Current
+	var older []string
+	if ofTrial {
+		older = slices.DeleteFunc(st.Previous, func(v string) bool { return v == st.Live })
+		st.Previous = nil
+		if st.Live != "" {
+			st.Previous = []string{st.Live}
+		}
+	}
 	for len(st.Previous) > 0 {
 		prev := st.Previous[0]
 		st.Previous = st.Previous[1:]
@@ -862,17 +890,18 @@ func (u *Updater) rollbackLocked(src Source, s Settings, reason string) (string,
 			return "", err
 		}
 		st.Current, st.Phase, st.Live, st.ActivatedAt, st.ExpiresAt = prev, PhaseActive, "", u.now(), b.Manifest.ExpiresAt
+		st.Previous = append(st.Previous, older...)
 		if err := u.store.SaveState(name, st); err != nil {
 			return "", err
 		}
-		u.setLive(name, prev, PhaseActive, trustOf(src, s))
+		u.setLive(name, st, verified{}, trustOf(src, s))
 		u.log.Error("feed rolled back", "source", name, "from", bad, "to", prev, "reason", reason)
 		return prev, nil
 	}
 	// Nothing to fall back to: deactivate the source entirely.
 	u.sink.Deactivate(name)
 	u.clearLive(name)
-	st.Current, st.Phase, st.Live = "", "", ""
+	st.Current, st.Phase, st.Live, st.Previous = "", "", "", older
 	if err := u.store.SaveState(name, st); err != nil {
 		return "", err
 	}

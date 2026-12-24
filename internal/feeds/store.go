@@ -47,7 +47,7 @@ type SourceState struct {
 	Previous []string `json:"previous,omitempty"` // most recent first
 	// Live is the version that enforces while Current is staged; empty when
 	// none did.
-	Live        string    `json:"live,omitempty"`
+	Live        string    `json:"live"`
 	Phase       Phase     `json:"phase,omitempty"`
 	StagedAt    time.Time `json:"staged_at,omitzero"`
 	ActivatedAt time.Time `json:"activated_at,omitzero"`
@@ -72,6 +72,22 @@ type SourceState struct {
 	// succeeds), for the feed_update_failed_for alert.
 	FailingSince time.Time `json:"failing_since,omitzero"`
 	AllowBelow   string    `json:"allow_downgrade_to,omitempty"`
+}
+
+// enforcing returns the version that should enforce, verified with trust, or
+// nothing.
+func (st *SourceState) enforcing(trust string) verified {
+	v := ""
+	switch st.Phase {
+	case PhaseActive:
+		v = st.Current
+	case PhaseStaged:
+		v = st.Live
+	}
+	if v == "" {
+		return verified{}
+	}
+	return verified{v, trust}
 }
 
 // Store keeps verified versions on disk.
@@ -103,6 +119,13 @@ func (s *Store) LoadState(source string) (SourceState, error) {
 	}
 	if err := json.Unmarshal(b, &st); err != nil {
 		return SourceState{}, fmt.Errorf("state.json is damaged: %w", err)
+	}
+	// Before "live" was recorded, it was the last of the previous versions.
+	var older struct {
+		Live *string `json:"live"`
+	}
+	if _ = json.Unmarshal(b, &older); older.Live == nil && st.Phase == PhaseStaged && len(st.Previous) > 0 {
+		st.Live = st.Previous[0]
 	}
 	return st, nil
 }
