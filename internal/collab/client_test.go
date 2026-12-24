@@ -425,3 +425,36 @@ func TestEmbeddedPrivateAddressesAreNotShared(t *testing.T) {
 		t.Fatalf("special-purpose addresses would be shared: %v", shared)
 	}
 }
+
+// A full queue drops its weakest, oldest signals in batches, and never
+// stronger evidence than what comes in.
+func TestFullQueueEvictsInBatches(t *testing.T) {
+	c, _ := newTestClient(t, "https://collab.invalid", nil)
+	c.o.MaxQueue = 1000
+	report := func(i int, ev Evidence) {
+		ob := observation()
+		ob.IP, ob.Evidence = fmt.Sprintf("198.51.%d.%d", 100+i/250, i%250+1), ev
+		c.Report(ob)
+	}
+	report(0, EvidenceDecoyHit)
+	for i := 1; i < 1000; i++ {
+		report(i, EvidenceScoreThreshold)
+	}
+	if len(c.queue) != 1000 || c.dropped != 0 {
+		t.Fatalf("setup: %d queued, %d dropped", len(c.queue), c.dropped)
+	}
+	report(1000, EvidenceScoreThreshold)
+	if len(c.queue) != 991 || c.dropped != 10 || len(c.order) != 991 {
+		t.Fatalf("%d queued, %d in order, %d dropped", len(c.queue), len(c.order), c.dropped)
+	}
+	decoys, oldest := 0, false
+	for _, q := range c.queue {
+		if q.Signal.Evidence == EvidenceDecoyHit {
+			decoys++
+		}
+		oldest = oldest || q.Signal.IP == "198.51.100.2"
+	}
+	if decoys != 1 || oldest {
+		t.Fatalf("decoy evidence kept: %d; oldest weak signal kept: %v", decoys, oldest)
+	}
+}

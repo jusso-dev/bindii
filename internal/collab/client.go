@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -281,29 +282,40 @@ func (c *Client) Report(ob Observation) {
 	c.order = append(c.order, k)
 }
 
-// evictLocked drops the oldest signal with the weakest evidence, if it
-// is no stronger than the incoming signal's, so a flood of behavioural
-// signals cannot push out decoy and canary evidence. Signals in the
-// pending batch are not evicted.
+// evictLocked makes room by dropping the oldest signals with the weakest
+// evidence, if it is no stronger than the incoming signal's, so a flood of
+// behavioural signals cannot push out decoy and canary evidence. Signals in
+// the pending batch are not evicted. Finding them takes a pass over the
+// queue, so it drops 1% of it at a time: one by one, a flood would cost a
+// pass for every signal while requests wait.
 func (c *Client) evictLocked(incoming int) bool {
-	c.compactLocked()
-	victim, weakest := -1, 99
-	for i, k := range c.order {
-		if c.pending != nil {
-			if _, sent := c.pending.Counts[k]; sent {
-				continue
-			}
+	sent := func(k string) bool {
+		if c.pending == nil {
+			return false
 		}
-		if st := c.queue[k].Signal.Evidence.Strength(); st < weakest {
-			victim, weakest = i, st
+		_, ok := c.pending.Counts[k]
+		return ok
+	}
+	c.compactLocked()
+	weakest := incoming + 1
+	for _, k := range c.order {
+		if !sent(k) {
+			weakest = min(weakest, c.queue[k].Signal.Evidence.Strength())
 		}
 	}
-	if victim < 0 || weakest > incoming {
+	if weakest > incoming {
 		return false
 	}
-	delete(c.queue, c.order[victim])
-	c.order = append(c.order[:victim], c.order[victim+1:]...)
-	c.dropped++
+	left := max(c.o.MaxQueue/100, 1)
+	c.order = slices.DeleteFunc(c.order, func(k string) bool {
+		if left == 0 || sent(k) || c.queue[k].Signal.Evidence.Strength() != weakest {
+			return false
+		}
+		delete(c.queue, k)
+		c.dropped++
+		left--
+		return true
+	})
 	return true
 }
 

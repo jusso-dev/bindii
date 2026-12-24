@@ -849,3 +849,49 @@ func TestStructuredFieldsLastValueWins(t *testing.T) {
 		t.Fatalf("p = %v", v)
 	}
 }
+
+// google-proxy-* hosts fetch on behalf of a visitor, who may choose the
+// user agent. They are Google's, but they are not Googlebot.
+func TestGoogleProxyIsNotGooglebot(t *testing.T) {
+	const host = "google-proxy-66-249-81-1.google.com"
+	res := &mockResolver{
+		ptr: map[string][]string{"66.249.81.1": {host + "."}, "66.249.66.1": {"geo-crawl-66-249-66-1.geo.googlebot.com."}},
+		fwd: map[string][]net.IPAddr{host: {{IP: net.ParseIP("66.249.81.1")}}, "geo-crawl-66-249-66-1.geo.googlebot.com": {{IP: net.ParseIP("66.249.66.1")}}},
+	}
+	v := NewBotVerifier([]string{"google"}, res, time.Hour, time.Second)
+	if _, ok := v.Check(netip.MustParseAddr("66.249.81.1"), googleUA); ok {
+		t.Error("a user-triggered fetcher was verified as Googlebot")
+	}
+	if _, ok := v.Check(netip.MustParseAddr("66.249.66.1"), googleUA); !ok {
+		t.Error("Googlebot was not verified")
+	}
+}
+
+func TestAllowlistPathTricks(t *testing.T) {
+	a, err := NewAllowlist(AllowlistSpec{Paths: []string{"/status/", "/healthz"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for p, want := range map[string]bool{
+		"/status/": true, "/status/db": true, "/status/a;v=1/b": true, "/healthz": true, "/healthz;x": true,
+		"/status/../admin": false, "/status/..;/admin": false, "/status/..;a=b/admin": false, `/status/..\admin`: false, `/status\..\admin`: false,
+		"/statuses": false, "/healthz/x": false, "/admin": false,
+	} {
+		if _, got := a.Match(identity.Client{}, p); got != want {
+			t.Errorf("%q: %v, want %v", p, got, want)
+		}
+	}
+}
+
+func TestOversizedListIsRefused(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "nets.txt")
+	if err := os.WriteFile(f, []byte("10.0.0.0/24\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(f, maxListBytes+1); err != nil { // sparse
+		t.Fatal(err)
+	}
+	if _, err := NewAllowlist(AllowlistSpec{CIDRFiles: []string{f}}); err == nil || !strings.Contains(err.Error(), "larger") {
+		t.Fatalf("read in part: %v", err)
+	}
+}

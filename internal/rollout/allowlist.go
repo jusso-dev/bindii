@@ -169,13 +169,22 @@ func sortDesc(b []int) {
 
 // readLines calls f for each non-empty line of an allowlist file, with #
 // comments removed. Files are limited to 64 MiB and 1,000,000 entries.
+const maxListBytes = 64 << 20
+
 func readLines(file string, f func(string) error) error {
 	fh, err := os.Open(file) // #nosec G304 -- operator supplied path
 	if err != nil {
 		return err
 	}
 	defer func() { _ = fh.Close() }()
-	sc := bufio.NewScanner(io.LimitReader(fh, 64<<20))
+	// A limit that only stopped reading would cut a line short, and
+	// "10.0.0.0/24" can become "10.0.0.0/2".
+	if st, err := fh.Stat(); err != nil {
+		return err
+	} else if st.Size() > maxListBytes {
+		return fmt.Errorf("%s is larger than %d MiB", file, maxListBytes>>20)
+	}
+	sc := bufio.NewScanner(io.LimitReader(fh, maxListBytes))
 	n, entries := 0, 0
 	for sc.Scan() {
 		n++
@@ -199,10 +208,19 @@ func readLines(file string, f func(string) error) error {
 }
 
 // CleanPath normalises a request path for allowlist matching: dot
-// segments are resolved, so /status/../admin never matches /status/.
+// segments are resolved, so /status/../admin never matches /status/. Path
+// parameters are dropped and backslashes read as slashes first, because some
+// upstreams do so and would serve /admin for /status/..;/admin.
 func CleanPath(p string) string {
 	if p == "" {
 		return "/"
+	}
+	if strings.ContainsAny(p, ";\\") {
+		segs := strings.Split(strings.ReplaceAll(p, "\\", "/"), "/")
+		for i, s := range segs {
+			segs[i], _, _ = strings.Cut(s, ";")
+		}
+		p = strings.Join(segs, "/")
 	}
 	c := path.Clean("/" + p)
 	if strings.HasSuffix(p, "/") && c != "/" {

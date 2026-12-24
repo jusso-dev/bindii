@@ -100,7 +100,7 @@ Notes on each kind of allowlist:
 - **Reloading:** all allowlists reload with the configuration. A CIDR file that fails to load keeps the previous allowlist and logs an error.
 - **CIDR files:** one CIDR or address per line, with `#` comments allowed. A file may hold at most one million entries. Lookups are indexed by prefix length, so a large file does not slow requests down.
 - **ASN allowlists:** set them with `asns` or with `asn_files` (one ASN per line, written `64500` or `AS64500`). They need ASN enrichment (`identity.asn_db`).
-- **Paths:** paths are cleaned before matching, so `/status/../admin` never matches a `/status/` prefix entry.
+- **Paths:** paths are cleaned before matching, so neither `/status/../admin` nor `/status/..;/admin` (which some upstreams serve as `/admin`) matches a `/status/` prefix entry.
 - **User agents:** a user agent alone is trivially spoofed, so it is never enough. Every user agent entry must name the source networks it is trusted from.
 
 ### Verified crawlers
@@ -117,7 +117,7 @@ allowlist:
 A client whose user agent claims to be a supported crawler is verified with forward-confirmed reverse DNS:
 
 1. A reverse lookup of the IP must return a hostname under one of the provider's documented suffixes. For example:
-   - Google: `.googlebot.com` or `.google.com`. `.googleusercontent.com` is deliberately excluded, because Google Cloud customer VMs have forward-confirming reverse DNS under it. Allowlist Google's published user-triggered fetcher ranges with `cidr_files` if you need them.
+   - Google: `.googlebot.com`, the only domain Googlebot uses. `.google.com` is excluded because it also covers fetchers that act for a visitor (`google-proxy-*`), and `.googleusercontent.com` because Google Cloud customer VMs have forward-confirming reverse DNS under it. Allowlist Google's published user-triggered fetcher ranges with `cidr_files` if you need them.
    - Bing: `.search.msn.com`
    - Apple: `.applebot.apple.com`
    - DuckDuckGo: `.duckduckgo.com`

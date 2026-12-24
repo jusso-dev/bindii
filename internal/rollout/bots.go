@@ -22,9 +22,10 @@ type Provider struct {
 // Providers are the crawler providers with published verification
 // guidance.
 var Providers = map[string]Provider{
-	// Not .googleusercontent.com: Google Cloud customer VMs have reverse
-	// DNS under it that forward-confirms, so anyone could pass.
-	"google":     {Name: "google", UAToken: "googlebot", Suffixes: []string{".googlebot.com", ".google.com"}},
+	// Googlebot itself only resolves under googlebot.com. Google's other
+	// names must not pass: google-proxy-*.google.com are fetchers that act
+	// for a visitor, and customers' machines are under googleusercontent.com.
+	"google":     {Name: "google", UAToken: "googlebot", Suffixes: []string{".googlebot.com"}},
 	"bing":       {Name: "bing", UAToken: "bingbot", Suffixes: []string{".search.msn.com"}},
 	"apple":      {Name: "apple", UAToken: "applebot", Suffixes: []string{".applebot.apple.com"}},
 	"duckduckgo": {Name: "duckduckgo", UAToken: "duckduckbot", Suffixes: []string{".duckduckgo.com"}},
