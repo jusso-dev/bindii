@@ -2,4 +2,4 @@
 
 package cli
 
-func actAsOwner(string) error { return nil }
+func actAsOwner(*globalOptions, string) error { return nil }

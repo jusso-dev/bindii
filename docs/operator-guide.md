@@ -24,7 +24,7 @@ sudo usermod -aG bindii "$USER"                         # CLI access; log in aga
 bindii status
 ```
 
-The package creates a `bindii` system user, installs `/usr/bin/bindii`, the hardened unit `/usr/lib/systemd/system/bindii.service` and `/etc/bindii/bindii.yaml`. It does not start the service. Commands that talk to the running daemon (`status`, `decisions`, `allowlist`, `tarpit`, `decoys`, `scenarios reload`) go through its socket and work for any member of the `bindii` group. `bindii bouncers`, `bindii rollout` and `bindii feeds update` / `rollback` work on the state directory directly, so run them as the service user: `sudo -u bindii bindii --config /etc/bindii/bindii.yaml rollout report`. Running them as root can leave root-owned files that the service cannot write. Packages are signed through the release's checksum file; verify before installing ([verify.md](verify.md)).
+The package creates a `bindii` system user, installs `/usr/bin/bindii`, the hardened unit `/usr/lib/systemd/system/bindii.service` and `/etc/bindii/bindii.yaml`. It does not start the service. Commands that talk to the running daemon (`status`, `decisions`, `allowlist`, `tarpit`, `decoys`, `scenarios reload`) go through its socket and work for any member of the `bindii` group. `bindii bouncers`, `bindii rollout` and `bindii feeds update` / `rollback` work on the state directory directly, so run them with `sudo`, for example `sudo bindii rollout report`. They then act as the user that owns the state, and leave no files that the service cannot read. Packages are signed through the release's checksum file; verify before installing ([verify.md](verify.md)).
 
 **File permissions:**
 

@@ -17,7 +17,7 @@ import (
 // as, going by who owns its files. Files that root creates there would be
 // unreadable to the daemon. Call it when everything else has been read: there
 // is no way back.
-func actAsOwner(dir string) error {
+func actAsOwner(g *globalOptions, dir string) error {
 	if os.Geteuid() != 0 {
 		return nil
 	}
@@ -36,7 +36,13 @@ func actAsOwner(dir string) error {
 		return nil
 	}
 	uid, gid := int(sys.Uid), int(sys.Gid)
-	if err := errors.Join(syscall.Setgroups([]int{gid}), syscall.Setgid(gid), syscall.Setuid(uid)); err != nil {
+	err = errors.Join(syscall.Setgroups([]int{gid}), syscall.Setgid(gid), syscall.Setuid(uid))
+	if errors.Is(err, syscall.EPERM) {
+		// A container whose root may not change users.
+		g.warn(fmt.Sprintf("cannot act as the owner of %s (user %d); files written now may be unreadable to the daemon", dir, uid))
+		return nil
+	}
+	if err != nil {
 		return fmt.Errorf("acting as the owner of %s: %w", dir, err)
 	}
 	return nil

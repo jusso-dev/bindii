@@ -1208,3 +1208,45 @@ func TestStagingDoesNotReviveOldVersions(t *testing.T) {
 		srv.Close()
 	}
 }
+
+// A promotion that cannot be saved must wait. Active only in this process,
+// the next pass would follow the disk and undo it, again and again.
+func TestPromotionWaitsUntilItCanBeSaved(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root can write anywhere")
+	}
+	k := newKey(t)
+	fs := &feedServer{files: map[string][]byte{}}
+	srv := httptest.NewTLSServer(fs)
+	defer srv.Close()
+	u, sink := newUpdater(t, srv, k, false)
+	now := base.Add(time.Hour)
+	u.now = func() time.Time { return now }
+	for i, version := range []string{"1.0.1", "1.0.2"} {
+		u.settings.Staged = i == 1
+		fs.publish(t, k, version, bundle(t, k, manifest("community", version), v1Files), nil)
+		if err := u.Update(context.Background(), "community", true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir := filepath.Join(u.store.Root, "community")
+	if err := os.Chmod(dir, 0o500); err != nil { // #nosec G302 -- a directory
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(dir, 0o700) }() // #nosec G302 -- a directory
+	now = now.Add(2 * time.Hour)
+	before := len(sink.acts)
+	for range 5 {
+		u.Tick()
+	}
+	if n := len(sink.acts) - before; n != 0 {
+		t.Fatalf("%d activations while the promotion cannot be saved", n)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil { // #nosec G302 -- a directory
+		t.Fatal(err)
+	}
+	u.Tick()
+	if a := sink.last(); a.Version != "1.0.2" || a.Shadow {
+		t.Fatalf("not promoted afterwards: %+v", a)
+	}
+}

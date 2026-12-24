@@ -421,7 +421,7 @@ func feedService(g *globalOptions, info BuildInfo) (*feeds.Updater, *config.Conf
 	if err != nil {
 		return nil, nil, &ExitError{Code: ExitValidation, Err: err}
 	}
-	if err := actAsOwner(cfg.State.DataDir); err != nil {
+	if err := actAsOwner(g, cfg.State.DataDir); err != nil {
 		return nil, nil, &ExitError{Code: ExitFailure, Err: err}
 	}
 	return proxy.CLIFeedUpdater(cfg, srcs, info.Version, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))), cfg, nil

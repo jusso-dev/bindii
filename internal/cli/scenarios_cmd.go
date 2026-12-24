@@ -34,10 +34,14 @@ func newScenariosCmd(g *globalOptions) *cobra.Command {
 // loadConfigForCLI loads the configuration as serve does: without a file it
 // is the defaults and the environment.
 func loadConfigForCLI(g *globalOptions) (*config.Config, error) {
+	return loadConfig(g, os.Environ())
+}
+
+func loadConfig(g *globalOptions, env []string) (*config.Config, error) {
 	if g.configPath == "" && packagedUnreadable() {
 		g.warn("cannot read " + packagedConfig + "; using the default settings. Run as root or as a member of the group bindii, or use --config")
 	}
-	snap, err := config.Load(g.configPath, config.SettingsOnly(os.Environ()), g.flagOverrides())
+	snap, err := config.Load(g.configPath, env, g.flagOverrides())
 	if err != nil {
 		return nil, err
 	}
@@ -47,13 +51,14 @@ func loadConfigForCLI(g *globalOptions) (*config.Config, error) {
 // daemonConfig is loadConfigForCLI for commands that only need to know where
 // the daemon listens. It keeps running when its file is broken by an edit, so
 // they must keep working too, unless the user named another file: that may be
-// another daemon's.
+// another daemon's. Variables that are no settings do not stop them either.
 func daemonConfig(g *globalOptions) (*config.Config, error) {
-	cfg, err := loadConfigForCLI(g)
+	env := config.SettingsOnly(os.Environ())
+	cfg, err := loadConfig(g, env)
 	if err == nil || g.configPath != packagedConfig {
 		return cfg, err
 	}
-	snap, derr := config.Load("", config.SettingsOnly(os.Environ()), nil)
+	snap, derr := config.Load("", env, nil)
 	if derr != nil {
 		return nil, err
 	}

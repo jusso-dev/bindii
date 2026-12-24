@@ -519,14 +519,20 @@ func (u *Updater) maintain(name string) {
 			u.log.Error("cannot promote staged feed", "source", src.Name, "error", err.Error())
 			return
 		}
-		if err := u.activate(src, s, b, false); err != nil {
+		// Saved first: were it only active here, the next pass would follow
+		// the disk and undo it.
+		promoted := st
+		promoted.Phase, promoted.Live, promoted.ActivatedAt = PhaseActive, "", now
+		if err := u.store.SaveState(src.Name, promoted); err != nil {
+			u.log.Error("cannot save the promotion of a staged feed; trying again", "source", src.Name, "error", err.Error())
+		} else if err := u.activate(src, s, b, false); err != nil {
 			u.log.Error("promoting feed failed", "source", src.Name, "error", err.Error())
 			return
+		} else {
+			st = promoted
+			u.setLive(src.Name, st, verified{}, trustOf(src, s))
+			u.log.Info("feed promoted after staging", "source", src.Name, "version", st.Current)
 		}
-		st.Phase, st.Live, st.ActivatedAt = PhaseActive, "", now
-		_ = u.store.SaveState(src.Name, st)
-		u.setLive(src.Name, st, verified{}, trustOf(src, s))
-		u.log.Info("feed promoted after staging", "source", src.Name, "version", st.Current)
 	}
 	if !st.ExpiresAt.IsZero() && now.After(st.ExpiresAt) {
 		if s.ExpiredGrace > 0 && now.After(st.ExpiresAt.Add(s.ExpiredGrace)) {
