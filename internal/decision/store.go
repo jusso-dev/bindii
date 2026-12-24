@@ -139,7 +139,9 @@ type change struct {
 	cursor  int64
 	d       Decision
 	deleted bool
-	hidden  bool // a visibility change, not a removal from the store
+	// visibility marks a change of what is enforced (shadow mode, a
+	// rollback), not of the decision.
+	visibility bool
 }
 
 // Eviction tiers: feed decisions go first, manual decisions never.
@@ -585,7 +587,7 @@ func (s *Store) SetEnforcement(shadowMode, forced bool) {
 	for _, id := range ids {
 		e := s.byID[id]
 		if now := s.visibleLocked(e.d); now != before[id] {
-			s.appendChangeLocked(change{d: e.d, deleted: !now, hidden: !now})
+			s.appendChangeLocked(change{d: e.d, deleted: !now, visibility: true})
 		}
 	}
 	s.wakeLocked()
@@ -989,16 +991,14 @@ func (s *Store) changesLocked(since int64, f Filter, limit int) (Delta, error) {
 	seen := make(map[int64]bool)
 	for cur := end; cur > since; cur-- {
 		c := s.at(cur)
-		if seen[c.d.ID] {
-			continue
+		if seen[c.d.ID] || c.visibility && f.IncludeShadow {
+			continue // the latter see decisions that are not enforced too
 		}
 		seen[c.d.ID] = true
 		if len(f.Scopes) > 0 && !containsScope(f.Scopes, c.d.Scope) {
 			continue
 		}
-		// A change that only hides the decision from bouncers does not delete
-		// it for a client that asked for shadow decisions too.
-		if c.deleted && (!c.hidden || !f.IncludeShadow) || !s.matchLocked(c.d, f) {
+		if c.deleted || !s.matchLocked(c.d, f) {
 			// Visibility is evaluated now, not as of the change: a replayed
 			// change for a decision that is no longer visible (since made
 			// shadow or exempt, for example) is reported deleted, never as

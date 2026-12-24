@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/jusso-dev/bindii/internal/scoring"
 )
@@ -138,13 +139,9 @@ func TestSequencesAgainstExhaustiveSearch(t *testing.T) {
 			may := must
 			if buckets {
 				must = sequencePossible(scaled(steps, window, 31), window*31/32, seen)
-				// All events of a bucket count from the latest start in it, so
-				// one or two may be too early for max_gap or that start.
-				longer := scaled(steps, window, 33)
-				for i := range longer {
-					longer[i].gap = 0
-				}
-				may = sequencePossible(longer, 0, seen)
+				// The events of a bucket count from its latest start, so the
+				// whole may have begun earlier than the engine takes it to.
+				may = sequencePossible(scaled(steps, window, 33), 0, seen)
 			}
 			if must && !got || got && !may {
 				t.Fatalf("seed %d (buckets: %v): fired %v, must %v, may %v\n%s\n%v", seed, buckets, got, must, may, y.String(), seen)
@@ -236,25 +233,61 @@ decision: {action: block, duration: 1h, scope: ip}
 	}
 }
 
+// Replayed events may have no time, which is before the epoch.
+func TestSequenceBeforeTheEpoch(t *testing.T) {
+	s := mustParse(t, `
+name: t/chain
+version: 1
+type: sequence
+window: 1m
+steps:
+  - {filter: "evt.Path == '/one'", count: 300}
+  - {filter: "evt.Path == '/two'"}
+decision: {action: block, duration: 1h, scope: ip}
+`)
+	e := engineWith(t, s)
+	n := 0
+	for i := range 301 {
+		x := ev("192.0.2.1", 0, "/one", 200)
+		if i == 300 {
+			x = ev("192.0.2.1", 0, "/two", 200)
+		}
+		x.Time = time.Time{}
+		n += len(run(e, x))
+	}
+	if n != 1 || e.Stats().Panics != 0 {
+		t.Fatalf("fired %d times, %d panics", n, e.Stats().Panics)
+	}
+}
+
 // What a group may keep is bounded, whatever a client sends.
 func TestSequenceStateIsBounded(t *testing.T) {
+	for _, last := range []int{MaxHitsPerGroup / MaxSteps, MaxHitsPerGroup} {
+		testSequenceState(t, last)
+	}
+}
+
+func testSequenceState(t *testing.T, count int) {
 	var y strings.Builder
 	y.WriteString("name: t/long\nversion: 1\ntype: sequence\nwindow: 1h\ndecision: {action: log, duration: 1m, scope: ip}\nsteps:\n")
 	for range MaxSteps - 1 {
-		fmt.Fprintf(&y, "  - {filter: \"evt.Path != ''\", count: %d}\n", MaxHitsPerGroup/MaxSteps)
+		fmt.Fprintf(&y, "  - {filter: \"evt.Path != ''\", count: %d}\n", count)
 	}
 	y.WriteString("  - {filter: \"evt.Path == '/never'\"}\n")
 	s := mustParse(t, y.String())
 	e := engineWith(t, s)
-	for i := range 5000 {
+	for i := range 10000 {
 		run(e, ev("192.0.2.1", time.Duration(i)*time.Millisecond, "/x", 200))
 	}
-	kept := 0
+	size := 0
 	for _, l := range e.states[s.Name].m["192.0.2.1"].Value.(*group).seq {
-		kept += cap(l.hits)
+		size += int(unsafe.Sizeof(l)) + cap(l.hits)*int(unsafe.Sizeof(seqHit{}))
+		if l.ring != nil {
+			size += int(unsafe.Sizeof(*l.ring))
+		}
 	}
-	if kept == 0 || kept > MaxHitsPerGroup {
-		t.Fatalf("room for %d events, want at most %d", kept, MaxHitsPerGroup)
+	if size == 0 || size > 16<<10 { // docs/scenarios.md
+		t.Fatalf("%d bytes for one group", size)
 	}
 }
 

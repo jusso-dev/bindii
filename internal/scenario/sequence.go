@@ -42,23 +42,24 @@ type seqRing struct {
 
 func (r *seqRing) add(t, start int64) {
 	slot := t / r.width
-	i := slot % ringBuckets
-	if r.slots[i] > slot {
+	i := (slot%ringBuckets + ringBuckets) % ringBuckets
+	if r.counts[i] > 0 && r.slots[i] > slot {
 		return // older than the ring: outside the window
 	}
-	if r.slots[i] < slot {
+	if r.counts[i] == 0 || r.slots[i] < slot {
 		r.slots[i], r.counts[i], r.starts[i] = slot, 0, never
 	}
 	r.counts[i]++
 	r.starts[i] = max(r.starts[i], start)
 }
 
-// begin returns the latest start from which there are count events.
+// begin returns the latest start from which there are count events. The
+// events of a bucket count from every start in it.
 func (r *seqRing) begin(latest int64, count int) int64 {
 	cur, n, start := latest/r.width, 0, never
-	for slot := cur; slot > cur-ringBuckets && slot > 0; slot-- {
-		i := slot % ringBuckets
-		if r.slots[i] != slot {
+	for slot := cur; slot > cur-ringBuckets; slot-- {
+		i := (slot%ringBuckets + ringBuckets) % ringBuckets
+		if r.counts[i] == 0 || r.slots[i] != slot {
 			continue
 		}
 		if n += int(r.counts[i]); n >= count {
@@ -127,8 +128,10 @@ func (g *group) sequence(s *Scenario, in input, now time.Time) bool {
 			if l.ring == nil {
 				l.ring = &seqRing{width: max(within/ringBuckets, 1)}
 			}
-			l.ring.add(t, start)
-			start = l.ring.begin(g.latest, step.Count)
+			if start != never || l.ring.begin(g.latest, 1) != never { // or it follows nothing that counts
+				l.ring.add(t, start)
+				start = l.ring.begin(g.latest, step.Count)
+			}
 		case l.n > 0 || start != never:
 			// Without a window it does not matter when the run began, and
 			// the first event it can begin with serves best.
