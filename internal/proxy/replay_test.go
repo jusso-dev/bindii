@@ -5,8 +5,13 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	"github.com/jusso-dev/bindii/internal/config"
 )
 
 type closeCounter struct {
@@ -124,5 +129,58 @@ func TestRetryAfterAnotherClientsCancellation(t *testing.T) {
 				t.Errorf("%s: sent %q", c.name, b)
 			}
 		}
+	}
+}
+
+// A client must not be able to have its POST repeated, with an
+// Idempotency-Key or without: the upstream has read it when it drops the
+// connection. It still gets the header.
+func TestPostIsNotRepeated(t *testing.T) {
+	var mu sync.Mutex
+	posts, keys := 0, 0
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		if r.Method != http.MethodPost {
+			time.Sleep(20 * time.Millisecond) // so that each takes a connection
+			return
+		}
+		mu.Lock()
+		posts++
+		if r.Header.Get("Idempotency-Key") == "k" && r.Header.Get("X-Idempotency-Key") == "x" {
+			keys++
+		}
+		mu.Unlock()
+		panic(http.ErrAbortHandler)
+	}))
+	defer up.Close()
+	cfg := deceptionConfig(t, up.URL, config.ModeShadow)
+	cfg.Deception.Enabled = false
+	srv, _ := startServer(t, cfg)
+	base := "http://" + srv.Addrs()[0].String()
+	for i, body := range []string{"", "hello"} {
+		var wg sync.WaitGroup
+		for range 6 { // connections to the upstream that are kept open
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if resp, err := http.Get(base); err == nil {
+					_ = resp.Body.Close()
+				}
+			}()
+		}
+		wg.Wait()
+		req, _ := http.NewRequest(http.MethodPost, base+"/pay", strings.NewReader(body))
+		req.Header.Set("Idempotency-Key", "k")
+		req.Header.Set("X-Idempotency-Key", "x")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		mu.Lock()
+		if resp.StatusCode != http.StatusBadGateway || posts != i+1 || keys != i+1 {
+			t.Errorf("body %q: status %d, %d posts so far, %d with their keys", body, resp.StatusCode, posts, keys)
+		}
+		mu.Unlock()
 	}
 }

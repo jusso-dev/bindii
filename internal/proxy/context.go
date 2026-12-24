@@ -193,7 +193,7 @@ func (rc *RequestContext) InspectBody() ([]byte, error) {
 	}
 	rc.bodyPrefix = buf.Bytes()
 	rc.body = newBodySource(rc.bodyPrefix, r.Body)
-	r.Body, r.GetBody = rc.body.current, rc.body.again
+	r.Body = rc.body.current
 	return rc.bodyPrefix, rc.bodyErr
 }
 

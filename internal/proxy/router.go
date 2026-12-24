@@ -158,6 +158,7 @@ func newReverseProxy(target *url.URL, tr *http.Transport, preserveHost bool, o R
 			// that arrives after the upstream has answered ends an HTTP/2
 			// connection that other clients share.
 			pr.Out.Trailer = nil
+			canResend(pr.Out)
 			if upgradesToHTTP(pr.Out.Header) {
 				// The connection would carry requests past inspection.
 				pr.Out.Header.Del("Upgrade")

@@ -70,7 +70,7 @@ With no routes, every request goes to `upstream.url`. Route matching prefers an 
 
 Apart from these headers, the application sees the request the client sent, and the client the response the application gave: raw path and query (also a query that does not parse, such as `?q=50%`), repeated headers, bodies, response trailers and early hints. A response without a `Content-Type` stays without one. `TestProxyIsTransparent` compares random exchanges with and without Bindii.
 
-A request is sent to the application once. The exception is an idempotent one (GET, HEAD, OPTIONS, TRACE, PUT, DELETE) whose upstream connection was lost because another client went away: it is sent a second time. Go's HTTP client also uses another connection when the one it picked was closed before anything was sent, and may repeat a request that carries an `Idempotency-Key` header.
+A request may reach the application more than once only if that is safe. When the upstream closes a connection that Bindii has kept open, Go's HTTP client repeats a request without a body (GET, HEAD, OPTIONS, TRACE) on another, as often as that happens, and any request of which nothing had been sent. Bindii repeats an idempotent request (these, PUT and DELETE) once if its connection was lost because another client went away. A POST or PATCH that was partly sent is never repeated: the client gets a 502.
 
 What HTTP lets a proxy change may change: reason phrases, the case of header names, characters in the path that must be escaped, and repeated `User-Agent` or `TE` headers. Trailers of requests, which HTTP allows a proxy to drop, are dropped: no application should depend on them, and they would pass uninspected.
 

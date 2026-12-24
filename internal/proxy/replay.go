@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 )
 
@@ -35,7 +36,28 @@ func newBodySource(prefix []byte, rest io.ReadCloser) *bodySource {
 	return s
 }
 
-var errBodyUsed = errors.New("the request body cannot be sent again")
+var errBodyUsed = errors.New("the connection to the upstream was lost, and the request body cannot be sent again")
+
+// canResend lets the transport send the body of an outbound request again if
+// nothing of the request had been sent. This is never set on the request a
+// handler sees: an application that embeds Bindii may replace the body and
+// send the request on.
+//
+// The transport also repeats any request with an Idempotency-Key, on one
+// connection after another, even if the upstream has read it. Any client can
+// send that header. The transport only knows it by its canonical name, so
+// the request is passed on with the name in lower case, which means the same.
+func canResend(out *http.Request) {
+	for _, k := range []string{"Idempotency-Key", "X-Idempotency-Key"} {
+		if v, ok := out.Header[k]; ok {
+			delete(out.Header, k)
+			out.Header[strings.ToLower(k)] = v
+		}
+	}
+	if b, ok := out.Body.(*replayBody); ok {
+		out.GetBody = b.src.again
+	}
+}
 
 // again returns the body from the start, and ends the one before.
 func (s *bodySource) again() (io.ReadCloser, error) {
@@ -49,15 +71,13 @@ func (s *bodySource) again() (io.ReadCloser, error) {
 }
 
 // finish ends every reader: the transport may still be sending the body when
-// the request has been answered, and the server takes the client's back.
+// the request has been answered, and the server takes the client's back. A
+// read under way is left to the server. Closing the body would wait for it,
+// and so for the client.
 func (s *bodySource) finish() {
 	s.mu.Lock()
 	s.current = nil
-	reading := s.reading
 	s.mu.Unlock()
-	if reading {
-		_ = s.rest.Close()
-	}
 }
 
 func (b *replayBody) Read(p []byte) (int, error) {
