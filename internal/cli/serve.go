@@ -205,7 +205,7 @@ func buildComponents(prov config.Provider, logger *slog.Logger, info BuildInfo) 
 		sockSrv := newHTTPServer("", sockMux, logger, "admin-socket")
 		sockSrv.ConnContext = adminapi.ConnContext
 		sockSrv.RegisterOnShutdown(api.Shutdown)
-		comps = append(comps, &serverComponent{name: "admin-socket", srv: sockSrv, log: logger, optional: true,
+		comps = append(comps, &serverComponent{name: "admin-socket", srv: sockSrv, log: logger, optional: true, addr: cfg.Admin.Socket,
 			listen: func(ctx context.Context) (net.Listener, error) {
 				return adminapi.ListenSocket(ctx, cfg.Admin.Socket, cfg.Admin.SocketGroup)
 			}})
@@ -299,6 +299,7 @@ type serverComponent struct {
 	// back to the TCP admin listener when the socket is missing).
 	optional bool
 	disabled bool
+	addr     string // shown in the log instead of the listener's
 	log      *slog.Logger
 	ln       net.Listener
 	done     chan error
@@ -338,7 +339,11 @@ func (s *serverComponent) Start(ctx context.Context) error {
 	s.ln = ln
 	s.done = make(chan error, 1)
 	s.failed = make(chan error, 1)
-	s.log.Info("listening", "component", s.name, "addr", ln.Addr().String())
+	addr := ln.Addr().String()
+	if s.addr != "" {
+		addr = s.addr
+	}
+	s.log.Info("listening", "component", s.name, "addr", addr)
 	go func() {
 		err := s.srv.Serve(ln)
 		if errors.Is(err, http.ErrServerClosed) {

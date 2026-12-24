@@ -179,3 +179,11 @@ func TestActivityReplayAfterLastEventID(t *testing.T) {
 		t.Fatalf("ids went backwards after a restart: %d <= %d", next, mid)
 	}
 }
+
+func TestUptimeIsReadable(t *testing.T) {
+	for d, want := range map[time.Duration]string{3 * time.Second: "3s", 59900 * time.Millisecond: "59s", 90 * time.Minute: "1h30m", 50 * time.Hour: "2d2h", 5 * time.Minute: "5m"} {
+		if got := fmtUptime(d); got != want {
+			t.Errorf("%s: %q, want %q", d, got, want)
+		}
+	}
+}

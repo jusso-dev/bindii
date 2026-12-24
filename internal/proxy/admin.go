@@ -126,6 +126,9 @@ func orDev(v string) string {
 }
 
 func fmtUptime(d time.Duration) string {
+	if d < time.Minute {
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	}
 	d = d.Round(time.Minute)
 	days := int(d.Hours()) / 24
 	h := int(d.Hours()) % 24

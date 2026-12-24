@@ -2,9 +2,11 @@ package identity
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/netip"
 	"os"
@@ -24,6 +26,8 @@ type EnrichOptions struct {
 	DatacenterASNsFile string // one ASN per line, "AS" prefix optional, # comments
 	TorExitsFile       string // one IP per line, # comments
 	PrefixesFile       string // "CIDR ASN" per line: announced BGP prefixes
+	// Optional paths are not worth a warning when nothing is there.
+	Optional map[string]bool
 }
 
 // Network is the enrichment result for an address.
@@ -215,7 +219,12 @@ func (e *Enricher) load(prev *data) *data {
 		st, err := os.Stat(path)
 		if err != nil {
 			if _, done := e.warned.LoadOrStore(path, struct{}{}); !done {
-				e.log.Warn("enrichment file not available; related fields stay empty", "path", path, "error", err.Error())
+				// Nobody asked for the files at the default paths.
+				level := slog.LevelWarn
+				if e.opts.Optional[path] && errors.Is(err, fs.ErrNotExist) {
+					level = slog.LevelInfo
+				}
+				e.log.Log(context.Background(), level, "enrichment file not available; related fields stay empty", "path", path, "error", err.Error())
 			}
 			return false, nil
 		}

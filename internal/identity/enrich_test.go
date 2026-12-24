@@ -1,11 +1,13 @@
 package identity
 
 import (
+	"bytes"
 	"log/slog"
 	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -133,5 +135,22 @@ func TestListParsing(t *testing.T) {
 	}
 	if _, ok := m[netip.MustParseAddr("5.6.7.8")]; !ok {
 		t.Fatal("mapped address not normalised")
+	}
+}
+
+// A fresh installation has none of the files at the default paths, and must
+// not greet the operator with warnings about them.
+func TestOnlyConfiguredFilesAreWarnedAbout(t *testing.T) {
+	var logged bytes.Buffer
+	dir := t.TempDir()
+	std, own := filepath.Join(dir, "default.mmdb"), filepath.Join(dir, "own.mmdb")
+	NewEnricher(EnrichOptions{ASNDB: std, CountryDB: own, Optional: map[string]bool{std: true}}, slog.New(slog.NewTextHandler(&logged, nil)))
+	for line := range strings.Lines(logged.String()) {
+		if want := map[bool]string{true: "level=WARN", false: "level=INFO"}[strings.Contains(line, own)]; !strings.Contains(line, want) {
+			t.Errorf("want %s: %s", want, line)
+		}
+	}
+	if n := strings.Count(logged.String(), "\n"); n != 2 {
+		t.Fatalf("%d lines logged:\n%s", n, logged.String())
 	}
 }

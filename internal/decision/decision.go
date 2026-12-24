@@ -157,7 +157,7 @@ func Normalise(d *Decision) error {
 		return fmt.Errorf("unknown scope %q", d.Scope)
 	}
 	if ActionRank(d.Action) == 0 {
-		return fmt.Errorf("unknown action %q", d.Action)
+		return fmt.Errorf("unknown action %q (use log, challenge, tarpit or block)", d.Action)
 	}
 	switch d.Origin {
 	case OriginScoring, OriginScenario, OriginDecoy, OriginFeed, OriginManual, OriginCollab:

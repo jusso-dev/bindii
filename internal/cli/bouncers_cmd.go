@@ -90,6 +90,10 @@ func newBouncersListCmd(g *globalOptions) *cobra.Command {
 			if g.wantJSON(asJSON) {
 				return writeJSON(cmd.OutOrStdout(), list)
 			}
+			if len(list) == 0 {
+				_, err := fmt.Fprintln(cmd.OutOrStdout(), "no bouncers yet; create a key with: bindii bouncers add NAME")
+				return err
+			}
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 2, 2, ' ', 0)
 			_, _ = fmt.Fprintln(tw, "NAME\tPERM\tKEY PREFIX\tCREATED\tLAST SEEN\tLAST IP")
 			for _, b := range list {

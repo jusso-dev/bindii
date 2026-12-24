@@ -4,6 +4,7 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -191,5 +192,17 @@ func TestCommandsFindTheDaemonsConfiguration(t *testing.T) {
 	t.Setenv("BINDII_STATE__DATA_DIR", t.TempDir())
 	if code, _, errOut := run("bouncers", "list"); code != 0 || !strings.Contains(errOut, packagedConfig) {
 		t.Fatalf("no word about the unreadable file: %d %q", code, errOut)
+	}
+}
+
+func TestEmptyListsSayWhatToDo(t *testing.T) {
+	t.Setenv("BINDII_STATE__DATA_DIR", t.TempDir())
+	for cmd, want := range map[string]string{"bouncers": "bindii bouncers add", "feeds": "feeds.sources"} {
+		if code, out, errOut := run(cmd, "list"); code != 0 || !strings.Contains(out, want) || strings.Contains(out, "NAME ") {
+			t.Errorf("%s list: %d %q %q", cmd, code, out, errOut)
+		}
+		if code, out, _ := run(cmd, "list", "--json"); code != 0 || !json.Valid([]byte(out)) {
+			t.Errorf("%s list --json: %d %q", cmd, code, out)
+		}
 	}
 }

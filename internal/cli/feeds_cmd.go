@@ -450,6 +450,10 @@ func newFeedsListCmd(g *globalOptions) *cobra.Command {
 			if g.wantJSON(asJSON) {
 				return writeJSON(cmd.OutOrStdout(), rows)
 			}
+			if len(rows) == 0 {
+				_, err := fmt.Fprintln(cmd.OutOrStdout(), "no feed sources; add them under feeds.sources in the configuration")
+				return err
+			}
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 2, 2, ' ', 0)
 			_, _ = fmt.Fprintln(tw, "SOURCE\tVERSION\tPHASE\tEXPIRES\tPREVIOUS\tLAST CHECK\tLAST ERROR")
 			for _, r := range rows {

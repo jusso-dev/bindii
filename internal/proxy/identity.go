@@ -48,7 +48,10 @@ func NewIdentityService(cfg *config.Config, log *slog.Logger) (*IdentityService,
 // handling.
 func NewIdentityServiceWith(cfg *config.Config, log *slog.Logger, o IdentityOptions) (*IdentityService, error) {
 	id := cfg.Identity
+	std := config.Defaults().Identity
 	enricher := identity.NewEnricher(identity.EnrichOptions{
+		Optional: map[string]bool{std.GeoIP.ASNDB: true, std.GeoIP.CountryDB: true, std.DatacenterASNsFile: true, std.TorExitsFile: true},
+
 		ASNDB:              id.GeoIP.ASNDB,
 		CountryDB:          id.GeoIP.CountryDB,
 		DatacenterASNsFile: id.DatacenterASNsFile,

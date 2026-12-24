@@ -619,3 +619,14 @@ func TestPaddedPathsMatchDecoys(t *testing.T) {
 		}
 	}
 }
+
+// Simple servers answer a method they do not know with 501, whatever the
+// path: POST decoys would stay pending for ever.
+func TestProbeTakesNotImplementedAsClear(t *testing.T) {
+	for status, want := range map[int]verdict{404: verdictClear, 410: verdictClear, 501: verdictClear, 200: verdictServed, 302: verdictServed,
+		401: verdictServed, 405: verdictServed, 0: verdictUnknown, 500: verdictUnknown, 502: verdictUnknown, 503: verdictUnknown} {
+		if got := classify(status); got != want {
+			t.Errorf("%d: %v, want %v", status, got, want)
+		}
+	}
+}

@@ -63,7 +63,7 @@ identity:
   refresh_interval: 60s
 ```
 
-All files are optional. Missing files leave their fields empty and log a warning once. Files are checked for changes every `refresh_interval` (and on configuration reload) and reloaded atomically; a file that fails to load keeps its previous contents. MMDB databases are read into memory rather than memory-mapped, so an updater rewriting a file in place cannot corrupt a live reader. There is no per-request file I/O.
+All files are optional. Missing files leave their fields empty and are logged once, as a warning if the path was set in the configuration. Files are checked for changes every `refresh_interval` (and on configuration reload) and reloaded atomically; a file that fails to load keeps its previous contents. MMDB databases are read into memory rather than memory-mapped, so an updater rewriting a file in place cannot corrupt a live reader. There is no per-request file I/O.
 
 `Prefix` is the longest matching prefix from `prefixes_file`, otherwise /24 for IPv4 and /48 for IPv6. `IsDatacenter` is set when the ASN is listed in `datacenter_asns_file`.
 

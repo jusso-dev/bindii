@@ -17,7 +17,7 @@ import (
 type ProbeResult struct {
 	// Served holds decoys the upstream serves (decoy Key -> reason).
 	Served map[string]string
-	// Clear holds decoys the upstream answered 404 or 410 for, on the path
+	// Clear holds decoys the upstream answered 404, 410 or 501 for, on the path
 	// and every variant: safe to enable.
 	Clear map[string]bool
 	// Errors counts decoys whose probes were inconclusive (transport
@@ -29,17 +29,17 @@ type ProbeResult struct {
 type verdict int
 
 const (
-	verdictClear   verdict = iota // 404 / 410
+	verdictClear   verdict = iota // 404 / 410 / 501
 	verdictServed                 // the route exists
-	verdictUnknown                // transport error, timeout or 5xx
+	verdictUnknown                // transport error, timeout or another 5xx
 )
 
 func classify(status int) verdict {
 	switch {
+	case status == http.StatusNotFound || status == http.StatusGone || status == http.StatusNotImplemented:
+		return verdictClear // 501: the server does not know the method at all
 	case status == 0 || status >= 500:
 		return verdictUnknown
-	case status == http.StatusNotFound || status == http.StatusGone:
-		return verdictClear
 	default:
 		// 2xx, 401, 403, 405 and redirects mean the route exists.
 		return verdictServed
@@ -54,9 +54,9 @@ const probeWorkers = 8
 // normalised path (and, for exact decoys, every variant the matcher
 // serves) with the decoy's own methods and an empty body.
 //
-//   - 404 or 410 everywhere: clear.
+//   - 404, 410 or 501 everywhere: clear.
 //   - 2xx, 401, 403, 405 or a redirect: served (the route exists).
-//   - Transport errors, timeouts and 5xx: inconclusive; the decoy stays
+//   - Transport errors, timeouts and other 5xx: inconclusive; the decoy stays
 //     pending and is retried.
 //
 // A random path is probed first as a baseline. An upstream that answers
