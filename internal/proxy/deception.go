@@ -486,7 +486,10 @@ func (s *deceptionStage) Process(_ context.Context, rc *RequestContext) (Action,
 	if ok && rec.Action > ActionLog && (enabled || rec.Origin != "decoy") {
 		if !rec.Shadow {
 			rc.Annotations[annotationDecisionID] = rec.ID
-			return Action{Kind: rec.Action, Reason: rec.Reason, Scenario: rec.Scenario, EnforceInShadow: rec.EnforceInShadow, Manual: rec.Origin == "manual"}, nil
+			if rec.Always != nil {
+				rc.always = rec.Always.action()
+			}
+			return rec.action(), nil
 		}
 		// A shadow decision is only reported; decoys and canary checks
 		// still run, so deception keeps working in shadow mode and after

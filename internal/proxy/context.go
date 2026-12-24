@@ -67,7 +67,8 @@ type Action struct {
 	// canary selection) and stay active during forced shadow.
 	Manual bool
 	// Staged marks decisions from feed content in its staging period.
-	Staged bool
+	Staged     bool
+	decisionID int64 // the stored decision this came from, if any
 }
 
 // ResponseMeta describes the response sent to the client.
@@ -91,6 +92,12 @@ type RequestContext struct {
 	// was actually done after shadow and fail-mode handling.
 	Intended Action
 	Applied  Action
+	// The strongest action is not always enforced. When it is waived, the
+	// gate falls back to these, which are waived under fewer and fewer
+	// conditions: live is the strongest action other than a stored shadow
+	// decision, operator the strongest manual one, and always the strongest
+	// one marked enforce_in_shadow.
+	live, operator, always Action
 	// Route is the matched route template ("host/prefix" from the
 	// configuration), set when the request reaches the router.
 	Route string

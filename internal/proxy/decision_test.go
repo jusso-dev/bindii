@@ -329,3 +329,33 @@ func TestCIDRAllowlistRemovalIsImmediate(t *testing.T) {
 func rollbackState(tripped bool) rollout.State {
 	return rollout.State{Tripped: tripped, TrippedAt: time.Now()}
 }
+
+// Blocking a wider range must not switch off an address that is always
+// blocked, whatever the mode and allowlist.
+func TestEnforceInShadowSurvivesWiderManualBlock(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "real app") }))
+	defer up.Close()
+	for _, mode := range []string{config.ModeShadow, config.ModeEnforce} {
+		t.Run(mode, func(t *testing.T) {
+			cfg := deceptionConfig(t, up.URL, mode)
+			if mode == config.ModeEnforce {
+				cfg.Allowlist.CIDRs = []string{"203.0.113.0/24"}
+			}
+			srv, _ := startServer(t, cfg)
+			base := "http://" + srv.Addrs()[0].String()
+			store := srv.Deception().DecisionStore()
+			addManual(t, store, "203.0.113.71", "block", true)
+			if code, _ := getAs(t, base, "/", "203.0.113.71", nil); code != http.StatusForbidden {
+				t.Fatalf("enforce_in_shadow block alone: %d", code)
+			}
+			now := time.Now()
+			if _, err := store.Add(context.Background(), decision.Decision{Scope: decision.ScopeCIDR, Value: "203.0.113.0/24", Action: "block",
+				Origin: decision.OriginManual, CreatedAt: now, ExpiresAt: now.Add(4 * time.Hour)}); err != nil {
+				t.Fatal(err)
+			}
+			if code, _ := getAs(t, base, "/", "203.0.113.71", nil); code != http.StatusForbidden {
+				t.Fatalf("after also blocking the /24, the client gets %d", code)
+			}
+		})
+	}
+}

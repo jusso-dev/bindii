@@ -487,3 +487,25 @@ func TestHotReloadableKeysMatchDocs(t *testing.T) {
 		t.Fatalf("restart-only keys not reported: %v", rr)
 	}
 }
+
+func TestWebBotAuthDirectoryValidation(t *testing.T) {
+	for _, u := range []string{"https://", "https:///keys", "https://user:pw@signer.example/keys"} {
+		y := "allowlist:\n  web_bot_auth:\n    enabled: true\n    authorities: [shop.example]\n    trusted_directories: [\"" + u + "\"]\n"
+		if _, err := Load(writeFile(t, t.TempDir(), "bindii.yaml", y), nil, nil); err == nil {
+			t.Errorf("accepted %q", u)
+		}
+	}
+}
+
+func TestWebBotAuthNeedsAuthorities(t *testing.T) {
+	const y = "allowlist:\n  web_bot_auth:\n    enabled: true\n    trusted_directories: [\"https://keys.example/dir\"]\n"
+	if _, err := Load(writeFile(t, t.TempDir(), "bindii.yaml", y), nil, nil); err == nil || !strings.Contains(err.Error(), "authorities") {
+		t.Fatalf("accepted without authorities: %v", err)
+	}
+	for h, ok := range map[string]bool{"shop.example": true, "*.shop.example": true, "": false, "*": false, "*.": false, "https://shop.example": false, "shop.example:443": false, "a.*.example": false, "*.com": false, "münchen.example": false, "xn--mnchen-3ya.example": true, "localhost": true} {
+		_, err := Load(writeFile(t, t.TempDir(), "bindii.yaml", y+"    authorities: [\""+h+"\"]\n"), nil, nil)
+		if (err == nil) != ok {
+			t.Errorf("%q: %v", h, err)
+		}
+	}
+}

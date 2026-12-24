@@ -656,3 +656,31 @@ func TestRecentlyRemoved(t *testing.T) {
 		t.Fatalf("ring: %d, first %s", len(got), got[0].Value)
 	}
 }
+
+// An always-enforced decision is returned beside a stronger plain one,
+// which shadow mode or an allowlist may waive.
+func TestMatchReturnsOutrankedAlwaysDecision(t *testing.T) {
+	now := time.Now()
+	s := NewStore(Options{})
+	add := func(scope Scope, value, action string, always bool) {
+		t.Helper()
+		d := dec(scope, value, action, OriginManual, time.Hour, now)
+		d.EnforceInShadow = always
+		if _, err := s.Add(context.Background(), d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add(ScopeIP, "203.0.113.7", "tarpit", true)
+	cl := identity.Client{IP: netip.MustParseAddr("203.0.113.7")}
+	if best, always, ok := s.Match(cl, "", now, ""); !ok || !best.EnforceInShadow || always != nil {
+		t.Fatalf("alone: %+v %+v", best, always)
+	}
+	add(ScopeCIDR, "203.0.113.0/24", "block", false)
+	if best, always, _ := s.Match(cl, "", now, ""); best.Action != "block" || always == nil || always.Action != "tarpit" {
+		t.Fatalf("outranked: %+v %+v", best, always)
+	}
+	add(ScopeCIDR, "203.0.112.0/23", "block", true)
+	if best, always, _ := s.Match(cl, "", now, ""); best.Action != "block" || !best.EnforceInShadow || always != nil {
+		t.Fatalf("equal strength: %+v %+v", best, always)
+	}
+}

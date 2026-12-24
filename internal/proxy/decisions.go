@@ -24,6 +24,13 @@ type DecisionRecord struct {
 	// EnforceInShadow marks explicit manual decisions that are enforced in
 	// shadow mode, during forced shadow and for allowlisted clients.
 	EnforceInShadow bool
+	// Always is the strongest enforce_in_shadow decision, when this one is
+	// stronger but lacks the flag and so may be waived.
+	Always *DecisionRecord
+}
+
+func (r *DecisionRecord) action() Action {
+	return Action{Kind: r.Action, Reason: r.Reason, Scenario: r.Scenario, EnforceInShadow: r.EnforceInShadow, Manual: r.Origin == decision.OriginManual, decisionID: r.ID}
 }
 
 // DecisionBackend stores decisions and answers lookups on the hot path.
@@ -108,13 +115,22 @@ func (b *StoreBackend) LookupWithout(c identity.Client, session string, now time
 	if skip != ActionAllow {
 		sk = skip.String()
 	}
-	d, ok := b.Store.LookupWithout(c, session, now, sk)
+	d, always, ok := b.Store.Match(c, session, now, sk)
 	if !ok {
 		return DecisionRecord{}, false
 	}
+	rec := recordOf(d)
+	if always != nil {
+		r := recordOf(*always)
+		rec.Always = &r
+	}
+	return rec, true
+}
+
+func recordOf(d decision.Decision) DecisionRecord {
 	kind, _ := ParseActionKind(d.Action)
 	return DecisionRecord{ID: d.ID, Key: KeyOf(d.Scope, d.Value), Action: kind, Reason: d.Reason, Scenario: d.Scenario,
-		Origin: d.Origin, Expires: d.ExpiresAt, Shadow: d.Shadow, EnforceInShadow: d.EnforceInShadow}, true
+		Origin: d.Origin, Expires: d.ExpiresAt, Shadow: d.Shadow, EnforceInShadow: d.EnforceInShadow}
 }
 
 // ClientKeys returns the decision keys for a client: IP, correlation key,

@@ -557,6 +557,15 @@ func (e *Engine) inspect(ctx context.Context, s *Settings, rc *RequestContext) {
 		switch {
 		case err == nil:
 			rc.Intended = stronger(rc.Intended, a)
+			if !a.Shadow {
+				rc.live = stronger(rc.live, a)
+			}
+			if a.Manual {
+				rc.operator = stronger(rc.operator, a)
+			}
+			if a.EnforceInShadow {
+				rc.always = stronger(rc.always, a)
+			}
 		case errors.Is(err, ErrClientBody):
 			rc.InspectErr = err
 			return

@@ -291,8 +291,12 @@ type VerifiedBots struct {
 type WebBotAuth struct {
 	Enabled            bool     `yaml:"enabled"`
 	TrustedDirectories []string `yaml:"trusted_directories"` // HTTPS JWKS directory URLs
-	CacheTTL           Duration `yaml:"cache_ttl"`
-	MaxClockSkew       Duration `yaml:"max_clock_skew"`
+	// Authorities are the host names this site is served under. A bot signs
+	// the host it is visiting, so a signature for any other host was made
+	// for another site.
+	Authorities  []string `yaml:"authorities"`
+	CacheTTL     Duration `yaml:"cache_ttl"`
+	MaxClockSkew Duration `yaml:"max_clock_skew"`
 	// MaxValidity caps expires minus created (the drafts recommend 24h).
 	MaxValidity Duration `yaml:"max_validity"`
 }
@@ -758,7 +762,7 @@ func Defaults() Config {
 				Enabled: true, Providers: []string{"google", "bing", "apple", "duckduckgo"},
 				CacheTTL: Duration(24 * 3600e9), DNSTimeout: Duration(1e9),
 			},
-			WebBotAuth: WebBotAuth{TrustedDirectories: []string{}, CacheTTL: Duration(3600e9), MaxClockSkew: Duration(60e9), MaxValidity: Duration(24 * 3600e9)},
+			WebBotAuth: WebBotAuth{TrustedDirectories: []string{}, Authorities: []string{}, CacheTTL: Duration(3600e9), MaxClockSkew: Duration(60e9), MaxValidity: Duration(24 * 3600e9)},
 		},
 		Feeds: Feeds{
 			Enabled: false, PollInterval: Duration(15 * 60e9), Jitter: 0.2, Sources: []FeedSource{},

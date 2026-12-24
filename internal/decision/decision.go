@@ -183,8 +183,9 @@ func Normalise(d *Decision) error {
 // enforcing actions (challenge, tarpit, block) before log, so a manual
 // log decision never hides an automatic block; then manual before
 // automatic (an operator's challenge outranks an automatic block); then
-// block > tarpit > challenge; then the later expiry. Allowlists override
-// all enforcement except manual decisions in the rollout gate.
+// block > tarpit > challenge; then enforce_in_shadow, so that blocking a
+// wider range does not switch off an address that must always be blocked;
+// then the later expiry. The rollout gate applies allowlists afterwards.
 func Priority(a, b Decision) bool {
 	if a.Shadow != b.Shadow {
 		return !a.Shadow
@@ -199,6 +200,9 @@ func Priority(a, b Decision) bool {
 	}
 	if ra, rb := ActionRank(a.Action), ActionRank(b.Action); ra != rb {
 		return ra > rb
+	}
+	if a.EnforceInShadow != b.EnforceInShadow {
+		return a.EnforceInShadow
 	}
 	return a.ExpiresAt.After(b.ExpiresAt)
 }

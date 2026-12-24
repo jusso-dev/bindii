@@ -113,7 +113,8 @@ func (c *counter) top(n int) []Counted {
 }
 
 type flagged struct {
-	at       time.Time
+	at       time.Time    // first detection
+	last     atomic.Int64 // latest detection, which the clean streak runs from
 	clean    atomic.Uint64
 	lastSeen atomic.Int64
 }
@@ -181,13 +182,20 @@ func (r *Reporter) Record(o Observation) {
 	if o.IP.IsValid() && o.Allowlisted == "" {
 		if _, ok := r.flagged.Load(o.IP); !ok && r.nflagged.Load() < maxFlagged {
 			f := &flagged{at: o.Time}
+			f.last.Store(o.Time.UnixNano())
 			if _, loaded := r.flagged.LoadOrStore(o.IP, f); !loaded {
 				r.nflagged.Add(1)
 			}
 		} else if ok {
 			// A new detection resets the clean streak.
 			v, _ := r.flagged.Load(o.IP)
-			v.(*flagged).clean.Store(0)
+			f := v.(*flagged)
+			for t := o.Time.UnixNano(); ; {
+				if cur := f.last.Load(); t <= cur || f.last.CompareAndSwap(cur, t) {
+					break
+				}
+			}
+			f.clean.Store(0)
 		}
 	}
 }
@@ -202,7 +210,7 @@ func (r *Reporter) Clean(ip netip.Addr, t time.Time) {
 		return
 	}
 	f := v.(*flagged)
-	if t.Sub(f.at) <= 0 {
+	if t.UnixNano() <= f.last.Load() {
 		return
 	}
 	f.clean.Add(1)
@@ -227,7 +235,7 @@ func (r *Reporter) snapshot(now time.Time, n int) Report {
 	r.flagged.Range(func(k, v any) bool {
 		f := v.(*flagged)
 		c := f.clean.Load()
-		if c >= FPMinClean && time.Unix(0, f.lastSeen.Load()).Sub(f.at) >= fpMinSpan {
+		if c >= FPMinClean && time.Duration(f.lastSeen.Load()-f.last.Load()) >= fpMinSpan {
 			rep.PossibleFalsePositives++
 			rep.FalsePositives = append(rep.FalsePositives, FalsePositive{IP: k.(netip.Addr).String(), FlaggedAt: f.at, CleanAfter: c})
 		}

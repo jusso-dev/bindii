@@ -56,9 +56,11 @@ For each request with an enforcing intended action, the gate checks these in ord
 
 1. An explicit manual decision marked `enforce_in_shadow` is always enforced, even for allowlisted clients, so an operator can block a compromised client inside an allowlisted range.
 2. Other manual decisions are enforced in canary and enforce mode for every client: canary selection does not apply to them, and they stay active during forced shadow. Allowlists and shadow mode still apply to them.
-3. A stored shadow decision is only reported.
-4. Allowlists (CIDR, ASN, path, user agent with networks, verified crawler, Web Bot Auth) skip enforcement.
+3. Allowlists (CIDR, ASN, path, user agent with networks, verified crawler, Web Bot Auth) skip enforcement.
+4. A stored shadow decision is only reported.
 5. Shadow mode, then canary selection, then forced shadow.
+
+Several stages may ask for an action on one request. When the strongest one is waived by these rules, the gate applies the strongest one that is not. An operator's `enforce_in_shadow` tarpit therefore still holds a client for which scoring asks for a block in shadow mode.
 
 The outcome recorded is one of:
 
@@ -140,6 +142,7 @@ allowlist:
     enabled: true
     trusted_directories:
       - https://signer.example/.well-known/http-message-signatures-directory
+    authorities: [shop.example, "*.apps.example"]
     cache_ttl: 1h
     max_clock_skew: 1m
     max_validity: 24h
@@ -152,12 +155,13 @@ Bots that sign their requests with HTTP Message Signatures (RFC 9421), as profil
 - **Covered components:** these must include `@authority` or `@target-uri`. When `Signature-Agent` is sent, its member must be covered too.
 - **Algorithms:** `ed25519` and `rsa-pss-sha512` are supported. `alg` is optional and must match the key when present.
 - **Nonces:** `nonce` is optional, as in the drafts. When present, it is accepted only once within the signature's validity. Up to 100,000 live nonces are remembered; beyond that, the ones closest to expiry are forgotten first. Without a nonce, a captured signature can be replayed until it expires, but only for the signed authority. A replayed request is still inspected; it is only exempt from enforcement.
+- **This site only:** `authorities` lists the host names this site is served under, without ports, and is required. A request whose `Host` is not among them is never verified. A bot signs the host it visits, but the client chooses the `Host` header the signature is checked against, so a signature the bot made for another site could otherwise be replayed here under that site's name.
 - **Transport:** signatures on plain HTTP requests are refused. A request counts as HTTPS when it arrives over TLS, or when the client address came from a trusted proxy's forwarding header and the last `X-Forwarded-Proto` value (the one the nearest proxy set) is `https`. PROXY protocol alone does not count, because client headers pass through it untouched.
 - **Request binding:** as in the drafts, a signature must cover the authority (`@authority` or `@target-uri`). One that covers only `@authority` applies to any path and method on that host until it expires. Bindii does not require more components, because conforming bots would then fail. A replayed signature exempts a request from enforcement only; the request is still inspected and recorded.
 
 Keys come only from the operator's `trusted_directories`, never from a URL a request supplies, which prevents SSRF:
 
-- Directory URLs must use HTTPS. They are fetched in the background at start-up and every `cache_ttl`, with a 10-second timeout, a 256 KiB size limit and no redirects.
+- Directory URLs must use HTTPS, one per host. They are fetched in the background at start-up and every `cache_ttl`, with a 10-second timeout, a 256 KiB size limit and no redirects.
 - A `Signature-Agent` that names any other origin is rejected without a fetch.
 - An unknown key id from a trusted directory triggers a refresh, rate limited to once a minute per directory.
 - If a directory cannot be fetched, its keys are kept for up to twice `cache_ttl` and then dropped.

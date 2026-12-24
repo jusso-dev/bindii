@@ -3,6 +3,7 @@ package rollout
 import (
 	"encoding/base64"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -171,6 +172,11 @@ func (p *sfParser) params() ([]sfParam, error) {
 				return nil, err
 			}
 		}
+		// A repeated key overwrites the earlier value (RFC 8941, 4.2.3.2).
+		if i := slices.IndexFunc(out, func(p sfParam) bool { return p.Key == k }); i >= 0 {
+			out[i].Val = v
+			continue
+		}
 		out = append(out, sfParam{Key: k, Val: v})
 		if len(out) > 32 {
 			return nil, errSF
@@ -244,7 +250,12 @@ func parseDict(s string) ([]sfMember, error) {
 			}
 			m.Item = &sfItem{Val: true, Params: ps}
 		}
-		out = append(out, m)
+		// A repeated key overwrites the earlier member (RFC 8941, 4.2.2).
+		if i := slices.IndexFunc(out, func(o sfMember) bool { return o.Key == m.Key }); i >= 0 {
+			out[i] = m
+		} else {
+			out = append(out, m)
+		}
 		if len(out) > 16 {
 			return nil, errSF
 		}

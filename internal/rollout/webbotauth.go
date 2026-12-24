@@ -14,11 +14,13 @@ import (
 	"io"
 	"log/slog"
 	"math/big"
+	"net"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/jusso-dev/bindii/internal/config"
 )
 
 // Web Bot Auth verifies bots that sign requests with HTTP Message
@@ -65,6 +67,7 @@ type wbaDir struct {
 // WebBotAuth verifies signed bot requests.
 type WebBotAuth struct {
 	client  *http.Client
+	auths   []string // this site's host names
 	ttl     time.Duration
 	skew    time.Duration
 	maxVal  time.Duration
@@ -82,6 +85,9 @@ type WebBotAuth struct {
 // WebBotAuthOptions configure the verifier.
 type WebBotAuthOptions struct {
 	Directories []string
+	// Authorities are the host names this site is served under ("*." for
+	// any subdomain). Required: see ownAuthority.
+	Authorities []string
 	CacheTTL    time.Duration
 	ClockSkew   time.Duration
 	MaxValidity time.Duration
@@ -119,14 +125,48 @@ func NewWebBotAuth(o WebBotAuthOptions) (*WebBotAuth, error) {
 	w := &WebBotAuth{client: o.Client, ttl: o.CacheTTL, skew: o.ClockSkew, maxVal: o.MaxValidity, now: o.Now, log: o.Log,
 		dirs: map[string]*wbaDir{}, nonces: map[string]time.Time{}, refresh: make(chan string, 16)}
 	for _, d := range o.Directories {
-		u, err := url.Parse(d)
-		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
-			return nil, fmt.Errorf("trusted directory %q must be an https URL", d)
+		origin, err := config.DirectoryOrigin(d)
+		if err != nil {
+			return nil, fmt.Errorf("trusted directory: %w", err)
 		}
-		origin := "https://" + strings.ToLower(u.Host)
-		w.dirs[origin] = &wbaDir{url: u.String(), origin: origin, keys: map[string]*wbaKey{}}
+		if _, dup := w.dirs[origin]; dup {
+			return nil, fmt.Errorf("two trusted directories on %s", origin)
+		}
+		w.dirs[origin] = &wbaDir{url: d, origin: origin, keys: map[string]*wbaKey{}}
+	}
+	if len(o.Authorities) == 0 {
+		return nil, errors.New("web bot auth needs this site's host names")
+	}
+	for _, h := range o.Authorities {
+		if !config.ValidHostPattern(h) {
+			return nil, fmt.Errorf("invalid authority %q", h)
+		}
+		w.auths = append(w.auths, strings.ToLower(h))
 	}
 	return w, nil
+}
+
+// ownAuthority reports whether the request is addressed to this site. The
+// signature proves which host the bot meant to visit, but the client also
+// chooses the Host header it is compared with: without this check, a
+// signature a bot made for any other site would verify here when replayed
+// with that site's name.
+func (w *WebBotAuth) ownAuthority(host string) bool {
+	host = strings.ToLower(host)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.TrimSuffix(host, ".")
+	for _, a := range w.auths {
+		if suffix, ok := strings.CutPrefix(a, "*"); ok {
+			if strings.HasSuffix(host, suffix) && len(host) > len(suffix) {
+				return true
+			}
+		} else if host == a {
+			return true
+		}
+	}
+	return false
 }
 
 // Run fetches every directory, then refreshes them every cache TTL and on
@@ -141,7 +181,7 @@ func (w *WebBotAuth) Run(ctx context.Context) {
 	for _, o := range origins {
 		w.fetch(ctx, o)
 	}
-	t := time.NewTicker(min(w.ttl, time.Hour))
+	t := time.NewTicker(refreshInterval(w.ttl))
 	defer t.Stop()
 	for {
 		select {
@@ -150,17 +190,27 @@ func (w *WebBotAuth) Run(ctx context.Context) {
 		case o := <-w.refresh:
 			w.fetch(ctx, o)
 		case <-t.C:
-			now := w.now()
-			for _, o := range origins {
-				w.mu.RLock()
-				d := w.dirs[o]
-				stale := now.Sub(d.fetched) >= w.ttl
-				w.mu.RUnlock()
-				if stale {
-					w.fetch(ctx, o)
-				}
-			}
-			w.sweepNonces(now)
+			w.refreshStale(ctx, origins)
+			w.sweepNonces(w.now())
+		}
+	}
+}
+
+// refreshInterval is how often directories are checked for age. It is a
+// fraction of the TTL: a check every TTL finds a directory fetched just
+// after the previous check not quite stale, and leaves it for two TTLs.
+func refreshInterval(ttl time.Duration) time.Duration {
+	return max(min(ttl/4, 15*time.Minute), time.Millisecond)
+}
+
+func (w *WebBotAuth) refreshStale(ctx context.Context, origins []string) {
+	now := w.now()
+	for _, o := range origins {
+		w.mu.RLock()
+		stale := now.Sub(w.dirs[o].fetched) >= w.ttl
+		w.mu.RUnlock()
+		if stale {
+			w.fetch(ctx, o)
 		}
 	}
 }
@@ -414,6 +464,9 @@ func (w *WebBotAuth) Verify(r *http.Request, secure bool) (string, error) {
 	if !secure {
 		return "", errors.New("signature over an unsecured channel")
 	}
+	if !w.ownAuthority(r.Host) {
+		return "", errors.New("request is not addressed to one of this site's authorities")
+	}
 	lastErr := errors.New("no web-bot-auth signature")
 	for _, in := range inputs {
 		if in.Inner == nil {
@@ -617,17 +670,18 @@ func mustInt(ps []sfParam, k string) (int64, bool) {
 
 // originOf returns scheme://host for an https URL, or "".
 func originOf(s string) string {
-	u, err := url.Parse(s)
-	if err != nil || u.Scheme != "https" || u.Host == "" {
+	o, err := config.DirectoryOrigin(s)
+	if err != nil {
 		return ""
 	}
-	return "https://" + strings.ToLower(u.Host)
+	return o
 }
 
 // signatureBase builds the RFC 9421 signature base for the covered
 // components.
 func signatureBase(r *http.Request, in sfMember, agents []sfMember, secure bool) (string, error) {
 	var b strings.Builder
+	seen := map[string]bool{}
 	for _, it := range in.Inner {
 		name, ok := it.Val.(string)
 		if !ok {
@@ -640,6 +694,10 @@ func signatureBase(r *http.Request, in sfMember, agents []sfMember, secure bool)
 		var id strings.Builder
 		serBare(&id, name)
 		serParams(&id, it.Params)
+		if seen[id.String()] {
+			return "", fmt.Errorf("component %s is covered twice", id.String())
+		}
+		seen[id.String()] = true
 		b.WriteString(id.String())
 		b.WriteString(": ")
 		b.WriteString(val)
@@ -666,6 +724,9 @@ func authority(r *http.Request, secure bool) string {
 }
 
 func componentValue(r *http.Request, name string, ps []sfParam, agents []sfMember, secure bool) (string, error) {
+	if strings.HasPrefix(name, "@") && len(ps) > 0 {
+		return "", fmt.Errorf("unsupported parameters on %q", name)
+	}
 	switch name {
 	case "@method":
 		return r.Method, nil

@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jusso-dev/bindii/internal/config"
+
 	"github.com/jusso-dev/bindii/internal/identity"
 )
 
@@ -282,7 +284,7 @@ func TestWebBotAuth(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	clock := func() time.Time { return now }
 	v, err := NewWebBotAuth(WebBotAuthOptions{Directories: []string{ts.URL + "/.well-known/http-message-signatures-directory"},
-		Client: ts.Client(), Now: clock, CacheTTL: time.Hour})
+		Client: ts.Client(), Now: clock, CacheTTL: time.Hour, Authorities: []string{"shop.example"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -369,7 +371,7 @@ func TestWebBotAuth(t *testing.T) {
 		t.Fatalf("verification triggered %d fetches", hits.Load()-before)
 	}
 
-	if _, err := NewWebBotAuth(WebBotAuthOptions{Directories: []string{"http://insecure.example/keys"}}); err == nil {
+	if _, err := NewWebBotAuth(WebBotAuthOptions{Directories: []string{"http://insecure.example/keys"}, Authorities: []string{"shop.example"}}); err == nil {
 		t.Fatal("http directory accepted")
 	}
 }
@@ -379,7 +381,7 @@ func TestDirectoryRejectsOversize(t *testing.T) {
 		_, _ = w.Write([]byte(`{"keys":[` + strings.Repeat(" ", maxDirectoryBytes) + `]}`))
 	}))
 	defer ts.Close()
-	v, err := NewWebBotAuth(WebBotAuthOptions{Directories: []string{ts.URL}, Client: ts.Client()})
+	v, err := NewWebBotAuth(WebBotAuthOptions{Directories: []string{ts.URL}, Authorities: []string{"shop.example"}, Client: ts.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -739,5 +741,111 @@ func TestWebBotAuthLegacyAgentAndTokenAlg(t *testing.T) {
 	ag, err = parseAgents(`sig1="https://signer.example/card";type=cimd`)
 	if err != nil || agentURL(ag[0]) != "" {
 		t.Fatalf("unsupported member type must be skipped: %+v", ag)
+	}
+}
+
+// An IPv4-mapped network means the IPv4 network, as validation reads it.
+func TestAllowlistMappedCIDR(t *testing.T) {
+	const cidr = "::ffff:192.0.2.0/120"
+	p, err := config.ParsePrefixOrAddr(cidr)
+	if err != nil || p.String() != "192.0.2.0/24" {
+		t.Fatalf("validation: %s %v", p, err)
+	}
+	a, err := NewAllowlist(AllowlistSpec{CIDRs: []string{cidr}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := a.Match(identity.Client{IP: netip.MustParseAddr("192.0.2.5")}, "/"); !ok {
+		t.Fatalf("%s passed validation as %s but allowlists nobody", cidr, p)
+	}
+}
+
+// The clean streak that suggests a false positive starts at the latest
+// detection, not the first.
+func TestFalsePositiveSpanIgnoresLatestDetection(t *testing.T) {
+	t0 := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
+	r := NewReporter(t0)
+	ip := netip.MustParseAddr("203.0.113.1")
+	r.Record(Observation{Time: t0, IP: ip, Action: "block", Outcome: "shadow"})
+	again := t0.Add(10 * time.Minute)
+	r.Record(Observation{Time: again, IP: ip, Action: "block", Outcome: "shadow"})
+	for i := 1; i <= 10; i++ {
+		r.Clean(ip, again.Add(time.Duration(i)*100*time.Millisecond))
+	}
+	if rep := r.Snapshot(again.Add(2 * time.Second)); rep.PossibleFalsePositives != 0 {
+		t.Fatalf("attacker detected 2s ago reported as a possible false positive: %+v", rep.FalsePositives)
+	}
+}
+
+func TestWebBotAuthRejectsAmbiguousSetup(t *testing.T) {
+	own := []string{"shop.example"}
+	for name, o := range map[string]WebBotAuthOptions{
+		"two directories on one host": {Directories: []string{"https://keys.example/bot-a", "https://keys.example/bot-b"}, Authorities: own},
+		"credentials in the URL":      {Directories: []string{"https://user:pw@keys.example/"}, Authorities: own},
+		"no host":                     {Directories: []string{"https:///keys"}, Authorities: own},
+		"no authorities":              {Directories: []string{"https://keys.example/"}},
+	} {
+		if _, err := NewWebBotAuth(o); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+}
+
+func TestOwnAuthority(t *testing.T) {
+	w, err := NewWebBotAuth(WebBotAuthOptions{Directories: []string{"https://keys.example/"}, Authorities: []string{"Shop.example", "*.apps.example"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for host, want := range map[string]bool{
+		"shop.example": true, "SHOP.example:8443": true, "shop.example.": true, "a.apps.example": true, "a.b.apps.example": true,
+		"apps.example": false, "evilapps.example": false, "shop.example.evil.example": false, "evil.example": false, "": false, "[::1]:443": false,
+	} {
+		if got := w.ownAuthority(host); got != want {
+			t.Errorf("%q: %v, want %v", host, got, want)
+		}
+	}
+}
+
+// Directories must be refreshed every TTL. A check once per TTL finds one
+// fetched a moment after the previous check not quite stale, every time.
+func TestDirectoriesRefreshEveryTTL(t *testing.T) {
+	var hits atomic.Int32
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte(`{"keys":[]}`))
+	}))
+	defer ts.Close()
+	now := time.Unix(1_800_000_000, 0)
+	w, err := NewWebBotAuth(WebBotAuthOptions{Directories: []string{ts.URL}, Authorities: []string{"shop.example"}, Client: ts.Client(),
+		CacheTTL: time.Hour, Now: func() time.Time { now = now.Add(time.Millisecond); return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.fetch(context.Background(), ts.URL)
+	start := now
+	for at := refreshInterval(w.ttl); at <= 10*w.ttl; at += refreshInterval(w.ttl) {
+		now = start.Add(at)
+		w.refreshStale(context.Background(), []string{ts.URL})
+	}
+	if got := hits.Load(); got < 8 {
+		t.Fatalf("%d fetches in ten TTLs", got)
+	}
+}
+
+// RFC 8941: a repeated dictionary key or parameter overwrites the earlier one.
+func TestStructuredFieldsLastValueWins(t *testing.T) {
+	d, err := parseDict(`a=1;p=1;q=2;p=3, b=2, a=("x");r`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d) != 2 || d[0].Key != "a" || d[0].Inner == nil || d[1].Key != "b" {
+		t.Fatalf("%+v", d)
+	}
+	d, err = parseDict(`a=1;p=1;q=2;p=3`)
+	if err != nil || len(d[0].Item.Params) != 2 {
+		t.Fatalf("%+v %v", d, err)
+	}
+	if v, _ := param(d[0].Item.Params, "p"); v != int64(3) {
+		t.Fatalf("p = %v", v)
 	}
 }

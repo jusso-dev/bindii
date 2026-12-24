@@ -161,6 +161,32 @@ func ParsePrefixOrAddr(s string) (netip.Prefix, error) {
 	return netip.PrefixFrom(a, a.BitLen()), nil
 }
 
+// DirectoryOrigin returns the origin (https://host[:port]) of a Web Bot Auth
+// key directory URL.
+func DirectoryOrigin(s string) (string, error) {
+	u, err := url.Parse(s)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
+		return "", fmt.Errorf("%q must be an https:// URL with a host and no credentials", s)
+	}
+	return "https://" + strings.TrimSuffix(strings.ToLower(u.Host), ":443"), nil
+}
+
+// ValidHostPattern accepts an ASCII host name (punycode for international
+// names, as clients send it), or "*." and a name of at least two labels.
+func ValidHostPattern(h string) bool {
+	name, wild := strings.CutPrefix(h, "*.")
+	labels := strings.Split(name, ".")
+	if len(name) > 253 || wild && len(labels) < 2 {
+		return false
+	}
+	for _, l := range labels {
+		if l == "" || len(l) > 63 || strings.Trim(strings.ToLower(l), "abcdefghijklmnopqrstuvwxyz0123456789-_") != "" {
+			return false
+		}
+	}
+	return true
+}
+
 func validateProxy(c *Config, add func(path, format string, args ...any)) {
 	seen := map[string]int{}
 	for i, r := range c.Proxy.Routes {
@@ -521,10 +547,24 @@ func validateRollout(c *Config, add func(path, format string, args ...any)) {
 		add("allowlist.verified_bots.dns_timeout", "must be between 100ms and 10s")
 	}
 	wb := a.WebBotAuth
+	origins := map[string]bool{}
 	for i, u := range wb.TrustedDirectories {
-		if !strings.HasPrefix(u, "https://") {
-			add(fmt.Sprintf("allowlist.web_bot_auth.trusted_directories[%d]", i), "must be an https:// URL")
+		p := fmt.Sprintf("allowlist.web_bot_auth.trusted_directories[%d]", i)
+		o, err := DirectoryOrigin(u)
+		if err != nil {
+			add(p, "%v", err)
+		} else if origins[o] {
+			add(p, "%s is already listed: one directory per host", o)
 		}
+		origins[o] = true
+	}
+	for i, h := range wb.Authorities {
+		if !ValidHostPattern(h) {
+			add(fmt.Sprintf("allowlist.web_bot_auth.authorities[%d]", i), "%q must be a host name without a port (xn-- form for international names), or *. and a domain", h)
+		}
+	}
+	if wb.Enabled && len(wb.Authorities) == 0 {
+		add("allowlist.web_bot_auth.authorities", "list the host names of this site when enabled: signatures made for other sites must be refused")
 	}
 	if d := wb.MaxValidity.D(); d < 60e9 || d > 7*24*3600e9 {
 		add("allowlist.web_bot_auth.max_validity", "must be between 1m and 168h")

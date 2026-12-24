@@ -762,8 +762,14 @@ func (s *Store) LookupAt(c identity.Client, session string, now time.Time) (Deci
 // example challenge decisions for a client holding a valid pass, so a
 // lower-priority block still applies).
 func (s *Store) LookupWithout(c identity.Client, session string, now time.Time, skip string) (Decision, bool) {
-	var best Decision
-	found := false
+	best, _, ok := s.Match(c, session, now, skip)
+	return best, ok
+}
+
+// Match is LookupWithout that also returns the strongest enforce_in_shadow
+// decision when a stronger one without the flag outranks it. Where that one
+// is waived (shadow mode, an allowlisted client), the returned one is not.
+func (s *Store) Match(c identity.Client, session string, now time.Time, skip string) (best Decision, always *Decision, found bool) {
 	consider := func(list []*entry) {
 		for _, e := range list {
 			if !e.d.ExpiresAt.After(now) || (skip != "" && e.d.Action == skip) {
@@ -772,13 +778,17 @@ func (s *Store) LookupWithout(c identity.Client, session string, now time.Time, 
 			if !found || Priority(e.d, best) {
 				best, found = e.d, true
 			}
+			if e.d.EnforceInShadow && ActionRank(e.d.Action) > 1 && (always == nil || Priority(e.d, *always)) {
+				d := e.d
+				always = &d
+			}
 		}
 	}
 	ip := c.IP.Unmap()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if len(s.byID) == 0 {
-		return Decision{}, false
+		return Decision{}, nil, false
 	}
 	if ip.IsValid() {
 		consider(s.byValue[scopeValue{ScopeIP, ip.String()}])
@@ -804,7 +814,10 @@ func (s *Store) LookupWithout(c identity.Client, session string, now time.Time, 
 	if c.ASN != 0 {
 		consider(s.byValue[scopeValue{ScopeASN, strconv.FormatUint(uint64(c.ASN), 10)}])
 	}
-	return best, found
+	if best.EnforceInShadow {
+		always = nil
+	}
+	return best, always, found
 }
 
 // matchLocked applies f and, unless shadow decisions are requested,

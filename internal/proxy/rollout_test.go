@@ -2,10 +2,16 @@ package proxy
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/tls"
+	"encoding/base64"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -423,5 +429,314 @@ func TestLogSampler(t *testing.T) {
 	l.allow()
 	if ok != 3 || dropped != 7 {
 		t.Fatalf("allowed %d, dropped %d", ok, dropped)
+	}
+}
+
+// A bot signs the host it visits, and the client chooses the Host header
+// the signature is checked against, so the host must be one of ours.
+func TestWebBotAuthRefusesSignaturesForOtherSites(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"keys":[{"kty":"OKP","crv":"Ed25519","x":"%s"}]}`, base64.RawURLEncoding.EncodeToString(pub))
+	}))
+	defer dir.Close()
+	cfg := testDefaults()
+	cfg.Mode = config.ModeEnforce
+	cfg.Allowlist.VerifiedBots.Enabled = false
+	cfg.Allowlist.WebBotAuth.Enabled = true
+	cfg.Allowlist.WebBotAuth.TrustedDirectories = []string{dir.URL}
+	cfg.Allowlist.WebBotAuth.Authorities = []string{"shop.example"}
+	e := newTestEngine(Settings{})
+	attacker := netip.MustParseAddr("203.0.113.66")
+	e.SetResolver(func(*http.Request) identity.Client {
+		return identity.Client{IP: attacker, IPSource: identity.SourceRemoteAddr}
+	})
+	e.SetStages([]Stage{StageFunc{N: "detect", F: func(context.Context, *RequestContext) (Action, error) {
+		return Action{Kind: ActionBlock, Scenario: "test/s"}, nil
+	}}})
+	g, err := NewRolloutGate(&cfg, e, GateOptions{Secret: []byte("0123456789abcdef0123456789abcdef"), HTTPClient: dir.Client()}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = g.Close(context.Background()) })
+	h := e.Handler(okHandler())
+
+	now := time.Now().Unix()
+	params := fmt.Sprintf(`("@authority");created=%d;expires=%d;keyid="%s";tag="web-bot-auth"`, now, now+3600, rollout.Thumbprint(pub))
+	send := func(signedFor, host string) int {
+		sig := ed25519.Sign(priv, []byte("\"@authority\": "+signedFor+"\n\"@signature-params\": "+params))
+		r := httptest.NewRequest(http.MethodGet, "https://shop.example/admin", nil)
+		r.TLS = &tls.ConnectionState{ServerName: "shop.example"}
+		r.Host = host
+		r.Header.Set("Signature-Input", "sig1="+params)
+		r.Header.Set("Signature", "sig1=:"+base64.StdEncoding.EncodeToString(sig)+":")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		return rec.Code
+	}
+	// A signature made for another site, replayed here with its Host.
+	replay := func() {
+		t.Helper()
+		if code := send("other.example", "other.example"); code != http.StatusForbidden || g.dynamicallyAllowed(attacker) {
+			t.Fatalf("signature for another site: status %d, exempt at bouncers %v", code, g.dynamicallyAllowed(attacker))
+		}
+	}
+	replay()
+	deadline := time.Now().Add(5 * time.Second) // the key directory loads in the background
+	for send("shop.example", "shop.example") != http.StatusOK {
+		if time.Now().After(deadline) {
+			t.Fatal("a valid signature for this site was never accepted")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	g.forgetDynamic()
+	replay() // now that the key is known
+}
+
+// A stored shadow block is only reported, so it must not replace a live
+// challenge while actions are enforced.
+func TestShadowDecisionDoesNotMaskLiveAction(t *testing.T) {
+	cfg := testDefaults()
+	cfg.Mode = config.ModeEnforce
+	e, _, log := gateEngine(t, cfg, false)
+	run := func(stored Action) (Action, string) {
+		e.SetStages([]Stage{
+			StageFunc{N: "stored", F: func(context.Context, *RequestContext) (Action, error) { return stored, nil }},
+			StageFunc{N: "scoring", F: func(context.Context, *RequestContext) (Action, error) {
+				return Action{Kind: ActionChallenge, Reason: "behaviour_score"}, nil
+			}},
+		})
+		send(e.Handler(okHandler()), "203.0.113.9", "", "/")
+		return log.last()
+	}
+	if a, outcome := run(Action{}); outcome != OutcomeEnforced {
+		t.Fatalf("control: %+v %s", a, outcome)
+	}
+	if a, outcome := run((&DeceptionService{}).shadowAction(&DecisionRecord{Action: ActionBlock, Origin: "scoring", Shadow: true})); outcome != OutcomeEnforced {
+		t.Fatalf("live challenge dropped because the client also has a shadow block: applied %+v, outcome %s", a, outcome)
+	}
+}
+
+// In shadow mode nothing is enforced, and the stronger action is reported.
+func TestShadowDecisionReportedInShadowMode(t *testing.T) {
+	cfg := testDefaults()
+	e, _, log := gateEngine(t, cfg, false)
+	e.SetStages([]Stage{
+		StageFunc{N: "stored", F: func(context.Context, *RequestContext) (Action, error) {
+			return Action{Kind: ActionBlock, Scenario: "stored", Shadow: true}, nil
+		}},
+		StageFunc{N: "scoring", F: func(context.Context, *RequestContext) (Action, error) { return Action{Kind: ActionChallenge}, nil }},
+	})
+	send(e.Handler(okHandler()), "203.0.113.9", "", "/")
+	if a, outcome := log.last(); outcome != OutcomeShadow || a.Scenario != "stored" {
+		t.Fatalf("%+v %s", a, outcome)
+	}
+}
+
+func TestAllowlistedShadowDecisionCounted(t *testing.T) {
+	cfg := testDefaults()
+	cfg.Mode = config.ModeShadow
+	cfg.Allowlist.CIDRs = []string{"192.0.2.0/24"}
+	_, g, _ := gateEngine(t, cfg, false)
+	rc := &RequestContext{ReceivedAt: time.Now(), Client: identity.Client{IP: netip.MustParseAddr("192.0.2.5")}}
+	g.Apply(rc, Action{Kind: ActionBlock, Scenario: "test/s", Shadow: true}) // a stored shadow decision
+	rep, rates := g.Reporter.Snapshot(time.Now()), g.Breaker.Rates()
+	if rep.WouldEnforce != 0 || rates.WindowWould != 0 {
+		t.Fatalf("allowlisted client counted as would-be enforcement: report %d, breaker %d, outcome %s", rep.WouldEnforce, rates.WindowWould, rc.Rollout)
+	}
+}
+
+// Clients remembered under a rule must be forgotten when it is removed,
+// even if the reload that removed it failed at first.
+func TestExemptionsForgottenAfterFailedReload(t *testing.T) {
+	cfg := testDefaults()
+	cfg.Mode = config.ModeEnforce
+	cfg.Allowlist.ASNs = []uint32{64500}
+	_, g, _ := gateEngine(t, cfg, false)
+	ip := netip.MustParseAddr("203.0.113.9")
+	request := func() string {
+		rc := &RequestContext{ReceivedAt: time.Now(), Client: identity.Client{IP: ip, ASN: 64500}}
+		g.Apply(rc, Action{Kind: ActionBlock, Scenario: "test/s"})
+		return rc.Rollout
+	}
+	next := cfg
+	next.Allowlist.VerifiedBots.Enabled = false
+	next.Allowlist.ASNs = nil
+	file := filepath.Join(t.TempDir(), "partners.txt")
+	next.Allowlist.CIDRFiles = []string{file}
+	g.Reload(&next) // fails: the file is missing, the old allowlist stays
+	if o := request(); o != OutcomeAllowlisted {
+		t.Fatalf("control: %s", o)
+	}
+	if err := os.WriteFile(file, []byte("198.51.100.0/24\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g.Reload(&next)
+	if o := request(); o != OutcomeEnforced {
+		t.Fatalf("control: ASN still allowlisted at L7: %s", o)
+	}
+	if g.dynamicallyAllowed(ip) {
+		t.Fatal("L7 blocks the client, but bouncers still exempt it (remembered for 24h)")
+	}
+}
+
+// Whatever the strongest action is, the client gets the strongest one that
+// is not waived. Otherwise an operator's tarpit would stop applying as soon
+// as the client behaved badly enough for scoring to ask for a block.
+func TestGateAppliesStrongestActionThatIsNotWaived(t *testing.T) {
+	kinds := []ActionKind{ActionAllow, ActionChallenge, ActionTarpit, ActionBlock}
+	for _, mode := range []string{"shadow", "enforce", "forced shadow", "outside canary"} {
+		for _, listed := range []bool{false, true} {
+			cfg := testDefaults()
+			cfg.Mode = config.ModeEnforce
+			switch mode {
+			case "shadow":
+				cfg.Mode = config.ModeShadow
+			case "outside canary":
+				cfg.Mode = config.ModeCanary
+				cfg.Rollout.CanaryPercent = 0
+			}
+			if listed {
+				cfg.Allowlist.CIDRs = []string{"203.0.113.0/24"}
+			}
+			e, g, log := gateEngine(t, cfg, false)
+			if mode == "forced shadow" {
+				g.Breaker.Restore(rollout.State{Tripped: true, TrippedAt: time.Now(), Reason: "test"})
+			}
+			for _, flag := range []string{"manual", "always", "stored shadow"} {
+				for _, stored := range kinds {
+					for _, scored := range kinds {
+						op := Action{Kind: stored, Reason: "stored", Manual: flag != "stored shadow", EnforceInShadow: flag == "always", Shadow: flag == "stored shadow"}
+						if stored == ActionAllow {
+							op = Action{}
+						}
+						e.SetStages([]Stage{
+							StageFunc{N: "stored", F: func(context.Context, *RequestContext) (Action, error) { return op, nil }},
+							StageFunc{N: "scoring", F: func(context.Context, *RequestContext) (Action, error) { return Action{Kind: scored}, nil }},
+						})
+						want := ActionAllow
+						if flag == "always" || flag == "manual" && !listed && mode != "shadow" {
+							want = stored
+						}
+						if mode == "enforce" && !listed {
+							want = max(want, scored)
+						}
+						send(e.Handler(okHandler()), "203.0.113.9", "", "/")
+						got, _ := log.last()
+						if !got.Kind.Enforcing() || got.Shadow {
+							got.Kind = ActionAllow
+						}
+						if got.Kind != want {
+							t.Errorf("%s, allowlisted %v, %s %s, scoring %s: applied %s, want %s", mode, listed, flag, stored, scored, got.Kind, want)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+// A failed allowlist reload changes none of the allowlist, so it keeps what
+// is remembered; editing a rules file in place changes the rules.
+func TestReloadForgetsExactlyWhenRulesChange(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "asns.txt")
+	write := func(s string) {
+		if err := os.WriteFile(file, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("64500\n64501\n")
+	cfg := testDefaults()
+	cfg.Allowlist.ASNFiles = []string{file}
+	cfg.Allowlist.VerifiedBots.Enabled = false // as gateEngine sets it
+	_, g, _ := gateEngine(t, cfg, false)
+	ip := netip.MustParseAddr("203.0.113.9")
+	remember := func() {
+		g.noteDynamic(ip)
+		if !g.dynamicallyAllowed(ip) {
+			t.Fatal("control: not remembered")
+		}
+	}
+	remember()
+	same := cfg
+	g.Reload(&same)
+	if !g.dynamicallyAllowed(ip) {
+		t.Error("an unchanged allowlist forgot its clients")
+	}
+	broken := cfg
+	broken.Allowlist.CIDRFiles = []string{filepath.Join(t.TempDir(), "missing.txt")}
+	broken.Allowlist.VerifiedBots.Enabled = !cfg.Allowlist.VerifiedBots.Enabled
+	before := g.bots.Load()
+	g.Reload(&broken)
+	if !g.dynamicallyAllowed(ip) || g.bots.Load() != before {
+		t.Error("a failed reload changed part of the allowlist")
+	}
+	write("64500\n")
+	g.Reload(&same)
+	if g.dynamicallyAllowed(ip) {
+		t.Error("clients still remembered after an ASN was removed from the file")
+	}
+}
+
+// A client can be covered by a plain manual decision and a weaker
+// always-enforced one. They are waived under different conditions, so both
+// must survive a stronger action from scoring.
+func TestGateFallsBackThroughOperatorDecisions(t *testing.T) {
+	for mode, want := range map[string]ActionKind{config.ModeShadow: ActionChallenge, config.ModeCanary: ActionTarpit, "forced shadow": ActionTarpit, config.ModeEnforce: ActionBlock} {
+		cfg := testDefaults()
+		cfg.Mode = mode
+		cfg.Rollout.CanaryPercent = 0
+		if mode == "forced shadow" {
+			cfg.Mode = config.ModeEnforce
+		}
+		e, g, log := gateEngine(t, cfg, false)
+		if mode == "forced shadow" {
+			g.Breaker.Restore(rollout.State{Tripped: true, TrippedAt: time.Now(), Reason: "test"})
+		}
+		var id any
+		e.AddObserver(ObserverFunc(func(rc *RequestContext) { id = rc.Annotations[annotationDecisionID] }))
+		e.SetStages([]Stage{
+			StageFunc{N: "stored", F: func(_ context.Context, rc *RequestContext) (Action, error) {
+				rec := DecisionRecord{ID: 1, Action: ActionTarpit, Origin: "manual"}
+				rc.always = (&DecisionRecord{ID: 2, Action: ActionChallenge, Origin: "manual", EnforceInShadow: true}).action()
+				rc.Annotations[annotationDecisionID] = rec.ID
+				return rec.action(), nil
+			}},
+			StageFunc{N: "scoring", F: func(context.Context, *RequestContext) (Action, error) {
+				return Action{Kind: ActionBlock, Scenario: "s"}, nil
+			}},
+		})
+		send(e.Handler(okHandler()), "203.0.113.9", "", "/")
+		if got, _ := log.last(); got.Kind != want || got.Shadow {
+			t.Errorf("%s: applied %+v, want %s", mode, got, want)
+		}
+		if want == ActionChallenge && id != int64(2) {
+			t.Errorf("%s: attributed to decision %v, want 2", mode, id)
+		}
+	}
+}
+
+// The rate of would-be enforcement must not depend on the mode, or a
+// promotion from shadow would look like a spike.
+func TestBreakerRateIndependentOfFallback(t *testing.T) {
+	for _, mode := range []string{config.ModeShadow, config.ModeEnforce} {
+		cfg := testDefaults()
+		cfg.Mode = mode
+		e, g, _ := gateEngine(t, cfg, false)
+		e.SetStages([]Stage{
+			StageFunc{N: "stored", F: func(context.Context, *RequestContext) (Action, error) {
+				return Action{Kind: ActionBlock, Scenario: "feed", Shadow: true, Staged: true}, nil
+			}},
+			StageFunc{N: "scoring", F: func(context.Context, *RequestContext) (Action, error) {
+				return Action{Kind: ActionChallenge, Scenario: "s"}, nil
+			}},
+		})
+		send(e.Handler(okHandler()), "203.0.113.9", "", "/")
+		if got := g.Breaker.Rates().WindowWould; got != 1 {
+			t.Errorf("%s: %d requests counted, want 1", mode, got)
+		}
 	}
 }

@@ -89,9 +89,12 @@ type RolloutGate struct {
 	dyn      map[netip.Addr]time.Time // remembered per-request allowlist verdicts
 	dynDirty bool
 	allowCfg config.Allowlist
-	ctx      context.Context
-	cancel   context.CancelFunc
-	wg       sync.WaitGroup
+	// allowRules fingerprints the rules in force, as read when they were
+	// applied: rules live partly in files, which may have changed since.
+	allowRules string
+	ctx        context.Context
+	cancel     context.CancelFunc
+	wg         sync.WaitGroup
 }
 
 // GateOptions configure the gate.
@@ -134,7 +137,7 @@ func NewRolloutGate(cfg *config.Config, pipeline *Engine, o GateOptions, log *sl
 		persist:  o.Persist,
 	}
 	g.ctx, g.cancel = context.WithCancel(context.Background())
-	g.allowCfg = cfg.Allowlist
+	g.allowCfg, g.allowRules = cfg.Allowlist, rememberFingerprint(cfg.Allowlist)
 	g.decisionLog = newLogSampler(decisionLogRate, o.Now)
 	g.decisionLog.log = func(n uint64) {
 		g.log.Info("rollout decision log lines suppressed", "count", n, "limit_per_second", decisionLogRate)
@@ -230,7 +233,7 @@ func (g *RolloutGate) applyWebBotAuth(c *config.Config, client *http.Client) err
 	}
 	// Build the new verifier first: a failed reload keeps the running one.
 	v, err := rollout.NewWebBotAuth(rollout.WebBotAuthOptions{
-		Directories: wb.TrustedDirectories, CacheTTL: wb.CacheTTL.D(), ClockSkew: wb.MaxClockSkew.D(), MaxValidity: wb.MaxValidity.D(),
+		Directories: wb.TrustedDirectories, Authorities: wb.Authorities, CacheTTL: wb.CacheTTL.D(), ClockSkew: wb.MaxClockSkew.D(), MaxValidity: wb.MaxValidity.D(),
 		Client: client, Now: g.now, Log: g.log,
 	})
 	if err != nil {
@@ -256,16 +259,16 @@ func (g *RolloutGate) stopWBALocked() {
 // Reload updates reloadable settings. An invalid allowlist file keeps the
 // previous allowlist.
 func (g *RolloutGate) Reload(c *config.Config) {
-	g.mu.Lock()
-	prevAllow := g.allowCfg
-	g.allowCfg = c.Allowlist
-	g.mu.Unlock()
-	if rememberFingerprint(prevAllow) != rememberFingerprint(c.Allowlist) {
-		// Remembered verdicts may no longer hold: start again.
-		g.forgetDynamic()
-	}
 	prev := g.settings.Load().mode
-	if err := g.applySettings(c); err != nil {
+	rules := rememberFingerprint(c.Allowlist)
+	if err := g.applySettings(c); err == nil {
+		if rememberFingerprint(c.Allowlist) != rules {
+			rules = "" // a file changed while it was read: unknown
+		}
+		g.applyAllowRules(c, rules)
+	} else {
+		// The allowlist is one unit: verified crawlers and signed bots keep
+		// their previous settings too.
 		g.log.Error("allowlist reload failed, keeping the previous allowlist", "error", err.Error())
 		cur := *g.settings.Load()
 		cur.mode, cur.percent, cur.canaryKey = c.Mode, c.Rollout.CanaryPercent, c.Rollout.CanaryKey
@@ -273,7 +276,6 @@ func (g *RolloutGate) Reload(c *config.Config) {
 	}
 	g.applyBucketer(c)
 	g.Breaker.Apply(breakerSettings(c))
-	g.applyBots(c, nil)
 	g.mu.Lock()
 	store := g.store
 	g.mu.Unlock()
@@ -284,13 +286,30 @@ func (g *RolloutGate) Reload(c *config.Config) {
 			g.log.Info("allowlist change released stored decisions", "count", n)
 		}
 	}
-	if err := g.applyWebBotAuth(c, nil); err != nil {
-		g.log.Error("web bot auth reload failed", "error", err.Error())
-	}
 	if prev != c.Mode {
 		g.log.Info("rollout mode changed", "from", prev, "to", c.Mode)
 		g.modeChanged(c)
 		g.syncStore()
+	}
+}
+
+// applyAllowRules applies the crawler and signature settings that go with a
+// new allowlist, and forgets the clients remembered under the old rules.
+// rules is the fingerprint of the new ones.
+func (g *RolloutGate) applyAllowRules(c *config.Config, rules string) {
+	g.applyBots(c, nil)
+	if err := g.applyWebBotAuth(c, nil); err != nil {
+		g.log.Error("web bot auth reload failed", "error", err.Error())
+		rules = "" // unknown: the next reload forgets
+	}
+	g.mu.Lock()
+	changed := rules == "" || rules != g.allowRules
+	g.allowCfg, g.allowRules = c.Allowlist, rules
+	g.mu.Unlock()
+	if changed {
+		// After the new rules are in place, or requests would go on being
+		// remembered under the old ones.
+		g.forgetDynamic()
 	}
 }
 
@@ -360,27 +379,50 @@ func (g *RolloutGate) Apply(rc *RequestContext, a Action) Action {
 	}
 	// Precedence: explicit manual decisions (enforce_in_shadow) win over
 	// everything, including allowlists, so an operator can block a
-	// compromised client inside an allowlisted range. Then stored shadow
-	// decisions, allowlists, shadow mode, canary selection and forced
-	// shadow.
-	outcome := OutcomeEnforced
-	allowReason := ""
-	switch {
-	case a.EnforceInShadow:
-	case a.Shadow:
-		outcome = OutcomeShadow
-	default:
-		if r, ok := g.allowlisted(rc, s); ok {
-			outcome, allowReason = OutcomeAllowlisted, r
-		} else if s.mode == config.ModeShadow {
-			outcome = OutcomeShadow
-		} else if a.Manual {
+	// compromised client inside an allowlisted range. Then allowlists,
+	// stored shadow decisions, shadow mode, canary selection and forced
+	// shadow. Allowlists come before shadow decisions, which enforce
+	// nothing either, so that allowlisted clients stay out of the breaker's
+	// rate and the report.
+	allowReason, allowKnown, allowed := "", false, false
+	outcomeOf := func(a Action) string {
+		if a.EnforceInShadow {
+			return OutcomeEnforced
+		}
+		if !allowKnown { // once per request: a signature's nonce is single use
+			allowReason, allowed = g.allowlisted(rc, s)
+			allowKnown = true
+		}
+		switch {
+		case allowed:
+			return OutcomeAllowlisted
+		case a.Shadow || s.mode == config.ModeShadow:
+			return OutcomeShadow
+		case a.Manual:
 			// Operator decisions apply to every client and stay active
 			// during forced shadow, at L7 as at the bouncers.
-		} else if s.mode == config.ModeCanary && !g.inCanary(rc, s) {
-			outcome = OutcomeCanaryExcluded
-		} else if g.Breaker.Tripped() {
-			outcome = OutcomeForcedShadow
+			return OutcomeEnforced
+		case s.mode == config.ModeCanary && !g.inCanary(rc, s):
+			return OutcomeCanaryExcluded
+		case g.Breaker.Tripped():
+			return OutcomeForcedShadow
+		}
+		return OutcomeEnforced
+	}
+	outcome := outcomeOf(a)
+	asked, askedOutcome := a, outcome
+	if a.Kind.Enforcing() && outcome != OutcomeEnforced {
+		// The strongest action is waived. A weaker one that is not must
+		// still apply, or a client would get further by behaving worse.
+		for _, alt := range []Action{rc.live, rc.operator, rc.always} {
+			if !alt.Kind.Enforcing() || outcomeOf(alt) != OutcomeEnforced {
+				continue
+			}
+			a, outcome = alt, OutcomeEnforced
+			if a.decisionID != 0 {
+				rc.Annotations[annotationDecisionID] = a.decisionID
+			}
+			break
 		}
 	}
 	rc.Rollout = outcome
@@ -402,14 +444,26 @@ func (g *RolloutGate) Apply(rc *RequestContext, a Action) Action {
 	// Staged feed content is measured apart, for promotion, and never in
 	// the live rate (whatever the rollout mode), so the staging judge
 	// sees it in shadow mode too and nothing is counted twice.
-	counted := !a.EnforceInShadow && !a.Manual && !a.Staged && outcome != OutcomeAllowlisted && (!a.Shadow || g.RecordShadow())
-	g.Breaker.Record(counted, a.Scenario)
-	if a.Staged && outcome != OutcomeAllowlisted {
-		g.Breaker.RecordStaged(a.Scenario)
+	// The rate uses the actions asked for, not the one that applied: which
+	// fallback applies depends on the mode.
+	counts := func(a Action, outcome string) bool {
+		return !a.EnforceInShadow && !a.Manual && !a.Staged && outcome != OutcomeAllowlisted && (!a.Shadow || g.RecordShadow())
 	}
-	// The report records every detection, whatever the outcome.
-	if !a.EnforceInShadow && !a.Manual {
+	if !counts(asked, askedOutcome) && rc.live.Kind.Enforcing() && counts(rc.live, askedOutcome) {
+		g.Breaker.Record(true, rc.live.Scenario)
+	} else {
+		g.Breaker.Record(counts(asked, askedOutcome), asked.Scenario)
+	}
+	if asked.Staged && askedOutcome != OutcomeAllowlisted {
+		g.Breaker.RecordStaged(asked.Scenario)
+	}
+	// The report records every detection, whatever the outcome. Manual
+	// decisions are not detections, but one may have replaced one.
+	switch {
+	case !a.EnforceInShadow && !a.Manual:
 		g.record(rc, a, outcome, allowReason)
+	case !asked.EnforceInShadow && !asked.Manual:
+		g.record(rc, asked, askedOutcome, allowReason)
 	}
 	return out
 }
@@ -854,7 +908,7 @@ func (g *RolloutGate) save() {
 	p := g.persisted
 	p.Breaker = g.Breaker.State()
 	p.Remembered = rem
-	p.RememberedFor = rememberFingerprint(g.allowCfg)
+	p.RememberedFor = g.allowRules
 	p.UpdatedAt = g.now()
 	g.persisted = p
 	g.mu.Unlock()

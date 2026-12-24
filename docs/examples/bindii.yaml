@@ -41,6 +41,7 @@ allowlist:
   web_bot_auth:
     enabled: false
     trusted_directories: []        # https URLs of trusted bot key directories
+    authorities: []                # this site's host names (required when enabled), "*.example.com" allowed
     cache_ttl: 1h
     max_clock_skew: 1m
     max_validity: 24h              # cap on expires minus created

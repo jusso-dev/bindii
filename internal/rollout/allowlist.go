@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jusso-dev/bindii/internal/config"
 	"github.com/jusso-dev/bindii/internal/identity"
 )
 
@@ -97,7 +98,7 @@ type UAEntrySpec struct {
 func NewAllowlist(s AllowlistSpec) (*Allowlist, error) {
 	a := &Allowlist{asns: map[uint32]bool{}}
 	for _, c := range s.CIDRs {
-		p, err := parseNet(c)
+		p, err := config.ParsePrefixOrAddr(c)
 		if err != nil {
 			return nil, err
 		}
@@ -105,7 +106,7 @@ func NewAllowlist(s AllowlistSpec) (*Allowlist, error) {
 	}
 	for _, f := range s.CIDRFiles {
 		err := readLines(f, func(line string) error {
-			p, err := parseNet(line)
+			p, err := config.ParsePrefixOrAddr(line)
 			if err == nil {
 				a.nets.add(p)
 			}
@@ -144,7 +145,7 @@ func NewAllowlist(s AllowlistSpec) (*Allowlist, error) {
 			e.Exact = u.Match
 		}
 		for _, c := range u.CIDRs {
-			p, err := parseNet(c)
+			p, err := config.ParsePrefixOrAddr(c)
 			if err != nil {
 				return nil, err
 			}
@@ -156,23 +157,6 @@ func NewAllowlist(s AllowlistSpec) (*Allowlist, error) {
 		a.uas = append(a.uas, e)
 	}
 	return a, nil
-}
-
-func parseNet(s string) (netip.Prefix, error) {
-	s = strings.TrimSpace(s)
-	if strings.Contains(s, "/") {
-		p, err := netip.ParsePrefix(s)
-		if err != nil {
-			return netip.Prefix{}, fmt.Errorf("invalid CIDR %q", s)
-		}
-		return p.Masked(), nil
-	}
-	a, err := netip.ParseAddr(s)
-	if err != nil {
-		return netip.Prefix{}, fmt.Errorf("invalid IP %q", s)
-	}
-	a = a.Unmap()
-	return netip.PrefixFrom(a, a.BitLen()), nil
 }
 
 func sortDesc(b []int) {
