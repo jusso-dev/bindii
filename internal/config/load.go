@@ -232,7 +232,9 @@ func envOverrides(env []string) []override {
 	var out []override
 	for _, kv := range env {
 		name, value, ok := strings.Cut(kv, "=")
-		if !ok || !strings.HasPrefix(name, EnvPrefix) || ReservedEnv[name] {
+		// An empty variable counts as not set: that is what Compose and
+		// shell scripts pass on for one that is not.
+		if !ok || value == "" || !strings.HasPrefix(name, EnvPrefix) || ReservedEnv[name] {
 			continue
 		}
 		rest := strings.TrimPrefix(name, EnvPrefix)
@@ -248,7 +250,8 @@ func envOverrides(env []string) []override {
 
 // setPath sets a dotted path in a mapping node, creating intermediate
 // mappings. Values that start with "[" or "{" are parsed as YAML flow
-// collections so list values can be overridden.
+// collections so list values can be overridden. Two quotes, or nothing, are
+// the empty string.
 func setPath(root *yaml.Node, path, value string) error {
 	segs := strings.Split(path, ".")
 	for _, s := range segs {
@@ -297,6 +300,9 @@ func overrideNode(value string) (*yaml.Node, error) {
 			return nil, fmt.Errorf("invalid YAML flow value %q", value)
 		}
 		return doc.Content[0], nil
+	}
+	if t == "" || t == "''" || t == `""` {
+		return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str"}, nil
 	}
 	// Leave the tag empty so the decoder resolves bools and numbers, while
 	// string fields still accept any scalar.

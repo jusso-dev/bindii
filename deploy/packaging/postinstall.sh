@@ -32,7 +32,7 @@ fi
 cat <<'MSG'
 Bindii is installed but not started. Next steps:
   1. Edit /etc/bindii/bindii.yaml (upstream.url, server.listen).
-  2. bindii config validate --config /etc/bindii/bindii.yaml
+  2. bindii config validate
   3. systemctl enable --now bindii
 It starts in shadow mode; see /usr/share/doc/bindii/operator-guide.md.
 MSG

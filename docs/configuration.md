@@ -13,13 +13,17 @@ Exit codes: `0` valid, `2` validation failure.
 Lowest to highest:
 
 1. Built-in defaults
-2. The YAML file (`--config`, or the `BINDII_CONFIG` environment variable)
+2. The YAML file: `--config`, else the one `BINDII_CONFIG` names, else `/etc/bindii/bindii.yaml` if there is one. The daemon and the other commands look in the same places
 3. Environment variables with the `BINDII_` prefix
 4. CLI flags (for example `--log-level`)
 
 `BINDII_CONFIG` is reserved: it names the configuration file and is not treated as a key.
 
-Environment variable names map to YAML paths by lower-casing and replacing `__` with a dot: `BINDII_SERVER__LISTEN=:8443` sets `server.listen`. List values use YAML flow syntax: `BINDII_SERVER__TRUSTED_PROXIES='[10.0.0.0/8, 192.0.2.1]'`.
+Environment variable names map to YAML paths by lower-casing and replacing `__` with a dot: `BINDII_SERVER__LISTEN=:8443` sets `server.listen`. List values use YAML flow syntax: `BINDII_SERVER__TRUSTED_PROXIES='[10.0.0.0/8, 192.0.2.1]'`. An empty variable counts as not set. To set an empty string, write two quotes as the value: `BINDII_ADMIN__SOCKET="''"`.
+
+## Checking a file
+
+`bindii config validate` applies every rule the daemon applies to the configuration, so a file that passes is not refused at start or on reload. It does not open the files the configuration names (certificates, `url_file`, allowlists, databases) or try the addresses: those belong to the machine Bindii runs on.
 
 ## File permissions
 

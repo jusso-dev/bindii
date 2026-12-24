@@ -20,6 +20,8 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+
+	"github.com/jusso-dev/bindii/internal/config"
 )
 
 var evil = "/x\n\r\x1b[31m\"<script>|=\\ a=b end"
@@ -335,13 +337,13 @@ func TestWebhookFormatsRetriesDedupAndResolve(t *testing.T) {
 }
 
 func TestWebhookSafety(t *testing.T) {
-	if err := HostAllowed("http://hooks.example.com/x", nil); err == nil {
+	if err := config.WebhookAllowed("http://hooks.example.com/x", nil); err == nil {
 		t.Fatal("plain http accepted")
 	}
-	if err := HostAllowed("https://evil.example.net/x", []string{"*.example.com"}); err == nil {
+	if err := config.WebhookAllowed("https://evil.example.net/x", []string{"*.example.com"}); err == nil {
 		t.Fatal("host outside the allowlist accepted")
 	}
-	if err := HostAllowed("https://hooks.example.com/x", []string{"*.example.com"}); err != nil {
+	if err := config.WebhookAllowed("https://hooks.example.com/x", []string{"*.example.com"}); err != nil {
 		t.Fatal(err)
 	}
 	// The default transport refuses private destinations (including after

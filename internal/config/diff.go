@@ -51,14 +51,6 @@ var hotReloadable = map[string]bool{
 	"privacy":                                      true,
 }
 
-// MarkHotReloadable records that a key prefix is applied on reload. Feature
-// packages call this from init when they subscribe to snapshots.
-func MarkHotReloadable(keys ...string) {
-	for _, k := range keys {
-		hotReloadable[k] = true
-	}
-}
-
 // ChangedKeys returns the dotted paths of leaf values that differ between
 // two configurations.
 func ChangedKeys(a, b *Config) []string {

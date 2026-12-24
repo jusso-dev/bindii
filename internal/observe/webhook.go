@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -17,6 +16,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/jusso-dev/bindii/internal/config"
 )
 
 // Severities, lowest first.
@@ -167,7 +168,7 @@ func (w *Webhooks) transport() *http.Transport {
 	private := &net.Dialer{Timeout: w.o.Timeout}
 	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
 		host, _, _ := net.SplitHostPort(addr)
-		if hostListed(host, w.hosts.Load().private) {
+		if config.HostListed(host, w.hosts.Load().private) {
 			return private.DialContext(ctx, network, addr)
 		}
 		return public.DialContext(ctx, network, addr)
@@ -201,30 +202,6 @@ func publicAddr(a netip.Addr) bool {
 		}
 	}
 	return true
-}
-
-// HostAllowed reports whether a webhook URL's host is allowed.
-func HostAllowed(raw string, allowed []string) error {
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Host == "" {
-		return errors.New("webhook URL must be https")
-	}
-	if len(allowed) == 0 || hostListed(u.Hostname(), allowed) {
-		return nil
-	}
-	return fmt.Errorf("webhook host %s is not in observability.alerts.allowed_hosts", strings.ToLower(u.Hostname()))
-}
-
-// hostListed matches a host name exactly or against "*.suffix" entries.
-func hostListed(host string, list []string) bool {
-	h := strings.ToLower(host)
-	for _, a := range list {
-		a = strings.ToLower(a)
-		if h == a || (strings.HasPrefix(a, "*.") && strings.HasSuffix(h, a[1:])) {
-			return true
-		}
-	}
-	return false
 }
 
 // Send queues n for every target at or above its minimum severity. It
@@ -269,7 +246,7 @@ func (w *Webhooks) run(q chan delivery) {
 }
 
 func (w *Webhooks) deliver(d delivery) {
-	if err := HostAllowed(d.t.URL, w.hosts.Load().allowed); err != nil {
+	if err := config.WebhookAllowed(d.t.URL, w.hosts.Load().allowed); err != nil {
 		w.failed.Add(1)
 		w.o.Log("alert not sent", "webhook", d.t.Name, "error", err.Error())
 		return

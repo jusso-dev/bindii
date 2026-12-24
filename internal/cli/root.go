@@ -49,6 +49,7 @@ type globalOptions struct {
 	logLevel   string
 	adminURL   string
 	output     string
+	warn       func(msg string) // to standard error
 }
 
 // wantJSON reports whether output should be JSON: --output json, or a
@@ -82,7 +83,8 @@ func NewRoot(info BuildInfo) *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
-	root.PersistentFlags().StringVar(&g.configPath, "config", defaultConfigPath(), "path to the YAML configuration file")
+	g.warn = func(msg string) { _, _ = fmt.Fprintln(root.ErrOrStderr(), "warning:", msg) }
+	root.PersistentFlags().StringVar(&g.configPath, "config", defaultConfigPath(), "path to the YAML configuration file (if not given: $BINDII_CONFIG, then "+packagedConfig+" if there is one)")
 	root.PersistentFlags().StringVar(&g.logLevel, "log-level", "", "override logging.level (debug, info, warn, error)")
 	root.PersistentFlags().StringVar(&g.adminURL, "admin-url", "", "Admin API URL (default: the admin.socket Unix socket, then server.admin_listen)")
 	root.PersistentFlags().StringVarP(&g.output, "output", "o", "table", "output format: table or json")
@@ -190,9 +192,17 @@ func jsonRequested(args []string) bool {
 	return false
 }
 
+// packagedConfig is where the deb and rpm packages install the
+// configuration.
+var packagedConfig = "/etc/bindii/bindii.yaml"
+
 func defaultConfigPath() string {
 	if p := os.Getenv("BINDII_CONFIG"); p != "" {
 		return p
+	}
+	if f, err := os.Open(packagedConfig); err == nil {
+		_ = f.Close()
+		return packagedConfig
 	}
 	return ""
 }

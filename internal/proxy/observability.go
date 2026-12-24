@@ -178,7 +178,7 @@ func webhookTargets(a config.Alerts) ([]observe.WebhookTarget, error) {
 				return nil, fmt.Errorf("webhook %s: %w", w.Name, err)
 			}
 		}
-		if err := observe.HostAllowed(u, a.AllowedHosts); err != nil {
+		if err := config.WebhookAllowed(u, a.AllowedHosts); err != nil {
 			return nil, fmt.Errorf("webhook %s: %w", w.Name, err)
 		}
 		f := w.Format

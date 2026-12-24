@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -571,5 +573,60 @@ func TestUnknownKeySuggestions(t *testing.T) {
 		} else if !strings.Contains(want, "mean") && strings.Contains(err.Error(), "did you mean") {
 			t.Errorf("%q: far-fetched suggestion: %v", y, err)
 		}
+	}
+}
+
+// An empty variable is what Compose passes for "${MODE}" when MODE is not
+// set. It must not replace what the file says.
+func TestEmptyEnvVariableIsNotSet(t *testing.T) {
+	p := writeFile(t, t.TempDir(), "bindii.yaml", "mode: enforce\nadmin: {socket: /run/b.sock}\n")
+	snap, err := Load(p, []string{"BINDII_MODE=", "BINDII_ADMIN__SOCKET="}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := snap.Config(); c.Mode != ModeEnforce || c.Admin.Socket != "/run/b.sock" {
+		t.Fatalf("mode %q, socket %q", c.Mode, c.Admin.Socket)
+	}
+	for _, empty := range []string{"''", `""`} {
+		snap, err := Load(p, []string{"BINDII_ADMIN__SOCKET=" + empty}, nil)
+		if err != nil || snap.Config().Admin.Socket != "" {
+			t.Fatalf("%s does not turn the socket off: %v", empty, err)
+		}
+	}
+}
+
+// Every example in the documentation must load as it stands, apart from
+// its placeholders.
+func TestDocumentationExamplesLoad(t *testing.T) {
+	docs, err := filepath.Glob("../../docs/*.md")
+	if err != nil || len(docs) == 0 {
+		t.Fatal("no documentation found", err)
+	}
+	known := map[string]bool{}
+	for f := range reflect.TypeFor[Config]().Fields() {
+		name, _, _ := strings.Cut(f.Tag.Get("yaml"), ",")
+		known[name] = true
+	}
+	fence := regexp.MustCompile("(?ms)^```ya?ml\n(.*?)^```")
+	n := 0
+	for _, doc := range append(docs, "../../README.md") {
+		b, err := os.ReadFile(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range fence.FindAllSubmatch(b, -1) {
+			key, _, _ := strings.Cut(strings.TrimSpace(regexp.MustCompile(`(?m)^#.*$`).ReplaceAllString(string(m[1]), "")), ":")
+			if !known[key] {
+				continue // a scenario, a Compose file, ...
+			}
+			n++
+			yaml := strings.ReplaceAll(string(m[1]), "ed25519:BASE64PUBLICKEY", "ed25519:11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=")
+			if _, err := Load(writeFile(t, t.TempDir(), "bindii.yaml", yaml), nil, nil); err != nil {
+				t.Errorf("%s: %v\n%s", doc, err, yaml)
+			}
+		}
+	}
+	if n < 5 {
+		t.Fatalf("only %d examples found", n)
 	}
 }

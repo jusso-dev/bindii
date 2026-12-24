@@ -1,6 +1,9 @@
 package config
 
 import (
+	"crypto/ed25519"
+	"encoding/base64"
+	"errors"
 	"fmt"
 	"math"
 	"net"
@@ -203,6 +206,51 @@ func DirectoryOrigin(s string) (string, error) {
 		return "", fmt.Errorf("%q must be an https:// URL with a host and no credentials", s)
 	}
 	return "https://" + strings.TrimSuffix(strings.ToLower(u.Host), ":443"), nil
+}
+
+// checkHTTPSURL accepts an absolute https URL.
+func checkHTTPSURL(s string) error {
+	u, err := url.Parse(s)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" {
+		return errors.New("must be an https:// URL")
+	}
+	return nil
+}
+
+// checkPublicKey accepts what feeds.ParsePublicKey does.
+func checkPublicKey(s string) error {
+	v, ok := strings.CutPrefix(strings.TrimSpace(s), "ed25519:")
+	if !ok {
+		return errors.New(`must be "ed25519:BASE64"`)
+	}
+	if b, err := base64.StdEncoding.DecodeString(v); err != nil || len(b) != ed25519.PublicKeySize {
+		return errors.New("is not an Ed25519 public key (32 bytes in base64)")
+	}
+	return nil
+}
+
+// HostListed matches a host name exactly or against "*.suffix" entries.
+func HostListed(host string, list []string) bool {
+	h := strings.ToLower(host)
+	for _, a := range list {
+		a = strings.ToLower(a)
+		if h == a || (strings.HasPrefix(a, "*.") && strings.HasSuffix(h, a[1:])) {
+			return true
+		}
+	}
+	return false
+}
+
+// WebhookAllowed checks a webhook URL and that its host is in allowed, which
+// allows every host when empty.
+func WebhookAllowed(raw string, allowed []string) error {
+	if err := checkHTTPSURL(raw); err != nil {
+		return err
+	}
+	if u, _ := url.Parse(raw); len(allowed) > 0 && !HostListed(u.Hostname(), allowed) {
+		return fmt.Errorf("host %s is not in observability.alerts.allowed_hosts", strings.ToLower(u.Hostname()))
+	}
+	return nil
 }
 
 // ValidHostPattern accepts an ASCII host name (punycode for international
@@ -719,15 +767,16 @@ func validateFeeds(c *Config, add func(path, format string, args ...any)) {
 		if (s.URL == "") == (s.Path == "") {
 			add(p, "set exactly one of url and path")
 		}
-		if s.URL != "" && !strings.HasPrefix(s.URL, "https://") {
-			add(p+".url", "must be an https:// URL")
+		// While feeds are off, a source may hold placeholders.
+		if err := checkHTTPSURL(s.URL); s.URL != "" && err != nil && (f.Enabled || !strings.HasPrefix(s.URL, "https://")) {
+			add(p+".url", "%v", err)
 		}
 		if len(s.TrustedKeys) == 0 {
 			add(p+".trusted_keys", "at least one trusted key is required")
 		}
 		for j, k := range s.TrustedKeys {
-			if !strings.HasPrefix(k, "ed25519:") {
-				add(fmt.Sprintf("%s.trusted_keys[%d]", p, j), `must be "ed25519:BASE64"`)
+			if err := checkPublicKey(k); err != nil && (f.Enabled || !strings.HasPrefix(k, "ed25519:")) {
+				add(fmt.Sprintf("%s.trusted_keys[%d]", p, j), "%v", err)
 			}
 		}
 		for j, sub := range s.Subscribe {
@@ -765,19 +814,19 @@ func validateCollab(c *Config, add func(path, format string, args ...any)) {
 	if !k.Enabled {
 		return
 	}
-	if !strings.HasPrefix(k.Endpoint, "https://") {
+	if checkHTTPSURL(k.Endpoint) != nil {
 		add("collab.endpoint", "must be an https:// URL when collaboration is enabled")
 	}
 	if k.ReceiveCommunityFeed {
-		if !strings.HasPrefix(k.CommunityFeed.URL, "https://") {
+		if checkHTTPSURL(k.CommunityFeed.URL) != nil {
 			add("collab.community_feed.url", "must be an https:// index URL to receive the community feed")
 		}
 		if len(k.CommunityFeed.TrustedKeys) == 0 {
 			add("collab.community_feed.trusted_keys", "at least one trusted key is required")
 		}
 		for i, key := range k.CommunityFeed.TrustedKeys {
-			if !strings.HasPrefix(key, "ed25519:") {
-				add(fmt.Sprintf("collab.community_feed.trusted_keys[%d]", i), `must be "ed25519:BASE64"`)
+			if err := checkPublicKey(key); err != nil {
+				add(fmt.Sprintf("collab.community_feed.trusted_keys[%d]", i), "%v", err)
 			}
 		}
 	}
@@ -852,8 +901,10 @@ func validateObservability(c *Config, add func(path, format string, args ...any)
 		if (w.URL == "") == (w.URLFile == "") {
 			add(p, "set exactly one of url and url_file")
 		}
-		if w.URL != "" && !strings.HasPrefix(w.URL, "https://") {
-			add(p+".url", "must be an https:// URL")
+		if w.URL != "" {
+			if err := WebhookAllowed(w.URL, a.AllowedHosts); err != nil {
+				add(p+".url", "%v", err)
+			}
 		}
 		switch w.Format {
 		case "", "generic", "slack", "teams":

@@ -18,7 +18,7 @@ These combine. A common production layout is Bindii as the reverse proxy plus th
 ```sh
 sudo apt install ./bindii_<version>_linux_amd64.deb      # or: sudo dnf install ./bindii_<version>_linux_amd64.rpm
 sudoedit /etc/bindii/bindii.yaml                        # upstream.url, server.listen, server.trusted_proxies
-sudo bindii config validate --config /etc/bindii/bindii.yaml
+sudo bindii config validate
 sudo systemctl enable --now bindii
 sudo usermod -aG bindii "$USER"                         # CLI access; log in again for it to apply
 bindii status
@@ -58,7 +58,7 @@ sudo systemctl edit bindii
 The nftables bouncer is a separate package (`bindii-bouncer-nft`) with its own unit, which runs as a dynamic user holding only `CAP_NET_ADMIN`. Create its key, store it, then enable it:
 
 ```sh
-sudo -u bindii bindii --config /etc/bindii/bindii.yaml bouncers add nft \
+sudo -u bindii bindii bouncers add nft \
   | sudo install -m 0600 -o root -g root /dev/stdin /etc/bindii/nft.key
 sudo systemctl enable --now bindii-bouncer-nft
 ```

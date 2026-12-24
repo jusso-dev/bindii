@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/netip"
@@ -31,11 +32,13 @@ func newScenariosCmd(g *globalOptions) *cobra.Command {
 	return cmd
 }
 
-// loadConfigForCLI loads the configuration if one is given, else defaults.
+// loadConfigForCLI loads the configuration as serve does: without a file it
+// is the defaults and the environment.
 func loadConfigForCLI(g *globalOptions) (*config.Config, error) {
 	if g.configPath == "" {
-		c := config.Defaults()
-		return &c, nil
+		if _, err := os.Stat(packagedConfig); err == nil || errors.Is(err, fs.ErrPermission) {
+			g.warn("cannot read " + packagedConfig + "; using the default settings. Run as root or as a member of the group bindii, or use --config")
+		}
 	}
 	snap, err := config.Load(g.configPath, os.Environ(), g.flagOverrides())
 	if err != nil {

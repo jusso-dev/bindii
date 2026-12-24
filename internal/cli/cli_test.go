@@ -152,3 +152,44 @@ func TestConfigValidateWithBINDIICONFIG(t *testing.T) {
 		t.Fatalf("exit %d: %s %s", code, out, errOut)
 	}
 }
+
+// An installed package must not change what the tests see.
+func init() { packagedConfig = "/nonexistent/bindii.yaml" }
+
+// Commands must work on the daemon's state directory however it was set, or
+// "bouncers add" writes the key to a database the daemon never reads.
+func TestCommandsFindTheDaemonsConfiguration(t *testing.T) {
+	defer func(p string) { packagedConfig = p }(packagedConfig)
+	addsTo := func(dir string) {
+		t.Helper()
+		if code, _, errOut := run("bouncers", "add", "fw"); code != 0 {
+			t.Fatalf("add: %d %s", code, errOut)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "decisions.db")); err != nil {
+			t.Fatalf("the key went elsewhere: %v", err)
+		}
+	}
+	byEnv, byFile := t.TempDir(), t.TempDir()
+	t.Run("environment", func(t *testing.T) {
+		t.Setenv("BINDII_STATE__DATA_DIR", byEnv)
+		addsTo(byEnv)
+	})
+	packagedConfig = filepath.Join(t.TempDir(), "bindii.yaml")
+	if err := os.WriteFile(packagedConfig, []byte("state: {data_dir: "+byFile+"}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	addsTo(byFile)
+	if code, out, errOut := run("config", "validate"); code != 0 || !strings.Contains(out, packagedConfig) {
+		t.Fatalf("validate: %d %q %q", code, out, errOut)
+	}
+	if os.Getuid() == 0 {
+		return // root can read everything
+	}
+	if err := os.Chmod(packagedConfig, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BINDII_STATE__DATA_DIR", t.TempDir())
+	if code, _, errOut := run("bouncers", "list"); code != 0 || !strings.Contains(errOut, packagedConfig) {
+		t.Fatalf("no word about the unreadable file: %d %q", code, errOut)
+	}
+}
