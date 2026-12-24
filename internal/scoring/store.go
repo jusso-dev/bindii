@@ -219,6 +219,10 @@ func (w *distinctWindow) count(gen int64) int {
 		return unionCount(&w.cur, &w.prev)
 	case 1:
 		return w.cur.Count()
+	case -1:
+		// Asked about the minute before the latest event: a slow request
+		// that arrived earlier than one already recorded.
+		return w.prev.Count()
 	default:
 		return 0
 	}

@@ -383,6 +383,11 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request, next http.Handler
 		return
 	}
 
+	if r.URL.Opaque != "" {
+		// "GET x:http://app/.env" has no path to inspect, but would reach
+		// the upstream as one. No HTTP client sends this.
+		rc.InspectErr = errBadTarget
+	}
 	e.inspect(r.Context(), s, rc)
 	r = rc.Request // a stage may have replaced the body
 
@@ -390,7 +395,30 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request, next http.Handler
 	// (and handlers) may keep a reference to it after serve returns.
 	rw := &respWriter{w: w}
 
+	// Observers see every request, also when the handler panics: the reverse
+	// proxy does when a client goes away during the response, and a client
+	// could otherwise probe without leaving a trace.
+	completed := false
+	defer func() {
+		status := rw.finalStatus()
+		if !completed && !rw.wroteHeader {
+			status = http.StatusInternalServerError
+		}
+		rc.resp = ResponseMeta{Status: status, Bytes: rw.bytes, Duration: e.now().Sub(start)}
+		if rw.bytes == 0 {
+			if sz, ok := w.(interface{ Size() int }); ok && sz.Size() > 0 {
+				rc.resp.Bytes = int64(sz.Size())
+			}
+		}
+		for _, o := range *e.observers.Load() {
+			e.observe(o, rc)
+		}
+	}()
+
 	switch {
+	case errors.Is(rc.InspectErr, errBadTarget):
+		rc.Applied = Action{Kind: ActionBlock, Status: http.StatusBadRequest, Reason: "bad_request_target"}
+		writeGeneric(rw, http.StatusBadRequest)
 	case errors.Is(rc.InspectErr, ErrClientBody):
 		rc.Applied = Action{Kind: ActionBlock, Status: http.StatusBadRequest, Reason: "bad_request_body"}
 		writeGeneric(rw, http.StatusBadRequest)
@@ -407,14 +435,19 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request, next http.Handler
 		case gated.Kind == ActionDecoy:
 			rc.Applied = gated
 			if f := e.decoy.Load(); f != nil {
-				(*f)(rw, r, rc, gated.Shadow, next)
+				(*f)(rw, r, rc, gated.Shadow, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					rc.FromApp = true
+					next.ServeHTTP(w, r)
+				}))
 			} else {
+				rc.FromApp = true
 				next.ServeHTTP(rw, r)
 			}
 		case gated.Kind == ActionChallenge && !gated.Shadow && ch != nil && (*ch).Passed(r, rc):
 			// A solved challenge lets the client through; the decision is
 			// still recorded.
 			rc.Applied = Action{Kind: ActionLog, Reason: "challenge_passed", Scenario: gated.Scenario}
+			rc.FromApp = true
 			next.ServeHTTP(rw, r)
 		case gated.Kind.Enforcing() && !gated.Shadow:
 			rc.Applied = gated
@@ -427,20 +460,15 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request, next http.Handler
 			} else {
 				rc.Applied = gated
 			}
+			rc.FromApp = true
 			next.ServeHTTP(rw, r)
 		}
 	}
 
-	rc.resp = ResponseMeta{Status: rw.finalStatus(), Bytes: rw.bytes, Duration: e.now().Sub(start)}
-	if rw.bytes == 0 {
-		if sz, ok := w.(interface{ Size() int }); ok && sz.Size() > 0 {
-			rc.resp.Bytes = int64(sz.Size())
-		}
-	}
-	for _, o := range *e.observers.Load() {
-		e.observe(o, rc)
-	}
+	completed = true
 }
+
+var errBadTarget = errors.New("request target has no path")
 
 // applyGate runs the rollout gate on the intended action. Without a gate,
 // Settings.Shadow decides. A failing gate fails safe: the action is

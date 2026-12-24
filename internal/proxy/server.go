@@ -494,6 +494,7 @@ func (s *Server) Stop(ctx context.Context) error {
 	if s.stop != nil {
 		s.stop()
 	}
+	s.decep.Svc.Tarpit.Drain() // or Shutdown would wait for the clients it holds
 	var errs []error
 	var mu sync.Mutex
 	var wg sync.WaitGroup
@@ -541,7 +542,11 @@ func (s *Server) Stop(ctx context.Context) error {
 	if err := s.feeds.Close(ctx); err != nil {
 		errs = append(errs, err)
 	}
-	if err := s.db.Close(ctx); err != nil {
+	// When draining has used up ctx, there must still be time to save the
+	// last decisions.
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := s.db.Close(dctx); err != nil {
 		errs = append(errs, err)
 	}
 	if err := s.score.Close(ctx); err != nil {

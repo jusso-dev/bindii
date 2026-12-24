@@ -105,6 +105,9 @@ type RequestContext struct {
 	// shadow, forced_shadow, canary_excluded, allowlisted or gate_error.
 	Rollout string
 
+	// FromApp reports that the application answered, not Bindii.
+	FromApp bool
+
 	// Inspection outcome flags.
 	BudgetExceeded bool
 	BreakerOpen    bool

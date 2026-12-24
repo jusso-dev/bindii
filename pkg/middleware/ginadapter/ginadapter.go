@@ -59,11 +59,20 @@ type writer struct {
 	w http.ResponseWriter
 }
 
-// WriteHeaderNow commits Gin's pending status through Bindii.
-func (w *writer) WriteHeaderNow() {
+// WriteHeader only sets Gin's pending status, which a later call may still
+// change (c.Status(200), then c.AbortWithStatus(403)).
+func (w *writer) WriteHeader(code int) { w.ResponseWriter.WriteHeader(code) }
+
+// commit sends Gin's pending status through Bindii, once.
+func (w *writer) commit() {
 	if !w.Written() {
 		w.w.WriteHeader(w.Status())
 	}
+}
+
+// WriteHeaderNow commits Gin's pending status through Bindii.
+func (w *writer) WriteHeaderNow() {
+	w.commit()
 	w.ResponseWriter.WriteHeaderNow()
 }
 
@@ -72,11 +81,19 @@ func (w *writer) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return http.NewResponseController(w.w).Hijack()
 }
 
-func (w *writer) Header() http.Header         { return w.w.Header() }
-func (w *writer) Write(b []byte) (int, error) { return w.w.Write(b) }
-func (w *writer) WriteString(s string) (int, error) {
-	return w.w.Write([]byte(s))
+func (w *writer) Header() http.Header { return w.w.Header() }
+
+func (w *writer) Write(b []byte) (int, error) {
+	w.commit()
+	return w.w.Write(b)
 }
-func (w *writer) WriteHeader(code int)        { w.w.WriteHeader(code) }
-func (w *writer) Flush()                      { _ = http.NewResponseController(w.w).Flush() }
+
+func (w *writer) WriteString(s string) (int, error) { return w.Write([]byte(s)) }
+
+// Flush implements http.Flusher.
+func (w *writer) Flush() {
+	w.commit()
+	_ = http.NewResponseController(w.w).Flush()
+}
+
 func (w *writer) Unwrap() http.ResponseWriter { return w.w }

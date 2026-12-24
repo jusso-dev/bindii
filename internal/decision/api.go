@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/jusso-dev/bindii/internal/logging"
+	"github.com/jusso-dev/bindii/internal/stopwrite"
 )
 
 // APIOptions configure the Decision API.
@@ -282,7 +283,7 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) {
 	rcw := http.NewResponseController(w)
 	defer func() { _ = rcw.SetWriteDeadline(time.Time{}) }()
 	// On shutdown, a write that is waiting for the client gives up at once.
-	defer context.AfterFunc(a.running, func() { _ = rcw.SetWriteDeadline(time.Now()) })()
+	defer stopwrite.When(a.running, rcw)()
 	write := func(b []byte) error {
 		for len(b) > 0 {
 			n := min(len(b), 64<<10)

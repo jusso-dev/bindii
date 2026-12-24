@@ -118,6 +118,7 @@ func (s *ScoringStage) Observe(rc *RequestContext) {
 	}
 	ev.Status = rc.Response.Status
 	ev.RespBytes = rc.Response.Bytes
+	ev.ByBindii = !rc.FromApp
 	s.engine.Enqueue(*ev)
 
 	if res, ok := rc.Annotations[AnnotationScoring].(scoring.Result); ok && res.Score > 0 {

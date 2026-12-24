@@ -8,6 +8,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/jusso-dev/bindii/internal/stopwrite"
 )
 
 // TarpitOptions configure a Tarpit.
@@ -49,6 +51,10 @@ type Tarpit struct {
 	early     atomic.Uint64
 	heldNanos atomic.Int64
 
+	// draining ends when Drain is called.
+	draining context.Context
+	drain    context.CancelFunc
+
 	mu    sync.Mutex
 	perIP map[netip.Addr]int
 
@@ -75,7 +81,8 @@ func NewTarpit(o TarpitOptions) *Tarpit {
 	if o.MaxTotalBufferMB <= 0 {
 		o.MaxTotalBufferMB = 16
 	}
-	return &Tarpit{opts: o, perIP: map[netip.Addr]int{}}
+	draining, drain := context.WithCancel(context.Background())
+	return &Tarpit{opts: o, perIP: map[netip.Addr]int{}, draining: draining, drain: drain}
 }
 
 // Options returns the limits.
@@ -134,7 +141,7 @@ func (t *Tarpit) Serve(w http.ResponseWriter, r *http.Request, ip netip.Addr, st
 	if len(body) == 0 {
 		body = []byte(" ")
 	}
-	if !t.acquire(ip, len(body)) {
+	if t.draining.Err() != nil || !t.acquire(ip, len(body)) {
 		t.fallbacks.Add(1)
 		return ErrTarpitFull
 	}
@@ -160,8 +167,8 @@ func (t *Tarpit) Serve(w http.ResponseWriter, r *http.Request, ip netip.Addr, st
 	// the connection even if a write is blocked.
 	_ = rc.SetWriteDeadline(time.Now().Add(2 * t.opts.DripInterval))
 	defer func() { _ = rc.SetWriteDeadline(time.Time{}) }()
-	stop := context.AfterFunc(ctx, func() { _ = rc.SetWriteDeadline(time.Now()) })
-	defer stop()
+	defer stopwrite.When(ctx, rc)()
+	defer context.AfterFunc(t.draining, cancel)()
 	w.WriteHeader(status)
 	if err := rc.Flush(); err != nil {
 		t.disconnect(ip, start)
@@ -209,6 +216,11 @@ func (t *Tarpit) disconnect(ip netip.Addr, start time.Time) {
 		(*f)(ip, time.Since(start))
 	}
 }
+
+// Drain lets go of every client and holds no more: later ones get the
+// immediate response. Call it before shutting the HTTP server down, which
+// would otherwise wait for them, up to MaxDuration.
+func (t *Tarpit) Drain() { t.drain() }
 
 // Stats returns counters.
 func (t *Tarpit) Stats() TarpitStats {

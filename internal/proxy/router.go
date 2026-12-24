@@ -123,6 +123,7 @@ func newTransport(o RouterOptions, h2c bool) *http.Transport {
 		ExpectContinueTimeout: time.Second,
 		ResponseHeaderTimeout: o.ResponseHeaderTimeout,
 		ForceAttemptHTTP2:     true,
+		DisableCompression:    true, // responses pass through as the upstream sent them
 		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
 	}
 	if h2c {
@@ -148,6 +149,11 @@ func newReverseProxy(target *url.URL, tr *http.Transport, preserveHost bool, o R
 		FlushInterval: -1,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)
+			if upgradesToHTTP(pr.Out.Header) {
+				// The connection would carry requests past inspection.
+				pr.Out.Header.Del("Upgrade")
+				pr.Out.Header.Del("Connection")
+			}
 			if preserveHost {
 				pr.Out.Host = pr.In.Host
 			}
@@ -169,6 +175,7 @@ func newReverseProxy(target *url.URL, tr *http.Transport, preserveHost bool, o R
 				}
 				return
 			}
+			StripForwarded(pr.Out.Header)
 			pr.SetXForwarded()
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
@@ -185,6 +192,32 @@ func newReverseProxy(target *url.URL, tr *http.Transport, preserveHost bool, o R
 			writeGeneric(w, status)
 		},
 		ErrorLog: slog.NewLogLogger(log.With("component", "proxy").Handler(), slog.LevelWarn),
+	}
+}
+
+// upgradesToHTTP reports a request to switch the connection to another
+// version of HTTP (h2c).
+func upgradesToHTTP(h http.Header) bool {
+	for _, v := range h.Values("Upgrade") {
+		for _, p := range strings.Split(v, ",") {
+			p = strings.ToLower(strings.TrimSpace(p))
+			if name, _, _ := strings.Cut(p, "/"); name == "h2c" || name == "h2" || name == "http" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// StripForwarded removes the headers a proxy uses to describe the client:
+// Forwarded, X-Real-Ip and everything under X-Forwarded-.
+func StripForwarded(h http.Header) {
+	delete(h, "Forwarded")
+	delete(h, "X-Real-Ip")
+	for k := range h {
+		if strings.HasPrefix(k, "X-Forwarded-") {
+			delete(h, k)
+		}
 	}
 }
 

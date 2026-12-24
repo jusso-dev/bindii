@@ -6,6 +6,7 @@ package scoring
 import (
 	"math/bits"
 	"net/url"
+	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,7 +26,7 @@ const (
 	// it sends, so without them it could make inspection as slow as it
 	// liked. Each part has its own limit: a padded query must not push the
 	// body out of view, nor one long parameter the others.
-	maxPathText      = 8 << 10
+	maxPathText      = 32 << 10 // the proxy's header limit: padding cannot hide the end
 	maxQueryText     = 8 << 10
 	maxQueryScan     = 256 << 10 // raw bytes a longer query is sampled from
 	maxParamText     = 128       // of each parameter of a longer query
@@ -56,6 +57,7 @@ type Event struct {
 	SessionEstablished bool
 	MatchedRule        string // upstream WAF or app rule id if exposed
 	Decoy              bool   // request hit a decoy route
+	ByBindii           bool   // answered by Bindii (a decoy, tarpit or block), not the application
 
 	// Derived attributes used by detectors.
 	Encoding    EncodingFlags // encoding indicators seen in path, query and body
@@ -251,15 +253,37 @@ func hasMixedClasses(s string) bool {
 	return n >= 2
 }
 
-// NormalisePath replaces numeric, UUID, long hex and base64-like segments
+// CleanPath reads a path the way servers do, so that one resource has one
+// name: percent-encoding is decoded once, path parameters are dropped,
+// backslashes count as slashes, and empty and dot segments are resolved.
+func CleanPath(p string) string {
+	if !strings.ContainsAny(p, "%;\\") && !strings.Contains(p, "//") && !strings.Contains(p, "/.") {
+		return p
+	}
+	if dec, err := url.PathUnescape(p); err == nil {
+		p = dec
+	}
+	segs := strings.Split(strings.ReplaceAll(p, "\\", "/"), "/")
+	for i, s := range segs {
+		segs[i], _, _ = strings.Cut(s, ";")
+	}
+	p = strings.Join(segs, "/")
+	c := path.Clean("/" + p)
+	if strings.HasSuffix(p, "/") && c != "/" {
+		c += "/"
+	}
+	return c
+}
+
+// NormalisePath cleans a path (see CleanPath) and replaces numeric, UUID, long hex and base64-like segments
 // with placeholders, so "/users/123" and "/users/456" both become
 // "/users/{int}". It also returns the value of the last numeric segment.
 // The input is truncated to MaxRawPath bytes and at most 32 segments are
 // kept.
 func NormalisePath(p string) (string, int64) {
-	if len(p) > MaxRawPath {
-		p = p[:MaxRawPath]
-	}
+	// Cleaned before it is cut, or "/x/../" repeated would push the rest out.
+	p = CleanPath(truncEscaped(p, maxPathText))
+	p = p[:min(len(p), MaxRawPath)]
 	if p == "" {
 		return "/", 0
 	}

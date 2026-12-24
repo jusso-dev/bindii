@@ -211,7 +211,7 @@ func (e *Engine) ObserveSync(ev Event) {
 	if ev.SessionKey != "" {
 		if e.established.has(ev.SessionKey) {
 			ev.SessionEstablished = true
-		} else if ev.Status >= 200 && ev.Status < 300 {
+		} else if ev.Status >= 200 && ev.Status < 300 && !ev.ByBindii {
 			// 2xx only: apps commonly answer an invalid session with a
 			// redirect to the login page.
 			e.established.add(ev.SessionKey)

@@ -32,7 +32,7 @@ reentry_guard: 5m      # do not re-fire for the same group within this period
 | `trigger` | A single event matches the filter (for example a decoy hit) |
 | `leaky` | A leaky bucket per group overflows `capacity`. With `distinct`, only new distinct values add to the bucket |
 | `counter` | Matching events (or distinct values, with `distinct`) within `window` reach `threshold` |
-| `sequence` | Ordered `steps` occur in order within `window`, each matching its filter `count` times (default 1), within the step's own `window`, and starting within `max_gap` of the previous step |
+| `sequence` | Ordered `steps` occur in order within `window`, each matching its filter `count` times (default 1), within the step's own `window` (windows slide: an older event stops counting), and starting within `max_gap` of the previous step |
 
 ```yaml
 name: bindii/recon-then-exploit-chain
@@ -63,7 +63,7 @@ Filters are compiled at load time with [expr](https://github.com/expr-lang/expr)
 | Field | Type | Notes |
 | --- | --- | --- |
 | `evt.Time`, `evt.TimeMs` | int | Unix seconds and milliseconds |
-| `evt.Method`, `evt.Host`, `evt.Path`, `evt.RawPath` | string | `Path` is normalised (`/users/{int}`) |
+| `evt.Method`, `evt.Host`, `evt.Path`, `evt.RawPath` | string | `Path` is normalised: decoded, cleaned and with ids replaced (`/users/{int}`), so `/%2eenv` and `/x/../.env` are both `/.env`. `RawPath` is as sent |
 | `evt.QueryKeys` | []string | Sorted parameter names |
 | `evt.Status`, `evt.RespBytes`, `evt.PayloadSig` | int | |
 | `evt.PayloadChanged` | bool | Payload differs materially from the group's previous event. Needs `groupby` on IP, correlation key, session key, prefix or JA4 (enforced at load) |
@@ -96,7 +96,7 @@ Safety limits, enforced at load time because scenarios can come from feeds:
   - leaky bucket: a level and a timestamp, plus at most 256 distinct hashes when `distinct` is set;
   - counter without `distinct`: a ring of 32 time buckets over the window (the window is approximated to within 1/32), so a `threshold` of 100,000 costs the same as 5;
   - counter with `distinct`: at most 256 distinct hashes (distinct thresholds and `min_distinct` are capped at 256 at load time);
-  - sequence: a step cursor and timestamps.
+  - sequence: a step cursor, and the times of at most 256 events for the current step (the same ring as a counter's when its `count` is larger).
 
   Memory per scenario is therefore at most about `max_keys` × 6 KiB (60 MiB at the default), and the work per event per scenario is bounded by the same constants, which keeps the per-event budget enforceable.
 - Idle state is swept.

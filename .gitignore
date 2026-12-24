@@ -19,3 +19,6 @@ coverage.out
 .idea/
 .vscode/
 .DS_Store
+
+# Worktrees of coding agents
+/.claude/worktrees/

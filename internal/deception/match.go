@@ -3,9 +3,10 @@
 package deception
 
 import (
-	"net/url"
 	"path"
 	"strings"
+
+	"github.com/jusso-dev/bindii/internal/scoring"
 )
 
 // Match kinds.
@@ -28,29 +29,11 @@ type Decoy struct {
 // Disabled reports whether the upstream conflict check disabled the decoy.
 func (d *Decoy) Disabled() (bool, string) { return d.disabled, d.reason }
 
-// maxPathLen bounds decoy matching input.
-const maxPathLen = 2048
-
-// NormalisePath prepares a request path for decoy matching: decode
-// percent-encoding once, strip path parameters (";..." segments used in
-// traversal tricks such as "/..;/"), collapse duplicate slashes, resolve
-// "." and "..", and lower-case. The result always starts with "/".
+// NormalisePath prepares a request path for decoy matching: it is cleaned
+// as scoring does (see scoring.CleanPath) and lower-cased, without a
+// trailing slash. The result always starts with "/".
 func NormalisePath(raw string) string {
-	if len(raw) > maxPathLen {
-		raw = raw[:maxPathLen]
-	}
-	if dec, err := url.PathUnescape(raw); err == nil {
-		raw = dec
-	}
-	raw = strings.ReplaceAll(raw, "\\", "/")
-	segs := strings.Split(raw, "/")
-	for i, s := range segs {
-		if j := strings.IndexByte(s, ';'); j >= 0 {
-			segs[i] = s[:j]
-		}
-	}
-	p := path.Clean("/" + strings.Join(segs, "/"))
-	return strings.ToLower(p)
+	return strings.ToLower(path.Clean("/" + scoring.CleanPath(raw)))
 }
 
 // VariantSuffixes are path suffixes that also match an exact decoy, such

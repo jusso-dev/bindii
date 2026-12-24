@@ -609,3 +609,13 @@ func BenchmarkDecoyMatch(b *testing.B) {
 		_ = m.Match(paths[i%len(paths)], "GET")
 	}
 }
+
+// Padding must not push a decoy path out of view.
+func TestPaddedPathsMatchDecoys(t *testing.T) {
+	m := NewMatcher([]*Decoy{{Path: "/.env", Match: MatchExact}})
+	for _, p := range []string{"/.env", "/%2eENV", "/" + strings.Repeat("x/../", 1000) + ".env", strings.Repeat("/", 5000) + ".env", "/" + strings.Repeat("a;b=c/../", 2000) + ".env/"} {
+		if m.Match(p, "GET") == nil {
+			t.Errorf("%d byte path %.30q does not match", len(p), p)
+		}
+	}
+}

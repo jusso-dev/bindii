@@ -228,13 +228,17 @@ func (b *Bindii) Handler(next http.Handler) http.Handler {
 	// stages nor the wrapped handler see values from untrusted peers.
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !proxy.PeerTrusted(r.RemoteAddr, *b.trusted.Load()) {
-			for _, h := range []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"} {
-				r.Header.Del(h)
-			}
+			proxy.StripForwarded(r.Header)
 		}
 		inner.ServeHTTP(w, r)
 	})
 }
+
+// Drain lets go of the clients Bindii is holding in its tarpit. Shutdown of
+// the wrapped server waits for them otherwise, so register it there:
+//
+//	srv.RegisterOnShutdown(b.Drain)
+func (b *Bindii) Drain() { b.decep.Svc.Tarpit.Drain() }
 
 // Close stops configuration watching and enrichment refresh. Call it after
 // the wrapped server has stopped handling requests.

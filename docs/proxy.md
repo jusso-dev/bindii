@@ -63,7 +63,7 @@ With no routes, every request goes to `upstream.url`. Route matching prefers an 
 
 ## Forwarding headers
 
-`httputil.ReverseProxy` with `Rewrite` removes inbound `Forwarded` and `X-Forwarded-*` headers. Bindii keeps the inbound chain only when the TCP peer is inside `server.trusted_proxies`, then appends the peer address. Hop-by-hop headers (including any listed in `Connection`) are never forwarded. Request smuggling defences rely on Go's HTTP parser, which rejects conflicting `Content-Length` and `Transfer-Encoding`.
+`httputil.ReverseProxy` with `Rewrite` removes inbound `Forwarded`, `X-Real-IP` and `X-Forwarded-*` headers. Bindii keeps the inbound chain only when the TCP peer is inside `server.trusted_proxies`, then appends the peer address. Hop-by-hop headers (including any listed in `Connection`) are never forwarded. Request smuggling defences rely on Go's HTTP parser, which rejects conflicting `Content-Length` and `Transfer-Encoding`.
 
 ## Timeouts
 
@@ -81,7 +81,8 @@ Upstream connections use `response_header_timeout` (capped by `upstream.timeout`
 
 - HTTP/1.1 and HTTP/2 (over TLS, negotiated with ALPN) from clients.
 - HTTP/2 to `https://` upstreams when they offer it; `h2c: true` per route for cleartext HTTP/2 upstreams. An `h2c` route speaks only HTTP/2, so do not set it on routes that carry WebSocket upgrades.
-- WebSocket and other `Upgrade` requests pass through.
+- WebSocket and other `Upgrade` requests pass through, except upgrades to another version of HTTP (`h2c`): the header is dropped and the request is answered as usual, because requests inside such a tunnel would not be inspected.
+- A request target without a path (`GET x:http://app/.env`) is answered with 400. No HTTP client sends one.
 - `proxy.h2c: true` accepts cleartext HTTP/2 on `server.listen`; it is off by default.
 
 ## TLS and ACME
@@ -107,7 +108,9 @@ if err != nil {
 defer b.Close(context.Background())
 
 mux := http.NewServeMux()
-http.ListenAndServe(":8080", b.Handler(mux))
+srv := &http.Server{Addr: ":8080", Handler: b.Handler(mux)}
+srv.RegisterOnShutdown(b.Drain) // or Shutdown waits for tarpitted clients
+srv.ListenAndServe()
 ```
 
 `Handler` has the shape `func(http.Handler) http.Handler`, so it works with Chi (`r.Use(b.Handler)`) directly. The wrapped `http.ResponseWriter` keeps `http.Flusher`, `http.Hijacker` and `io.ReaderFrom`, and supports `http.ResponseController`.

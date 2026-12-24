@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -37,6 +38,8 @@ type DeceptionService struct {
 	decoyFilter func([]*deception.Decoy) []*deception.Decoy
 	decoyCfg    []*deception.Decoy
 	probeOn     bool
+	upstreams   string // the upstreams probed and clear are for (see upstreamsOf)
+	probe       int    // the latest probe; results of earlier ones are dropped
 	// sessionKey hashes the request's session token (set by FeedScoring).
 	sessionKey func(*RequestContext) string
 	// onAbort receives tarpit early disconnects (fed into scoring).
@@ -114,7 +117,7 @@ func NewDeceptionService(cfg *config.Config, pipeline *Engine, scen *ScenarioSer
 	}
 	store := NewMemoryDecisions(cfg.DecisionAPI.MaxDecisions)
 	d := &DeceptionService{Svc: svc, log: log.With("component", "deception"),
-		probed: map[string]string{}, clear: map[string]bool{}, decoyCfg: decoys, probeOn: probeOn}
+		probed: map[string]string{}, clear: map[string]bool{}, decoyCfg: decoys, probeOn: probeOn, upstreams: upstreamsOf(cfg)}
 	d.store.Store(store)
 	d.rebuild()
 	d.mode.Store(cfg.Mode)
@@ -225,14 +228,20 @@ func (d *DeceptionService) rebuild() {
 			off[k] = "conflict check pending"
 		}
 	}
+	d.Svc.SetDecoys(decoys, off) // under the lock, so the latest list wins
 	d.probeMu.Unlock()
-	d.Svc.SetDecoys(decoys, off)
 }
 
 // applyProbe replaces the results for the probed decoys (a decoy that now
 // answers 404 is re-enabled; one that now serves content is disabled).
-func (d *DeceptionService) applyProbe(decoys []*deception.Decoy, served map[string]string, clear map[string]bool) {
+// It reports false, and changes nothing, when another probe has replaced
+// this one.
+func (d *DeceptionService) applyProbe(probe int, decoys []*deception.Decoy, served map[string]string, clear map[string]bool) bool {
 	d.probeMu.Lock()
+	if probe != d.probe {
+		d.probeMu.Unlock()
+		return false
+	}
 	for _, dc := range decoys {
 		k := dc.Key()
 		delete(d.probed, k)
@@ -245,12 +254,27 @@ func (d *DeceptionService) applyProbe(decoys []*deception.Decoy, served map[stri
 	}
 	d.probeMu.Unlock()
 	d.rebuild()
+	return true
+}
+
+// upstreamsOf identifies the upstreams probe results are for.
+func upstreamsOf(cfg *config.Config) string {
+	us := []string{cfg.Upstream.URL}
+	for _, r := range cfg.Proxy.Routes {
+		us = append(us, r.Upstream)
+	}
+	slices.Sort(us)
+	return strings.Join(slices.Compact(us), "\n")
 }
 
 // startProbe probes the current decoys in the background, retrying with
 // backoff while any result is inconclusive.
 func (d *DeceptionService) startProbe(ctx context.Context, cfg *config.Config) {
 	cp := *cfg
+	d.probeMu.Lock()
+	d.probe++ // replaces a probe that is still running or waiting to retry
+	probe := d.probe
+	d.probeMu.Unlock()
 	d.wg.Add(1)
 	go func() {
 		defer d.wg.Done()
@@ -260,7 +284,9 @@ func (d *DeceptionService) startProbe(ctx context.Context, cfg *config.Config) {
 			decoys := d.decoyCfg
 			d.probeMu.Unlock()
 			served, clear, pending := probeAll(ctx, &cp, decoys, d.log)
-			d.applyProbe(decoys, served, clear)
+			if !d.applyProbe(probe, decoys, served, clear) {
+				return
+			}
 			if pending == 0 || ctx.Err() != nil {
 				if pending == 0 {
 					d.log.Info("decoy conflict check completed", "disabled", len(served), "enabled", len(clear))
@@ -289,20 +315,20 @@ func (d *DeceptionService) Apply(cfg *config.Config) {
 		decoys = d.decoyFilter(decoys)
 	}
 	d.probeMu.Lock()
-	known := map[string]bool{}
-	for _, old := range d.decoyCfg {
-		known[old.Key()] = true
+	if us := upstreamsOf(cfg); us != d.upstreams {
+		// What was clear on the old upstream may be a real page on this one.
+		d.upstreams, d.probed, d.clear = us, map[string]string{}, map[string]bool{}
+		d.probe++ // results still to come are for the old one
 	}
-	fresh := false
-	for _, nd := range decoys {
-		if !known[nd.Key()] {
-			fresh = true
-		}
+	unknown := false
+	for _, dc := range decoys {
+		_, served := d.probed[dc.Key()]
+		unknown = unknown || !served && !d.clear[dc.Key()]
 	}
 	d.decoyCfg = decoys
 	d.probeMu.Unlock()
 	d.rebuild()
-	if fresh && d.probeOn && cfg.Deception.Enabled && d.ctx != nil {
+	if unknown && d.probeOn && cfg.Deception.Enabled && d.ctx != nil {
 		d.startProbe(d.ctx, cfg)
 	}
 }
