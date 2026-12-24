@@ -26,6 +26,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/jusso-dev/bindii/internal/atomicfile"
 )
 
 // Observation is what Bindii records locally before privacy filtering.
@@ -605,7 +607,7 @@ func (c *Client) save() {
 	if err != nil {
 		return
 	}
-	if err := writeAtomic(c.o.QueueFile, b); err != nil {
+	if err := atomicfile.Write(c.o.QueueFile, b); err != nil {
 		c.log.Warn("could not save the signal queue", "error", err.Error())
 	}
 }
@@ -616,11 +618,15 @@ func (c *Client) load() {
 		return
 	}
 	b, err := os.ReadFile(c.o.QueueFile) // #nosec G304 -- operator data dir
-	if err != nil {
+	if errors.Is(err, fs.ErrNotExist) {
 		return
 	}
 	var p persisted
-	if json.Unmarshal(b, &p) != nil {
+	if err == nil {
+		err = json.Unmarshal(b, &p)
+	}
+	if err != nil {
+		c.log.Warn("could not read the saved signal queue; signals waiting in it are lost", "file", c.o.QueueFile, "error", err.Error())
 		return
 	}
 	c.lastUpload, c.lastError, c.uploaded, c.dropped = p.LastUpload, p.LastError, p.Uploaded, p.Dropped
@@ -692,25 +698,3 @@ func RedactEncoded(escaped string) string {
 
 // Close flushes the queue to disk.
 func (c *Client) Close() { c.save() }
-
-func writeAtomic(path string, b []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	_, werr := f.Write(b)
-	cerr := f.Close()
-	if werr != nil || cerr != nil {
-		_ = os.Remove(tmp)
-		return errors.Join(werr, cerr)
-	}
-	if err := os.Chmod(tmp, 0o600); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return os.Rename(tmp, path)
-}

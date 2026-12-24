@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -479,5 +481,36 @@ func TestShutdownEndsStalledStream(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("the stream outlived Shutdown")
 		}
+	}
+}
+
+func TestIsBusy(t *testing.T) {
+	defer func(d time.Duration) { busyTimeout = d }(busyTimeout)
+	busyTimeout = 10 * time.Millisecond
+	dir := t.TempDir()
+	db, err := OpenDB(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SQL().ExecContext(context.Background(), "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	db2, err := OpenDB(dir, nil)
+	if err == nil {
+		_, err = db2.NextBoot() // the first write
+		_ = db2.Close(context.Background())
+	}
+	if !IsBusy(err) {
+		t.Fatalf("a locked database: %v", err)
+	}
+	_, _ = db.SQL().ExecContext(context.Background(), "ROLLBACK")
+	if err := db.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, DBFile), []byte("not a database, whatever it is called"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenDB(dir, nil); err == nil || IsBusy(err) || IsBusy(nil) {
+		t.Fatalf("a damaged database: %v", err)
 	}
 }

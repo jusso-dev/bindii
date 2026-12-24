@@ -69,6 +69,8 @@ Turning features on or off, file paths and endpoints need a restart.
 | `bindii_circuit_open` | gauge | |
 | `bindii_decisions_total` | counter | `action`, `origin`, `scenario`, `shadow` |
 | `bindii_active_decisions` | gauge | `scope`, `action` |
+| `bindii_decision_database_up` | gauge | |
+| `bindii_decision_write_failures_total` | counter | |
 | `bindii_actions_total` | counter | `intended`, `applied`, `outcome` |
 | `bindii_score_histogram` | histogram | |
 | `bindii_scenario_matches_total` | counter | `scenario` |
@@ -225,6 +227,7 @@ Alerts are delivered to webhooks:
 | `rollback_triggered` | automatic rollback forces shadow mode | critical |
 | `feed_update_failed` | a feed source has failed to update for `feed_update_failed_for` | medium |
 | `bouncer_missing` | a bouncer that has connected stops calling the Decision API for `bouncer_missing_for` | high |
+| `decision_database_unavailable` | Bindii started without its decision database, which it could not open ([operator-guide.md](operator-guide.md), Damaged state). Always on | critical |
 | `circuit_breaker_open` | the inspection circuit breaker opens (requests pass uninspected), including when it opened and closed again between two evaluations | high |
 
 A campaign alert summarises the top scenarios, ASNs and JA4 fingerprints, and the decoys the campaign's clients requested. Decoy hits appear in the summary but do not count towards the thresholds. Window membership uses the time Bindii saw each decision, so a backdated decision cannot hide or stretch the window. Rules are evaluated every 15 seconds. The campaign detector keeps a fixed-size ring of the most recent 100,000 observations, filled off the request path, so its memory and cost do not grow with the attack.

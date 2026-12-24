@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1088,5 +1089,62 @@ func TestKeyRevokedDuringAnotherSourcesFetch(t *testing.T) {
 	if !evicted() {
 		st, _ := u.Store().LoadState("other")
 		t.Fatalf("content signed by a revoked key is still live: phase %s", st.Phase)
+	}
+}
+
+// A source whose state cannot be read must show up as failing, and what the
+// last run left loaded must not stay on without supervision.
+func TestUnreadableStateIsReported(t *testing.T) {
+	k := newKey(t)
+	fs := &feedServer{files: map[string][]byte{}}
+	srv := httptest.NewTLSServer(fs)
+	defer srv.Close()
+	u, _ := newUpdater(t, srv, k, false)
+	fs.publish(t, k, "1.0.1", bundle(t, k, manifest("community", "1.0.1"), v1Files), nil)
+	if err := u.Update(context.Background(), "community", false); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(u.store.Root, "community", "state.json")
+	good, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const deleted = "deleted" // not damaged, but as little is known
+	for _, damaged := range []string{"", string(good[:len(good)/2]), "garbage", "{}", "null", deleted} {
+		readable := damaged == "{}" || damaged == "null" || damaged == deleted
+		if err := os.WriteFile(path, []byte(damaged), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if damaged == deleted {
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// A new process.
+		var logged bytes.Buffer
+		sink := &recSink{}
+		u2 := NewUpdater(u.store.Root, u.settings, []Source{u.sources["community"]}, sink, slog.New(slog.NewTextHandler(&logged, nil)))
+		u2.now = u.now
+		u2.Restore()
+		u2.Tick()
+		u2.Tick()
+		if len(sink.acts) != 0 || len(sink.deac) != 1 {
+			t.Fatalf("%q: activated %d, deactivated %d", damaged, len(sink.acts), len(sink.deac))
+		}
+		st, errs := u2.ActiveSources()["community"], strings.Count(logged.String(), "level=ERROR")
+		if !readable && (st.LastError == "" || !st.FailingSince.Equal(u.now()) || errs != 1) {
+			t.Fatalf("%q: reported as %+v, with %d errors logged:\n%s", damaged, st, errs, logged.String())
+		}
+		// Restoring the file is enough.
+		if err := os.WriteFile(path, good, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		u2.Tick()
+		if len(sink.acts) != 1 || sink.last().Version != "1.0.1" {
+			t.Fatalf("%q: not activated after the repair", damaged)
+		}
+		if st := u2.ActiveSources()["community"]; st.LastError != "" || st.Current != "1.0.1" {
+			t.Fatalf("%q: after the repair: %+v", damaged, st)
+		}
 	}
 }

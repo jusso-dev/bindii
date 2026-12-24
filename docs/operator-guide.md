@@ -242,7 +242,8 @@ Configuration is validated at start-up, so a key removed in a new release stops 
 | `admin-audit.log` | Audit trail | Yes, or ship to your SIEM |
 | `feeds/` | Installed feed versions and state | Optional (re-fetched) |
 | `collab/node.key` | Collaboration node identity | Yes, as a secret, if you share signals |
-| `rollout.report.json`, rollout state | Shadow report and breaker state | Optional |
+| `rollout.report.json`, `rollout.state.json` | Shadow report and breaker state | Optional |
+| `correlation.secret` | Secret behind correlation keys and challenge passes | Yes, as a secret |
 
 Back up a consistent copy of the SQLite database with its own backup command while Bindii runs:
 
@@ -251,6 +252,17 @@ sqlite3 /var/lib/bindii/decisions.db ".backup '/backup/decisions.db'"
 ```
 
 Alternatively, stop Bindii briefly and copy the directory. Restore by putting the files back with `bindii:bindii` ownership before starting Bindii.
+
+**Damaged state.** Bindii logs a damaged or unreadable state file and, where it can, runs without it:
+
+| File | What happens | What to do |
+| --- | --- | --- |
+| `decisions.db` | With `inspection.fail_mode: open`, Bindii starts without it, also when the disk is full. Stored decisions are not enforced, new ones are lost on restart, and the Decision API answers 503. Bouncers then keep the decisions they have until those expire, except ones set to fail closed, which deny everything after three resync intervals. `bindii status` shows `decisions` as degraded, `bindii_decision_database_up` is 0 and the `decision_database_unavailable` alert fires. With `closed`, Bindii does not start. | Free the disk or restore a backup, then restart. Without a backup, move `decisions.db`, `decisions.db-wal` and `decisions.db-shm` away, restart, and create new bouncer keys. |
+| `feeds/<source>/state.json` | At start, the feed's content and decisions are removed. The feed is not updated until the file is repaired, and `bindii feeds list` and the `feed_update_failed` alert show it as failing. If the file is damaged while Bindii runs, the version in use stays until the restart, without expiry or rollback. | Restore the file, or delete it to install the feed afresh. Deleting it forgets which versions were rolled back, and the next version may be older than the last. |
+| `rollout.state.json` | An active rollback is forgotten, and the shadow period starts again. The damaged file is kept as `rollout.state.json.damaged`. | Look in it, or in the log, for a rollback before leaving enforcement on. |
+| `rollout.report.json`, `collab/queue.json` | The shadow report starts again; signals waiting to be sent are lost. | Nothing. |
+| `correlation.secret` | A shorter or unreadable secret is replaced by a temporary one, so at every restart clients get new correlation keys: decisions on them stop matching, and passed challenges are asked again. | Restore it, or delete it to have a new one created. |
+| `admin.token`, `admin-audit.log` | Bindii does not start when it cannot read the token or write the audit trail. | Fix the permissions, or delete an empty token file to have a new one created. |
 
 ## Privacy
 

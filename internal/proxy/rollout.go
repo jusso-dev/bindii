@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -832,7 +833,12 @@ func (g *RolloutGate) onBreaker(ev rollout.Event) {
 func (g *RolloutGate) restore(c *config.Config) {
 	p, err := rollout.LoadState(g.dataDir)
 	if err != nil {
-		g.log.Warn("could not read rollout state", "error", err.Error())
+		// It is about to be replaced: keep it for the operator.
+		kept := filepath.Join(g.dataDir, rollout.StateFile+".damaged")
+		if rerr := os.Rename(filepath.Join(g.dataDir, rollout.StateFile), kept); rerr != nil {
+			kept = ""
+		}
+		g.log.Error("could not read the saved rollout state: if a rollback was active, it no longer is, and the shadow period starts again", "error", err.Error(), "kept_as", kept)
 	}
 	if p.Breaker.Tripped {
 		g.log.Error("rollback is still active from a previous run; enforcement stays in shadow until resumed", "reason", p.Breaker.Reason)
@@ -852,7 +858,9 @@ func (g *RolloutGate) restore(c *config.Config) {
 		}
 	}
 	g.dynMu.Unlock()
-	if rep, ok, err := rollout.LoadReport(g.dataDir); err == nil && ok {
+	if rep, ok, err := rollout.LoadReport(g.dataDir); err != nil {
+		g.log.Warn("could not read the saved rollout report; it starts again from zero", "error", err.Error())
+	} else if ok {
 		g.Reporter.Seed(rep)
 	}
 	g.mu.Lock()

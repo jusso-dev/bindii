@@ -21,12 +21,13 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/jusso-dev/bindii/internal/atomicfile"
 )
 
 // Decision mirrors the Decision API's decision object.
@@ -437,7 +438,7 @@ func (c *Client) save() {
 	if err != nil {
 		return
 	}
-	if err := writeAtomic(c.o.CacheFile, b); err != nil {
+	if err := atomicfile.Write(c.o.CacheFile, b); err != nil {
 		c.log.Warn("could not write the decision cache", "error", err.Error())
 	}
 }
@@ -452,31 +453,4 @@ func loadCache(path string) ([]Decision, int64, error) {
 		return nil, 0, err
 	}
 	return cf.Decisions, cf.Cursor, nil
-}
-
-func writeAtomic(path string, b []byte) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	_, werr := f.Write(b)
-	cerr := f.Close()
-	if werr != nil || cerr != nil {
-		_ = os.Remove(tmp)
-		return errors.Join(werr, cerr)
-	}
-	if err := os.Chmod(tmp, 0o600); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
 }

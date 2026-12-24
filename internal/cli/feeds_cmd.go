@@ -441,7 +441,10 @@ func newFeedsListCmd(g *globalOptions) *cobra.Command {
 			}
 			var rows []feedRow
 			for _, s := range cfg.Feeds.Sources {
-				st, _ := store.LoadState(s.Name)
+				st, err := store.LoadState(s.Name)
+				if err != nil {
+					st.LastError = err.Error()
+				}
 				rows = append(rows, feedRow{s.Name, st, store.Versions(s.Name)})
 			}
 			if g.wantJSON(asJSON) {

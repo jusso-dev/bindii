@@ -3,6 +3,7 @@ package rollout
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/netip"
 	"os"
@@ -12,6 +13,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/jusso-dev/bindii/internal/atomicfile"
 )
 
 // Observation is one request whose detections would enforce, or one
@@ -255,7 +258,7 @@ func (r *Reporter) Save(dataDir string, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	return writeAtomic(filepath.Join(dataDir, ReportFile), b)
+	return atomicfile.Write(filepath.Join(dataDir, ReportFile), b)
 }
 
 // LoadReport reads a saved report.
@@ -269,7 +272,7 @@ func LoadReport(dataDir string) (Report, bool, error) {
 		return rep, false, err
 	}
 	if err := json.Unmarshal(b, &rep); err != nil {
-		return rep, false, err
+		return Report{}, false, fmt.Errorf("%s: %w", ReportFile, err)
 	}
 	return rep, true, nil
 }

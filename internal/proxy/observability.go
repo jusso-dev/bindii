@@ -222,6 +222,24 @@ func registerObsMetrics() {
 			})
 			return []observe.Sample{{Value: v}}
 		})
+		reg.GaugeFunc("bindii_decision_database_up", "0 while Bindii runs without its decision database (it could not be opened at start).", nil, func() []observe.Sample {
+			v := 1.0
+			eachObs(func(o *ObservabilityService) {
+				if o.s.dbErr != nil {
+					v = 0
+				}
+			})
+			return []observe.Sample{{Value: v}}
+		})
+		reg.CounterFunc("bindii_decision_write_failures_total", "Failed writes to the decision database; the changes are tried again.", nil, func() []observe.Sample {
+			var n uint64
+			eachObs(func(o *ObservabilityService) {
+				if o.s.db != nil {
+					n += o.s.db.Failed()
+				}
+			})
+			return []observe.Sample{{Value: float64(n)}}
+		})
 		reg.GaugeFunc("bindii_active_decisions", "Active decisions by scope and action.", []string{"scope", "action"}, func() []observe.Sample {
 			counts := map[[2]string]int{}
 			eachObs(func(o *ObservabilityService) {
@@ -702,6 +720,10 @@ func (o *ObservabilityService) EvaluateRules() {
 		o.alerts.Update(o.camp.Evaluate())
 	} else {
 		o.alerts.ResolveMissing("campaign_detected", none) // a rule turned off stops alerting
+	}
+	if err := o.s.dbErr; err != nil {
+		o.alerts.Update(observe.Condition{Rule: "decision_database_unavailable", Firing: true, Severity: "critical",
+			Summary: "Bindii runs without its decision database, so stored decisions are not enforced: " + observe.Sanitise(err.Error(), 256)})
 	}
 	if r.CircuitBreakerOpen {
 		st := o.s.engine.Stats()

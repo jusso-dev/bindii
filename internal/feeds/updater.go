@@ -86,6 +86,8 @@ type Updater struct {
 	// so state changed on disk by the CLI is picked up.
 	liveMu sync.Mutex
 	live   map[string]liveState
+	// unreadable holds since when a source's state could not be read.
+	unreadable map[string]time.Time
 	// stage reports whether a staged version's shadow period was clean
 	// (no rollback trigger); promotion waits for it.
 	stageOK func(source string, since time.Time) string
@@ -210,6 +212,29 @@ func (u *Updater) lock(name string) func() {
 	return func() { release(); mu.Unlock() }
 }
 
+// loadState reads a source's state. While that fails, nothing can be decided
+// about the source: which version is current, or which were rejected. So the
+// first failure is logged, and ActiveSources reports it.
+func (u *Updater) loadState(name string) (SourceState, error) {
+	st, err := u.store.LoadState(name)
+	u.liveMu.Lock()
+	defer u.liveMu.Unlock()
+	_, was := u.unreadable[name]
+	switch {
+	case err != nil && !was:
+		if u.unreadable == nil {
+			u.unreadable = map[string]time.Time{}
+		}
+		u.unreadable[name] = u.now()
+		u.log.Error("feed state cannot be read, so the feed is not updated; restore the file, or delete it to install the feed afresh",
+			"source", name, "file", filepath.Join(u.store.dir(name), "state.json"), "error", err.Error())
+	case err == nil && was:
+		delete(u.unreadable, name)
+		u.log.Info("feed state can be read again", "source", name)
+	}
+	return st, err
+}
+
 func (u *Updater) setLive(name, version string, phase Phase, trust string) {
 	u.liveMu.Lock()
 	defer u.liveMu.Unlock()
@@ -275,8 +300,13 @@ func (u *Updater) verifyOptions(src Source, s Settings) VerifyOptions {
 func (u *Updater) Restore() {
 	s, srcs := u.snapshot()
 	for _, src := range srcs {
-		st, err := u.store.LoadState(src.Name)
+		st, err := u.loadState(src.Name)
 		if err != nil || st.Current == "" {
+			// Content of the last run may still be on disk, when the state
+			// was damaged or deleted, but nothing says whether it expired or
+			// was rolled back. If the state can be read later, maintain
+			// activates the version it names.
+			u.sink.Deactivate(src.Name)
 			continue
 		}
 		b, err := u.store.Read(src.Name, st.Current, u.verifyOptions(src, s))
@@ -288,7 +318,7 @@ func (u *Updater) Restore() {
 			why := "evicted: " + err.Error()
 			func() {
 				defer u.lock(src.Name)()
-				if cur, lerr := u.store.LoadState(src.Name); lerr == nil && cur.Current == st.Current {
+				if cur, lerr := u.loadState(src.Name); lerr == nil && cur.Current == st.Current {
 					cur.Phase, cur.LastError = PhaseEvicted, why
 					_ = u.store.SaveState(src.Name, cur)
 				}
@@ -299,7 +329,7 @@ func (u *Updater) Restore() {
 			continue // past its grace: stays off until a new version arrives
 		}
 		unlock := u.lock(src.Name)
-		if cur, err := u.store.LoadState(src.Name); err != nil || cur.Current != st.Current || cur.Phase != st.Phase {
+		if cur, err := u.loadState(src.Name); err != nil || cur.Current != st.Current || cur.Phase != st.Phase {
 			unlock()
 			continue // changed meanwhile (CLI): maintain applies it
 		}
@@ -391,7 +421,7 @@ func (u *Updater) maintain(name string) {
 	if !ok {
 		return // removed or disabled meanwhile
 	}
-	st, err := u.store.LoadState(src.Name)
+	st, err := u.loadState(src.Name)
 	if err != nil {
 		return
 	}
@@ -493,7 +523,7 @@ func (u *Updater) Update(ctx context.Context, name string, force bool) error {
 	if !ok {
 		return fmt.Errorf("unknown feed source %q", name)
 	}
-	st, err := u.store.LoadState(name)
+	st, err := u.loadState(name)
 	if err != nil {
 		return err
 	}
@@ -529,7 +559,7 @@ func (u *Updater) Update(ctx context.Context, name string, force bool) error {
 		// revoked since.
 		return errors.New("trusted keys or permissions changed during the update; retrying later")
 	}
-	cur, lerr := u.store.LoadState(name)
+	cur, lerr := u.loadState(name)
 	if lerr != nil {
 		return lerr
 	}
@@ -783,7 +813,7 @@ func (u *Updater) Rollback(name, reason string) (string, error) {
 
 func (u *Updater) rollbackLocked(src Source, s Settings, reason string) (string, error) {
 	name := src.Name
-	st, err := u.store.LoadState(name)
+	st, err := u.loadState(name)
 	if err != nil {
 		return "", err
 	}
@@ -838,7 +868,7 @@ func (u *Updater) AllowDowngrade(name, floor string) error {
 		return fmt.Errorf("invalid version %q", floor)
 	}
 	defer u.lock(name)()
-	st, err := u.store.LoadState(name)
+	st, err := u.loadState(name)
 	if err != nil {
 		return err
 	}
@@ -846,14 +876,19 @@ func (u *Updater) AllowDowngrade(name, floor string) error {
 	return u.store.SaveState(name, st)
 }
 
-// ActiveSources returns the sources with a staged or active version.
+// ActiveSources returns the state of every source. One whose state cannot be
+// read has only the error and when it started.
 func (u *Updater) ActiveSources() map[string]SourceState {
 	_, srcs := u.snapshot()
 	out := map[string]SourceState{}
 	for _, src := range srcs {
-		if st, err := u.store.LoadState(src.Name); err == nil {
-			out[src.Name] = st
+		st, err := u.loadState(src.Name)
+		if err != nil {
+			u.liveMu.Lock()
+			st = SourceState{LastError: err.Error(), FailingSince: u.unreadable[src.Name]}
+			u.liveMu.Unlock()
 		}
+		out[src.Name] = st
 	}
 	return out
 }

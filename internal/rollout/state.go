@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/jusso-dev/bindii/internal/atomicfile"
 )
 
 // File names under state.data_dir.
@@ -57,33 +59,7 @@ func SaveState(dataDir string, p Persisted) error {
 	if err != nil {
 		return err
 	}
-	return writeAtomic(filepath.Join(dataDir, StateFile), b)
-}
-
-func writeAtomic(path string, b []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	_, werr := f.Write(append(b, '\n'))
-	cerr := f.Close()
-	if werr != nil || cerr != nil {
-		_ = os.Remove(tmp)
-		return errors.Join(werr, cerr)
-	}
-	if err := os.Chmod(tmp, 0o600); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
+	return atomicfile.Write(filepath.Join(dataDir, StateFile), b)
 }
 
 // RequestResume asks the running daemon to clear forced shadow. The data
@@ -91,7 +67,7 @@ func writeAtomic(path string, b []byte) error {
 // write the daemon's state can resume enforcement.
 func RequestResume(dataDir string) error {
 	b, _ := json.Marshal(map[string]any{"requested_at": time.Now().UTC()})
-	return writeAtomic(filepath.Join(dataDir, ResumeFile), b)
+	return atomicfile.Write(filepath.Join(dataDir, ResumeFile), b)
 }
 
 // CancelResume withdraws an unconfirmed resume request, so a daemon that

@@ -9,12 +9,13 @@ import (
 	mrand "math/rand/v2"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	_ "modernc.org/sqlite" // pure Go SQLite driver
+	"modernc.org/sqlite" // pure Go SQLite driver
 )
 
 // DBFile is the decision database under state.data_dir.
@@ -71,6 +72,16 @@ type DB struct {
 	last    error // of the final flush; read after done is closed
 }
 
+// busyTimeout is how long a statement waits for another process's lock.
+var busyTimeout = 5 * time.Second
+
+// IsBusy reports whether err means that another process holds the database's
+// lock, so trying again may help.
+func IsBusy(err error) bool {
+	var e *sqlite.Error
+	return errors.As(err, &e) && e.Code()&0xff == 5 // SQLITE_BUSY and its extended codes
+}
+
 // OpenDB opens (creating if needed) the database in dataDir with mode 0600.
 func OpenDB(dataDir string, log *slog.Logger) (*DB, error) {
 	if log == nil {
@@ -80,13 +91,17 @@ func OpenDB(dataDir string, log *slog.Logger) (*DB, error) {
 		return nil, err
 	}
 	path := filepath.Join(dataDir, DBFile)
+	if st, err := os.Stat(path); err == nil && st.Size() == 0 {
+		// SQLite takes an empty file for a new database.
+		log.Warn("the decision database is an empty file: any decisions and bouncer keys it held are lost", "file", path)
+	}
 	if f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600); err == nil { // #nosec G304 -- operator data dir
 		_ = f.Close()
 	} else {
 		return nil, err
 	}
 	_ = os.Chmod(path, 0o600)
-	dsn := "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)"
+	dsn := "file:" + path + "?_pragma=busy_timeout(" + strconv.FormatInt(busyTimeout.Milliseconds(), 10) + ")&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err

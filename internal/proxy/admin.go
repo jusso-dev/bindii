@@ -76,7 +76,9 @@ func (b *AdminBackend) Status(_ context.Context) admin.Status {
 		st.Health["proxy"] = "degraded: inspection circuit open (failing open)"
 	}
 	st.Health["decisions"] = "ok"
-	if b.s.db != nil && b.s.db.Failed() > 0 {
+	if b.s.dbErr != nil {
+		st.Health["decisions"] = "degraded: running without the decision database: " + b.s.dbErr.Error()
+	} else if b.s.db != nil && b.s.db.Failed() > 0 {
 		st.Health["decisions"] = fmt.Sprintf("degraded: %d database writes failed", b.s.db.Failed())
 	}
 	if b.s.scen != nil {

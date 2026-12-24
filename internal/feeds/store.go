@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/jusso-dev/bindii/internal/atomicfile"
 )
 
 // Layout under <data_dir>/feeds/<source>/:
@@ -96,7 +98,10 @@ func (s *Store) LoadState(source string) (SourceState, error) {
 	if err != nil {
 		return st, err
 	}
-	return st, json.Unmarshal(b, &st)
+	if err := json.Unmarshal(b, &st); err != nil {
+		return SourceState{}, fmt.Errorf("state.json is damaged: %w", err)
+	}
+	return st, nil
 }
 
 // SaveState writes a source's state atomically.
@@ -105,7 +110,7 @@ func (s *Store) SaveState(source string, st SourceState) error {
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(filepath.Join(s.dir(source), "state.json"), b)
+	return atomicfile.Write(filepath.Join(s.dir(source), "state.json"), b)
 }
 
 // Stage writes a verified bundle as versions/<version>. A bundle with the
@@ -257,33 +262,6 @@ func (s *Store) Versions(source string) []string {
 	}
 	sort.Slice(out, func(i, j int) bool { return CompareVersions(out[i], out[j]) > 0 })
 	return out
-}
-
-func writeFileAtomic(path string, b []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	_, werr := f.Write(b)
-	if werr == nil {
-		// Without this, a power cut can leave the renamed file empty, and
-		// with it the protection against downgrades.
-		werr = f.Sync()
-	}
-	cerr := f.Close()
-	if werr != nil || cerr != nil {
-		_ = os.Remove(tmp)
-		return errors.Join(werr, cerr)
-	}
-	if err := os.Chmod(tmp, 0o600); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return os.Rename(tmp, path)
 }
 
 // ApplyDelta builds the full content of a delta's target version from

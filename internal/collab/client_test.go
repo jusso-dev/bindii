@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -456,5 +457,23 @@ func TestFullQueueEvictsInBatches(t *testing.T) {
 	}
 	if decoys != 1 || oldest {
 		t.Fatalf("decoy evidence kept: %d; oldest weak signal kept: %v", decoys, oldest)
+	}
+}
+
+func TestDamagedQueueIsLogged(t *testing.T) {
+	c, _ := newTestClient(t, "https://collab.example.org/v1", nil)
+	c.Report(observation())
+	c.Close()
+	o := c.o
+	var logged bytes.Buffer
+	o.Log = slog.New(slog.NewTextHandler(&logged, nil))
+	if _, err := NewClient(o); err != nil || logged.Len() != 0 {
+		t.Fatalf("a good queue: %v, logged %s", err, logged.String())
+	}
+	if err := os.WriteFile(o.QueueFile, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewClient(o); err != nil || !strings.Contains(logged.String(), "queue.json") {
+		t.Fatalf("a damaged queue: %v, logged %q", err, logged.String())
 	}
 }

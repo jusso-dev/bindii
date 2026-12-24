@@ -447,7 +447,7 @@ func (f *FeedService) Activate(a feeds.Activation) error {
 	if a.Reset && old != nil {
 		// Rolling back: drop everything the replaced version decided,
 		// including its scenarios' matches.
-		f.deleteScenarioDecisions(a.Source, old.scenarios, "")
+		f.deleteScenarioDecisions(a.Source, named(old.scenarios, ""))
 	}
 	if a.Shadow {
 		if err := writeScenarioDir(filepath.Join(store.StagedScenarioDir(), a.Source), a.Scenarios); err != nil {
@@ -458,7 +458,7 @@ func (f *FeedService) Activate(a feeds.Activation) error {
 		f.staged[a.Source] = slot
 		f.mu.Unlock()
 		if prevStaged != nil && prevStaged.version != a.Version {
-			f.deleteScenarioDecisions(a.Source, prevStaged.scenarios, feeds.StagedSuffix)
+			f.deleteScenarioDecisions(a.Source, named(prevStaged.scenarios, feeds.StagedSuffix))
 		}
 	} else {
 		if err := writeScenarioDir(filepath.Join(store.ScenarioDir(), a.Source), a.Scenarios); err != nil {
@@ -473,7 +473,7 @@ func (f *FeedService) Activate(a feeds.Activation) error {
 		if prevStaged != nil {
 			// The staged slot is gone (promoted into live, or replaced):
 			// its shadow decisions and scenario matches go with it.
-			f.deleteScenarioDecisions(a.Source, prevStaged.scenarios, feeds.StagedSuffix)
+			f.deleteScenarioDecisions(a.Source, named(prevStaged.scenarios, feeds.StagedSuffix))
 		}
 		f.deleteTagged(indicatorTag(a.Source, true), nil)
 		if old != nil {
@@ -488,7 +488,7 @@ func (f *FeedService) Activate(a feeds.Activation) error {
 					gone = append(gone, n)
 				}
 			}
-			f.deleteScenarioDecisions(a.Source, gone, "")
+			f.deleteScenarioDecisions(a.Source, named(gone, ""))
 		}
 	}
 	f.syncDecisions(a.Source, a.Shadow)
@@ -512,19 +512,14 @@ func scenarioNames(files map[string][]byte) []string {
 func (f *FeedService) Deactivate(source string) {
 	defer f.sinkLock(source)()
 	f.mu.Lock()
-	live, staged := f.live[source], f.staged[source]
 	delete(f.live, source)
 	delete(f.staged, source)
 	delete(f.names, source)
 	f.mu.Unlock()
 	f.deleteTagged(indicatorTag(source, false), nil)
 	f.deleteTagged(indicatorTag(source, true), nil)
-	if live != nil {
-		f.deleteScenarioDecisions(source, live.scenarios, "")
-	}
-	if staged != nil {
-		f.deleteScenarioDecisions(source, staged.scenarios, feeds.StagedSuffix)
-	}
+	// Not only those of the scenarios loaded now: at start none are yet.
+	f.deleteScenarioDecisions(source, func(string) bool { return true })
 	store := f.Updater.Store()
 	_ = os.RemoveAll(filepath.Join(store.ScenarioDir(), source))
 	_ = os.RemoveAll(filepath.Join(store.StagedScenarioDir(), source))
@@ -685,19 +680,21 @@ func (f *FeedService) deleteTagged(tag string, keep map[int64]bool) {
 	}
 }
 
-// deleteScenarioDecisions deletes feed decisions made by the named
-// scenarios (with suffix appended).
-func (f *FeedService) deleteScenarioDecisions(source string, names []string, suffix string) {
-	if len(names) == 0 {
-		return
+// named matches the given scenario names with suffix appended.
+func named(names []string, suffix string) func(string) bool {
+	set := make(map[string]bool, len(names))
+	for _, n := range names {
+		set[n+suffix] = true
 	}
+	return func(name string) bool { return set[name] }
+}
+
+// deleteScenarioDecisions deletes the decisions that the source's scenarios
+// made, for the scenarios that match.
+func (f *FeedService) deleteScenarioDecisions(source string, match func(scenario string) bool) {
 	s := f.store()
 	if s == nil {
 		return
-	}
-	set := map[string]bool{}
-	for _, n := range names {
-		set[n+suffix] = true
 	}
 	all, err := s.List(context.Background(), decision.Filter{IncludeShadow: true, Origins: []string{decision.OriginFeed, decision.OriginCollab}})
 	if err != nil {
@@ -706,7 +703,7 @@ func (f *FeedService) deleteScenarioDecisions(source string, names []string, suf
 	for _, d := range all {
 		// Only this source's decisions: two sources may ship the same
 		// scenario name.
-		if set[d.Scenario] && d.Reason == FeedReasonPrefix+source {
+		if d.Reason == FeedReasonPrefix+source && match(d.Scenario) {
 			_, _ = s.Delete(context.Background(), d.ID)
 		}
 	}

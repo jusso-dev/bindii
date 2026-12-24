@@ -116,6 +116,13 @@ func writeErr(w http.ResponseWriter, status int, msg string) {
 // the lockout limits log noise and load rather than guessing.
 func (a *API) auth(perm string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if a.o.Keys == nil {
+			// Not a 401: the keys may be fine, and a bouncer must keep what
+			// it has rather than take its key for revoked.
+			w.Header().Set("Retry-After", "60")
+			writeErr(w, http.StatusServiceUnavailable, "bouncer keys are unavailable: the decision database could not be opened")
+			return
+		}
 		ip := clientIP(r)
 		cred, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if !ok || cred == "" {

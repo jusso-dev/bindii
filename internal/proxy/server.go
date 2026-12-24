@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -56,6 +57,9 @@ type Server struct {
 	// CrawlerResolver overrides DNS for crawler verification (the test
 	// harness simulates verified crawlers). Set it with NewServerWith.
 	CrawlerResolver rollout.Resolver
+	// dbErr is why the decision database is not in use, if it is not: db and
+	// keys are then nil.
+	dbErr error
 	// keysStop stops the bouncer key refresh.
 	keysStop context.CancelFunc
 	active   *config.Config // configuration the router was built from
@@ -150,8 +154,20 @@ func NewServerWith(prov config.Provider, engine *Engine, log *slog.Logger, o Ser
 	}
 	s.decep = decep
 	decep.FeedScoring(s.score)
-	if err := s.openDecisions(cfg, log); err != nil {
-		return nil, err
+	err = s.openDecisions(cfg, log)
+	for try := 1; decision.IsBusy(err) && try < 6; try++ { // each waits 5 seconds
+		log.Warn("another process has locked the decision database; trying again")
+		err = s.openDecisions(cfg, log)
+	}
+	if err != nil {
+		if cfg.Inspection.FailMode == config.FailClosed {
+			return nil, err
+		}
+		// A damaged file or a full disk must not take the application down.
+		// Decisions stay in memory, and the file is left for the operator.
+		s.dbErr = err
+		log.Error("running without the decision database: stored decisions are not enforced, new ones are lost on restart, and bouncers are turned away until it is repaired and Bindii restarted",
+			"file", filepath.Join(cfg.State.DataDir, decision.DBFile), "error", err.Error())
 	}
 	s.chal = NewChallenger(ident.Secret, cfg)
 	UseChallenger(engine, decep, s.chal)
@@ -532,7 +548,9 @@ func (s *Server) Stop(ctx context.Context) error {
 	if err := s.gate.Close(ctx); err != nil {
 		errs = append(errs, err)
 	}
-	s.keysStop()
+	if s.keysStop != nil {
+		s.keysStop()
+	}
 	if err := s.collab.Close(ctx); err != nil {
 		errs = append(errs, err)
 	}
@@ -546,8 +564,10 @@ func (s *Server) Stop(ctx context.Context) error {
 	// last decisions.
 	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	if err := s.db.Close(dctx); err != nil {
-		errs = append(errs, err)
+	if s.db != nil {
+		if err := s.db.Close(dctx); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	if err := s.score.Close(ctx); err != nil {
 		errs = append(errs, err)
