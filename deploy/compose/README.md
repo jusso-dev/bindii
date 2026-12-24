@@ -75,10 +75,11 @@ docker compose exec bindii bindii status
 
 BINDII_MODE=enforce docker compose up -d
 docker compose exec bindii bindii status
+curl -s -o /dev/null http://127.0.0.1:8080/.env    # a decoy, as in step 2
 curl -m 40 -o /dev/null -w "%{http_code} in %{time_total}s\n" http://127.0.0.1:8080/
 ```
 
-In enforce mode your client, already flagged by the decoy hits, is now tarpitted. The last request is held open and dripped slowly rather than answered. Clear it:
+What was decided in shadow mode is never enforced, so it takes a new decoy hit to flag your client. From then on it is tarpitted. The last request is held open and dripped slowly rather than answered. Clear it:
 
 ```sh
 docker compose exec bindii bindii decisions list

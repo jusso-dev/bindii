@@ -502,6 +502,9 @@ type Baseline struct {
 
 // Check compares a report with a baseline and returns every regression.
 func Check(r *Report, b Baseline) []string {
+	if b.Profile != "" && b.Profile != r.Profile && b.Profile != r.Profile+"-"+r.Mode {
+		return []string{fmt.Sprintf("the baseline is for profile %s, the report for %s (%s)", b.Profile, r.Profile, r.Mode)}
+	}
 	var out []string
 	t := b.Thresholds
 	if r.Recall < t.MinRecall {

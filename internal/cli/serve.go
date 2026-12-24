@@ -102,12 +102,17 @@ func runServe(ctx context.Context, g *globalOptions, info BuildInfo) error {
 		ShutdownTimeout: cfg.Server.ShutdownTimeout.D(),
 		Log:             logger,
 		OnReload: func() {
-			// SIGHUP: reload the configuration and reopen log files after
-			// rotation.
-			_ = prov.Reload()
+			// SIGHUP: reopen log files after rotation, then reload the
+			// configuration, so that its result is in the new file.
+			if r, ok := closer.(logging.Reopener); ok {
+				if err := r.Reopen(); err != nil {
+					logger.Error("log file not reopened; still writing to the old one", "error", err.Error())
+				}
+			}
 			if r, ok := findReopener(components); ok {
 				r.ReopenLogs()
 			}
+			_ = prov.Reload()
 		},
 	}
 	if err := group.Run(ctx); err != nil {
@@ -171,12 +176,12 @@ func buildComponents(prov config.Provider, logger *slog.Logger, info BuildInfo) 
 		adminSrv.RegisterOnShutdown(decisions.Shutdown)
 	}
 	if cfg.Admin.TLS.Enabled() {
-		cert, err := tls.LoadX509KeyPair(cfg.Admin.TLS.CertFile, cfg.Admin.TLS.KeyFile)
+		cert, err := newCertReloader(cfg.Admin.TLS.CertFile, cfg.Admin.TLS.KeyFile, logger.With("component", "admin"))
 		if err != nil {
 			_ = audit.Close()
 			return nil, fmt.Errorf("load admin TLS key pair: %w", err)
 		}
-		adminSrv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}}
+		adminSrv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: cert.get}
 	}
 
 	// Components stop in reverse order: admin-events (which owns the audit

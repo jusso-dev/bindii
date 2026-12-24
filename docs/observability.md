@@ -252,7 +252,7 @@ Delivery rules:
 
 ### Webhook safety
 
-- Webhook URLs often embed a secret. Keep them in `url_file`, which Bindii refuses to read if it is readable by group or others. URLs never appear in logs or errors, only the webhook's name.
+- Webhook URLs often embed a secret. Keep them in `url_file`, which Bindii refuses to read if others can read it. URLs never appear in logs or errors, only the webhook's name.
 - Destinations must use HTTPS. `allowed_hosts` restricts them to known hosts.
 - Even without that restriction, Bindii only connects to public addresses. The exception is hosts listed in `private_hosts`, which are on-premises SOAR or SIEM receivers that are expected to resolve to private addresses. Private, loopback, link-local and shared ranges are refused, as are NAT64 and 6to4 addresses that can embed them. The check runs on the resolved address at connect time, so DNS rebinding to an internal address fails.
 - Redirects are never followed, and every request has a timeout.

@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"runtime"
+	"strings"
 
 	"github.com/spf13/cobra"
 )
@@ -110,7 +111,39 @@ func NewRoot(info BuildInfo) *cobra.Command {
 	root.AddCommand(newDashboardCmd(g))
 	root.AddCommand(newCompletionCmd())
 	root.CompletionOptions.DisableDefaultCmd = true
+	usageErrors(root)
 	return root
+}
+
+// usageErrors makes mistakes on the command line exit with ExitValidation:
+// unknown subcommands (cobra prints help and succeeds), bad flags and wrong
+// arguments.
+func usageErrors(cmd *cobra.Command) {
+	cmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return &ExitError{Code: ExitValidation, Err: err} })
+	if check := cmd.Args; check != nil {
+		cmd.Args = func(c *cobra.Command, args []string) error {
+			if err := check(c, args); err != nil {
+				return &ExitError{Code: ExitValidation, Err: err}
+			}
+			return nil
+		}
+	} else if cmd.HasSubCommands() && cmd.HasParent() && !cmd.Runnable() {
+		cmd.Args = cobra.ArbitraryArgs
+		cmd.RunE = func(c *cobra.Command, args []string) error {
+			if len(args) == 0 {
+				return c.Help()
+			}
+			c.SuggestionsMinimumDistance = 2 // cobra's own default, which it applies too late
+			msg := fmt.Sprintf("unknown command %q for %q", args[0], c.CommandPath())
+			if near := c.SuggestionsFor(args[0]); len(near) > 0 {
+				msg += " (did you mean " + near[0] + "?)"
+			}
+			return &ExitError{Code: ExitValidation, Err: errors.New(msg)}
+		}
+	}
+	for _, sub := range cmd.Commands() {
+		usageErrors(sub)
+	}
 }
 
 // Execute runs the command tree and returns the process exit code.
@@ -127,6 +160,8 @@ func Execute(info BuildInfo, args []string, stdout, stderr io.Writer) int {
 			if ee.Err != nil {
 				msg = ee.Err.Error()
 			}
+		} else if strings.HasPrefix(msg, "unknown command ") || strings.HasPrefix(msg, "required flag(s) ") {
+			code = ExitValidation // from cobra, which gives these no hook
 		}
 		if msg != "" {
 			if jsonRequested(args) {

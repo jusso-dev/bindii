@@ -118,10 +118,11 @@ nfpms:
       - src: deploy/packaging/bindii.yaml
         dst: /etc/bindii/bindii.yaml
         type: config|noreplace
-        file_info: { mode: 0640 }
+        file_info: { mode: 0640, group: bindii }
+      # rpm applies the owner and mode listed here again on every upgrade.
       - dst: /etc/bindii
         type: dir
-        file_info: { mode: 0750 }
+        file_info: { mode: 0750, group: bindii }
       - src: LICENSE
         dst: /usr/share/doc/bindii/LICENSE
       - src: NOTICE
@@ -158,6 +159,7 @@ nfpms:
     mtime: "{{ .CommitDate }}"
     recommends: [nftables]
     scripts:
+      postinstall: deploy/packaging/bouncer-nft-postinstall.sh
       preremove: deploy/packaging/bouncer-nft-preremove.sh
       postremove: deploy/packaging/bouncer-nft-postremove.sh
     contents:

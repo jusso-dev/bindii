@@ -5,6 +5,9 @@
 {{- if not .Values.upstream.url }}
 {{- fail "upstream.url is required" }}
 {{- end }}
+{{- if and (eq .Values.kind "DaemonSet") .Values.persistence.existingClaim }}
+{{- fail "persistence.existingClaim cannot be used with kind=DaemonSet: its pods cannot share one state volume. They keep state in an emptyDir" }}
+{{- end }}
 {{- if and .Values.adminService.enabled (not .Values.adminService.tlsSecret) }}
 {{- fail "adminService.enabled needs adminService.tlsSecret: the admin listener is only exposed with TLS" }}
 {{- end }}

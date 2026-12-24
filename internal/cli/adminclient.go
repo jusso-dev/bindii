@@ -38,7 +38,7 @@ func (g *globalOptions) adminClient() (*adminClient, error) {
 		return nil, &ExitError{Code: ExitValidation, Err: err}
 	}
 	if g.adminURL != "" {
-		return tcpAdminClient(cfg, g.adminURL)
+		return tcpAdminClient(cfg, g.adminURL, adminTLSConfig(cfg))
 	}
 	var sockErr error
 	if sock := cfg.Admin.Socket; sock != "" {
@@ -56,11 +56,11 @@ func (g *globalOptions) adminClient() (*adminClient, error) {
 		}
 		sockErr = err
 	}
-	scheme := "http"
-	if cfg.Admin.TLS.Enabled() {
-		scheme = "https"
+	base, tc, err := localAdmin(cfg)
+	if err != nil {
+		return nil, err
 	}
-	c, err := tcpAdminClient(cfg, scheme+"://"+cfg.Server.AdminListen)
+	c, err := tcpAdminClient(cfg, base, tc)
 	if err != nil && sockErr != nil {
 		var ee *ExitError
 		if errors.As(err, &ee) {
@@ -74,7 +74,7 @@ func (g *globalOptions) adminClient() (*adminClient, error) {
 	return c, err
 }
 
-func tcpAdminClient(cfg *config.Config, raw string) (*adminClient, error) {
+func tcpAdminClient(cfg *config.Config, raw string, tc *tls.Config) (*adminClient, error) {
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, &ExitError{Code: ExitValidation, Err: fmt.Errorf("--admin-url must be an http or https URL (got %q)", raw)}
@@ -97,7 +97,7 @@ func tcpAdminClient(cfg *config.Config, raw string) (*adminClient, error) {
 	}
 	tr := &http.Transport{}
 	if u.Scheme == "https" {
-		tr.TLSClientConfig = adminTLSConfig(cfg)
+		tr.TLSClientConfig = tc
 	}
 	return &adminClient{via: u.String(), base: strings.TrimRight(u.String(), "/"), token: tok,
 		http: &http.Client{Timeout: 6 * time.Minute, Transport: tr}}, nil

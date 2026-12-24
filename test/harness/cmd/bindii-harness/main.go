@@ -298,7 +298,10 @@ func recompute(dir string) (*report.Report, error) {
 			kept = append(kept, r)
 		}
 	}
-	return report.Compute(old.Profile, old.Seed, old.Mode, dur, infos, reqs, kept), nil
+	rep := report.Compute(old.Profile, old.Seed, old.Mode, dur, infos, reqs, kept)
+	// Counted by Bindii during the run, so not in the records.
+	rep.InspectedRequests, rep.InspectionBudgetExceeded = old.InspectedRequests, old.InspectionBudgetExceeded
+	return rep, nil
 }
 
 func writeFile(path string, write func(io.Writer) error) error {

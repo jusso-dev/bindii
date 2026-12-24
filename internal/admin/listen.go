@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"github.com/jusso-dev/bindii/internal/secretfile"
 )
 
 // ListenSocket listens on a Unix socket with mode 0660, owned by group
@@ -67,7 +69,7 @@ func ListenSocket(ctx context.Context, path, group string) (net.Listener, error)
 	}
 	if _, err := os.Stat(marker); err == nil {
 		if gid >= 0 {
-			if err := os.Chown(dir, -1, gid); err != nil {
+			if err := setGroup(dir, gid); err != nil {
 				return nil, fmt.Errorf("set group of %s: %w", dir, err)
 			}
 		}
@@ -93,7 +95,7 @@ func ListenSocket(ctx context.Context, path, group string) (net.Listener, error)
 		return nil, err
 	}
 	if gid >= 0 {
-		if err := os.Chown(tpath, -1, gid); err != nil {
+		if err := setGroup(tpath, gid); err != nil {
 			return fail(fmt.Errorf("set group of %s: %w", path, err))
 		}
 	}
@@ -137,40 +139,15 @@ func lookupGroup(name string) (int, error) {
 	return strconv.Atoi(g.Gid)
 }
 
-// tightenSecret makes path mode 0600 when group or other can access it.
-// When it cannot be changed (a read-only mount, or a file owned by
-// someone else), a file readable by group only is accepted: a Kubernetes
-// Secret mounted with fsGroup is 0440, readable by the pod's own group on
-// a read-only filesystem. A file readable by others is always refused.
-func tightenSecret(path string) error {
-	fi, err := os.Stat(path)
-	if err != nil {
-		return err
-	}
-	perm := fi.Mode().Perm()
-	if perm&0o077 == 0 {
-		return nil
-	}
-	err = os.Chmod(path, 0o600)
-	if err == nil {
-		return nil
-	}
-	if perm&0o007 != 0 {
-		return fmt.Errorf("readable by others (mode %#o) and cannot be tightened: %w", perm, err)
-	}
-	return nil
-}
-
 // LoadOrCreateToken reads the admin token, creating a random one (mode
 // 0600) when the file does not exist.
 func LoadOrCreateToken(path string) (string, error) {
 	b, err := os.ReadFile(path) // #nosec G304 -- operator configured path
 	if err == nil {
 		// The token is a credential: never leave it readable by others,
-		// even if it was written by hand with a looser mode (see
-		// tightenSecret for read-only mounted secrets).
-		if err := tightenSecret(path); err != nil {
-			return "", fmt.Errorf("%s: %w", path, err)
+		// even if it was written by hand with a looser mode.
+		if err := secretfile.Tighten(path); err != nil {
+			return "", err
 		}
 		tok := strings.TrimSpace(string(b))
 		if len(tok) < 16 {
@@ -202,4 +179,14 @@ func LoadOrCreateToken(path string) (string, error) {
 		return "", errors.Join(werr, cerr)
 	}
 	return tok, nil
+}
+
+// setGroup changes a file's group unless it is right already. It usually is
+// (socket_group is the daemon's own group in the packages), and a sandbox
+// may not allow chown at all.
+func setGroup(path string, gid int) error {
+	if fi, err := os.Lstat(path); err == nil && hasGroup(fi, gid) {
+		return nil
+	}
+	return os.Chown(path, -1, gid)
 }

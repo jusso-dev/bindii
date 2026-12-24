@@ -15,11 +15,11 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"runtime"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/jusso-dev/bindii/internal/secretfile"
 	"github.com/jusso-dev/bindii/pkg/client"
 )
 
@@ -76,25 +76,8 @@ func (c *Common) Key() (string, error) {
 	return ReadSecretFile(c.KeyFile)
 }
 
-// ReadSecretFile reads a secret from a file that only its owner can read.
-func ReadSecretFile(path string) (string, error) {
-	st, err := os.Stat(path)
-	if err != nil {
-		return "", err
-	}
-	if runtime.GOOS != "windows" && st.Mode().Perm()&0o077 != 0 {
-		return "", fmt.Errorf("%s is readable by group or others (mode %v); chmod 600 it", path, st.Mode().Perm())
-	}
-	b, err := os.ReadFile(path) // #nosec G304 -- operator supplied path
-	if err != nil {
-		return "", err
-	}
-	k := strings.TrimSpace(string(b))
-	if k == "" {
-		return "", fmt.Errorf("%s is empty", path)
-	}
-	return k, nil
-}
+// ReadSecretFile reads a key or token from a file (see secretfile.Read).
+func ReadSecretFile(path string) (string, error) { return secretfile.Read(path) }
 
 // HTTPClient returns the Decision API client transport. TLS verification
 // is always on; --ca-cert adds a private CA.

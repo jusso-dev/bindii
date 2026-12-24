@@ -8,7 +8,7 @@ The harness (`test/harness`) starts a dummy upstream application and an in-proce
 
 ```sh
 go run ./test/harness/cmd/bindii-harness run --profile test/harness/profiles/mixed.yaml --out harness-report
-go run ./test/harness/cmd/bindii-harness check --report harness-report/report.json --baseline test/harness/baselines/ci.json
+go run ./test/harness/cmd/bindii-harness check --report harness-report/report.json --baseline test/harness/baselines/mixed.json
 ```
 
 `run` flags:
@@ -105,7 +105,7 @@ Before the measured run, a background population of 60 addresses per popular bro
 
 The harness only sends traffic to loopback addresses. A `target` that resolves to anything else, including private LAN addresses, is refused with exit code 2 unless `--allow-remote` is set. The harness's dialer checks every connection's address again after resolution, so a name that re-resolves elsewhere after the first check is still refused. Use `--allow-remote` only for a host you are authorised to test. The upstream app never executes anything it receives, and the adversarial inputs are benign malformed values that trip validation, not exploit payloads.
 
-For an external target, set `observability.decision_log.format: json` and point `--decision-log` at its log file. Only records from the measured run are counted.
+For an external target, set `observability.decisions_log.format: json` and point `--decision-log` at its log file. Only records from the measured run are counted.
 
 ### Baselines and CI
 

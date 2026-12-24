@@ -179,7 +179,44 @@ jobs:
         run: |
           deb=$(ls dist/bindii_*_linux_amd64.deb); rpm=$(ls dist/bindii_*_linux_amd64.rpm)
           docker run --rm -v "$PWD/dist:/dist:ro" debian:12-slim sh -ec "apt-get update -qq && apt-get install -y -qq /dist/$(basename "$deb") >/dev/null && bindii version && test \"\$(stat -c %a:%U:%G /etc/bindii/bindii.yaml)\" = 640:root:bindii && getent passwd bindii && bindii config validate --config /etc/bindii/bindii.yaml && test -f /usr/lib/systemd/system/bindii.service"
-          docker run --rm -v "$PWD/dist:/dist:ro" rockylinux:9-minimal sh -ec "microdnf install -y shadow-utils >/dev/null && rpm -i /dist/$(basename "$rpm") && bindii version && test \"\$(stat -c %a:%U:%G /etc/bindii/bindii.yaml)\" = 640:root:bindii && bindii config validate --config /etc/bindii/bindii.yaml && test -f /usr/lib/systemd/system/bindii.service"
+          docker run --rm -v "$PWD/dist:/dist:ro" rockylinux:9-minimal sh -ec "microdnf install -y shadow-utils >/dev/null && rpm -i /dist/$(basename "$rpm") && bindii version && test \"\$(stat -c %a:%U:%G /etc/bindii/bindii.yaml)\" = 640:root:bindii && bindii config validate --config /etc/bindii/bindii.yaml && test -f /usr/lib/systemd/system/bindii.service && rpm -U --force /dist/$(basename "$rpm") && test \"\$(stat -c %a:%U:%G /etc/bindii)\" = 750:root:bindii"
+      - name: Run the packages under systemd
+        # This runner is a full systemd host, so the units run with their
+        # real sandbox: the admin socket, an upgrade, the bouncer's key as a
+        # systemd credential, a block in nftables, and removal.
+        run: |
+          set -x
+          deb=$(ls dist/bindii_*_linux_amd64.deb); nft=$(ls dist/bindii-bouncer-nft_*_linux_amd64.deb)
+          sudo apt-get update -qq && sudo apt-get install -y -qq nftables ipset iptables > /dev/null
+          trap 'sudo journalctl --no-pager -n 60 -u bindii -u bindii-bouncer-nft' ERR
+          sudo dpkg -i "$deb"
+          sudo systemctl start bindii
+          wait_for() { for _ in $(seq 1 30); do "$@" && return 0; sleep 1; done; return 1; }
+          wait_for sudo -u bindii bindii healthcheck
+          test "$(sudo stat -c %a:%G /run/bindii/admin.sock)" = 660:bindii
+          sudo -u bindii bindii status
+          # Upgrade: the running service moves to the new binary.
+          pid=$(systemctl show -p MainPID --value bindii)
+          sudo dpkg -i "$deb"
+          wait_for sudo -u bindii bindii healthcheck
+          test "$pid" != "$(systemctl show -p MainPID --value bindii)"
+          # The bouncer follows decisions into nftables.
+          sudo -u bindii bindii bouncers add nft -o json | jq -r .key | sudo sh -c 'umask 077; cat > /etc/bindii/nft.key'
+          sudo dpkg -i "$nft"
+          sudo systemctl start bindii-bouncer-nft
+          sudo -u bindii bindii decisions add --scope ip --value 203.0.113.9 --action block --duration 1h --enforce-in-shadow --reason ci
+          blocked() { sudo nft list table inet bindii | grep -q 203.0.113.9; }
+          wait_for blocked
+          pid=$(systemctl show -p MainPID --value bindii-bouncer-nft)
+          sudo dpkg -i "$nft"
+          wait_for blocked
+          test "$pid" != "$(systemctl show -p MainPID --value bindii-bouncer-nft)"
+          # Removing the daemon leaves the other package's service alone, and
+          # removing the bouncer leaves nothing in the firewall.
+          sudo dpkg -r bindii
+          systemctl is-active bindii-bouncer-nft
+          sudo dpkg -r bindii-bouncer-nft
+          if sudo nft list table inet bindii 2>/dev/null; then echo "table left behind" >&2; exit 1; fi
       - name: systemd unit hardening (systemd-analyze security)
         run: |
           sudo cp deploy/systemd/bindii.service /etc/systemd/system/bindii-analyse.service

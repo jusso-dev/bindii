@@ -57,6 +57,9 @@ MemoryDenyWriteExecute=true
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
+# For admin.socket_group. Without the capability, the service can only give
+# its own files to groups it is in.
+SystemCallFilter=@chown
 SystemCallErrorNumber=EPERM
 DevicePolicy=closed
 

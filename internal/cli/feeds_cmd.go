@@ -358,12 +358,18 @@ directory can be served from any HTTPS location. Deltas are given as
 				if err != nil {
 					return feeds.Ref{}, nil, err
 				}
+				if b.Manifest.Signature == nil {
+					return feeds.Ref{}, nil, fmt.Errorf("%s is not signed; Bindii would refuse it (bindii feeds sign)", path)
+				}
 				sum := sha256.Sum256(data)
 				return feeds.Ref{URL: filepath.Base(path), SHA256: hex.EncodeToString(sum[:]), Size: int64(len(data))}, b.Manifest, nil
 			}
 			full, m, err := ref(args[0])
 			if err != nil {
 				return &ExitError{Code: ExitValidation, Err: err}
+			}
+			if m.IsDelta() {
+				return &ExitError{Code: ExitValidation, Err: fmt.Errorf("%s is a delta: the index needs a full bundle, and deltas go in --delta", args[0])}
 			}
 			if feed == "" {
 				feed = m.Feed

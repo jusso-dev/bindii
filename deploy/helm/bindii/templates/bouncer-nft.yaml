@@ -13,7 +13,7 @@ kind: DaemonSet
 metadata:
   name: {{ include "bindii.fullname" . }}-bouncer-nft
   labels:
-    {{- include "bindii.labels" . | nindent 4 }}
+    {{- include "bindii.commonLabels" . | nindent 4 }}
     app.kubernetes.io/component: bouncer-nft
 spec:
   selector:

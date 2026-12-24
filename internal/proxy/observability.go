@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
-	"os"
 	"runtime"
 	"strconv"
 	"strings"
@@ -26,6 +25,7 @@ import (
 	"github.com/jusso-dev/bindii/internal/observe"
 	"github.com/jusso-dev/bindii/internal/scenario"
 	"github.com/jusso-dev/bindii/internal/scoring"
+	"github.com/jusso-dev/bindii/internal/secretfile"
 )
 
 // ObservabilityService wires metrics, tracing, the SIEM decision log and
@@ -173,14 +173,10 @@ func webhookTargets(a config.Alerts) ([]observe.WebhookTarget, error) {
 	for _, w := range a.Webhooks {
 		u := w.URL
 		if w.URLFile != "" {
-			b, err := os.ReadFile(w.URLFile) // #nosec G304 -- operator configured
-			if err != nil {
+			var err error
+			if u, err = secretfile.Read(w.URLFile); err != nil {
 				return nil, fmt.Errorf("webhook %s: %w", w.Name, err)
 			}
-			if info, err := os.Stat(w.URLFile); err == nil && info.Mode().Perm()&0o077 != 0 {
-				return nil, fmt.Errorf("webhook %s: %s must not be readable by group or others (mode 0600)", w.Name, w.URLFile)
-			}
-			u = strings.TrimSpace(string(b))
 		}
 		if err := observe.HostAllowed(u, a.AllowedHosts); err != nil {
 			return nil, fmt.Errorf("webhook %s: %w", w.Name, err)

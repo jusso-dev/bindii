@@ -675,11 +675,61 @@ func (i *Ipset) Teardown(ctx context.Context) error {
 		_, _ = i.Run.Run(ctx, "", bin, "-w", "-F", IptChain)
 		_, _ = i.Run.Run(ctx, "", bin, "-w", "-X", IptChain)
 	}
-	for _, s := range []string{IpsetV4, IpsetV4Net, IpsetV6, IpsetV6Net} {
-		_, _ = i.Run.Run(ctx, "", "ipset", "destroy", s)
+	for _, d := range ipsets {
+		_, _ = i.Run.Run(ctx, "", "ipset", "destroy", d.name)
+	}
+	// Each step above fails when there is nothing to remove, so look at what
+	// is left instead.
+	names, err := i.Run.Run(ctx, "", "ipset", "list", "-n")
+	if err != nil {
+		return err
+	}
+	for _, d := range ipsets {
+		if slices.Contains(strings.Fields(names), d.name) {
+			return fmt.Errorf("ipset %s could not be removed (root is required)", d.name)
+		}
 	}
 	return nil
 }
+
+// Uninstall removes what the bouncer owns in the preferred backend, or, with
+// "auto", in every one this host has: the bouncer may have been run with
+// another --backend than the one that would be picked now.
+func Uninstall(ctx context.Context, r Runner, prefer string) (removed []string, err error) {
+	var backends []Backend
+	if prefer == "" || prefer == "auto" {
+		for _, p := range []struct {
+			b     Backend
+			probe []string
+		}{{&Nft{Run: r}, []string{"nft", "list", "tables"}}, {&Ipset{Run: r}, []string{"ipset", "list", "-n"}}} {
+			if _, perr := r.Run(ctx, "", p.probe[0], p.probe[1:]...); perr == nil {
+				backends = append(backends, p.b)
+			} else if !errors.Is(perr, exec.ErrNotFound) {
+				// Installed, but it cannot say what is there: not a success.
+				err = errors.Join(err, fmt.Errorf("%s: %w", p.b.Name(), perr))
+			}
+		}
+		if len(backends) == 0 && err == nil {
+			return nil, errNoBackend
+		}
+	} else {
+		b, err := DetectBackend(ctx, r, prefer)
+		if err != nil {
+			return nil, err
+		}
+		backends = []Backend{b}
+	}
+	for _, b := range backends {
+		if terr := b.Teardown(ctx); terr != nil {
+			err = errors.Join(err, fmt.Errorf("%s: %w", b.Name(), terr))
+			continue
+		}
+		removed = append(removed, b.Name())
+	}
+	return removed, err
+}
+
+var errNoBackend = errors.New("neither nftables (nft) nor ipset is available")
 
 // DetectBackend picks nftables when the nft binary works, else ipset.
 func DetectBackend(ctx context.Context, r Runner, prefer string) (Backend, error) {
@@ -698,5 +748,5 @@ func DetectBackend(ctx context.Context, r Runner, prefer string) (Backend, error
 	if _, err := r.Run(ctx, "", "ipset", "version"); err == nil {
 		return &Ipset{Run: r}, nil
 	}
-	return nil, errors.New("neither nftables (nft) nor ipset is available")
+	return nil, errNoBackend
 }

@@ -72,7 +72,10 @@ func newScenariosListCmd(g *globalOptions) *cobra.Command {
 				}
 				enc := json.NewEncoder(out)
 				enc.SetIndent("", "  ")
-				return enc.Encode(rows)
+				if err := enc.Encode(rows); err != nil || len(rep.Errors) == 0 {
+					return err
+				}
+				return &ExitError{Code: ExitValidation}
 			}
 			tw := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
 			_, _ = fmt.Fprintln(tw, "NAME\tTYPE\tSOURCE\tVERSION\tENABLED\tDECISION")

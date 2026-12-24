@@ -68,7 +68,8 @@ httpRoute:
 # State: decisions, keys, the admin token and feeds. Without persistence
 # they are lost when the pod restarts. A ReadWriteOnce volume ties a
 # Deployment to one replica; scale with one Bindii per node (DaemonSet)
-# or accept per-replica state.
+# or accept per-replica state. Only a Deployment uses this: a DaemonSet's
+# pods always keep their state in an emptyDir, and lose it when replaced.
 persistence:
   enabled: true
   storageClass: ""

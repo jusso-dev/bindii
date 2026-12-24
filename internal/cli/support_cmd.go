@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"runtime"
@@ -54,6 +55,16 @@ func Redact(s string) string {
 	return s
 }
 
+// urlPath matches what follows the host in a URL.
+var urlPath = regexp.MustCompile(`(?i)(\bhttps?://[^\s/"'<>\\]+)/[^\s"'<>\\]+`)
+
+// redactURLs is Redact for text from the daemon, where a URL can turn up in
+// any error message: only its scheme and host are kept, because the path of
+// a feed or webhook can be its credential.
+func redactURLs(s string) string {
+	return Redact(urlPath.ReplaceAllString(s, "${1}/[REDACTED]"))
+}
+
 // redactYAML walks a YAML tree and replaces the value of every key that
 // names a secret, keeping file paths (they help support) but not file
 // contents, which the bundle never reads.
@@ -74,10 +85,31 @@ func redactYAML(n *yaml.Node) {
 			if k.Value == "trusted_keys" || k.Value == "revoked_keys" {
 				continue // public keys and key ids: not secret, useful for support
 			}
+			if (k.Value == "webhooks" || k.Value == "sources") && v.Kind == yaml.SequenceNode {
+				// The path of a webhook URL is its credential (Slack, Discord,
+				// Teams), and a private feed's may be too.
+				for _, item := range v.Content {
+					redactURLPath(item)
+				}
+			}
 			redactYAML(v)
 		}
 	case yaml.ScalarNode:
 		n.Value = Redact(n.Value)
+	}
+}
+
+// redactURLPath keeps only the scheme and host of an item's url.
+func redactURLPath(item *yaml.Node) {
+	for i := 0; i+1 < len(item.Content); i += 2 {
+		if k, v := item.Content[i], item.Content[i+1]; k.Value == "url" && v.Value != "" {
+			u, err := url.Parse(v.Value)
+			if err != nil || u.Host == "" {
+				v.Value = "[REDACTED]"
+				continue
+			}
+			v.Value = u.Scheme + "://" + u.Host + "/[REDACTED]"
+		}
 	}
 }
 
@@ -118,7 +150,7 @@ Key and secret files are never read. Review the bundle before sharing it.`,
 			ctx, cancel := context.WithTimeout(cmd.Context(), 20*time.Second)
 			defer cancel()
 			if c, err := g.adminClient(); err != nil {
-				notes = append(notes, "daemon: "+Redact(err.Error()))
+				notes = append(notes, "daemon: "+redactURLs(err.Error()))
 			} else {
 				for name, path := range map[string]string{
 					"status.json": "/admin/v1/status", "scenarios.json": "/admin/v1/scenarios", "feeds.json": "/admin/v1/feeds",
@@ -127,11 +159,11 @@ Key and secret files are never read. Review the bundle before sharing it.`,
 				} {
 					var v any
 					if err := c.do(ctx, http.MethodGet, path, nil, &v); err != nil {
-						notes = append(notes, name+": "+Redact(err.Error()))
+						notes = append(notes, name+": "+redactURLs(err.Error()))
 						continue
 					}
 					b, _ := json.MarshalIndent(v, "", "  ")
-					files[name] = []byte(Redact(string(b)))
+					files[name] = []byte(redactURLs(string(b)))
 				}
 			}
 			if len(notes) > 0 {

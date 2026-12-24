@@ -38,9 +38,9 @@ func SetupWithLevel(opts Options, level slog.Leveler) (*slog.Logger, io.Closer, 
 	var closer io.Closer = nopCloser{}
 	isTTY := isTerminal(os.Stderr)
 	if opts.File != "" {
-		f, err := os.OpenFile(opts.File, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600) // #nosec G304 -- operator supplied path
-		if err != nil {
-			return nil, nil, fmt.Errorf("open log file: %w", err)
+		f := &logFile{path: opts.File}
+		if err := f.Reopen(); err != nil {
+			return nil, nil, err
 		}
 		w, closer, isTTY = f, f, false
 	}
@@ -52,6 +52,46 @@ func SetupWithLevel(opts Options, level slog.Leveler) (*slog.Logger, io.Closer, 
 		}
 	}
 	return New(w, format, level), closer, nil
+}
+
+// Reopener is implemented by the closer Setup returns for a log file.
+type Reopener interface {
+	// Reopen opens the file at the configured path again, after rotation has
+	// renamed the one in use. If that fails, the old one stays in use.
+	Reopen() error
+}
+
+type logFile struct {
+	path string
+	mu   sync.Mutex
+	f    *os.File
+}
+
+func (l *logFile) Reopen() error {
+	f, err := os.OpenFile(l.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600) // #nosec G304 -- operator supplied path
+	if err != nil {
+		return fmt.Errorf("open log file: %w", err)
+	}
+	l.mu.Lock()
+	old := l.f
+	l.f = f
+	l.mu.Unlock()
+	if old != nil {
+		_ = old.Close()
+	}
+	return nil
+}
+
+func (l *logFile) Write(b []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.f.Write(b)
+}
+
+func (l *logFile) Close() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.f.Close()
 }
 
 // New returns a logger writing to w in the given format.

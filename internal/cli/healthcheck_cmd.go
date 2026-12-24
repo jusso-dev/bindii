@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
@@ -14,6 +15,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+
+	"github.com/jusso-dev/bindii/internal/config"
 )
 
 // newHealthcheckCmd checks that the daemon answers on its admin listener.
@@ -78,6 +81,19 @@ func healthTarget(g *globalOptions, rawURL string, timeout time.Duration) (strin
 	if err != nil {
 		return "", nil, &ExitError{Code: ExitValidation, Err: err}
 	}
+	base, tc, err := localAdmin(cfg)
+	if err != nil {
+		return "", nil, err
+	}
+	if tc != nil {
+		client.Transport = &http.Transport{Proxy: nil, TLSClientConfig: tc}
+	}
+	return base + "/healthz", client, nil
+}
+
+// localAdmin returns the base URL of the admin listener as reached from
+// this machine and, with TLS, how to verify it.
+func localAdmin(cfg *config.Config) (string, *tls.Config, error) {
 	host, port, err := net.SplitHostPort(cfg.Server.AdminListen)
 	if err != nil {
 		return "", nil, &ExitError{Code: ExitValidation, Err: fmt.Errorf("server.admin_listen %q: %w", cfg.Server.AdminListen, err)}
@@ -90,19 +106,16 @@ func healthTarget(g *globalOptions, rawURL string, timeout time.Duration) (strin
 			host = "::1"
 		}
 	}
-	scheme := "http"
-	if cfg.Admin.TLS.Enabled() {
-		scheme = "https"
-		tc := adminTLSConfig(cfg)
-		if wildcard {
-			// The admin certificate names the host operators use, not
-			// loopback: verify the chain and that name while connecting
-			// to loopback.
-			tc.ServerName = certServerName(cfg.Admin.TLS.CertFile)
-		}
-		client.Transport = &http.Transport{Proxy: nil, TLSClientConfig: tc}
+	if !cfg.Admin.TLS.Enabled() {
+		return "http://" + net.JoinHostPort(host, port), nil, nil
 	}
-	return scheme + "://" + net.JoinHostPort(host, port) + "/healthz", client, nil
+	tc := adminTLSConfig(cfg)
+	if wildcard {
+		// The admin certificate names the host operators use, not loopback:
+		// verify the chain and that name while connecting to loopback.
+		tc.ServerName = certServerName(cfg.Admin.TLS.CertFile)
+	}
+	return "https://" + net.JoinHostPort(host, port), tc, nil
 }
 
 // certServerName returns the first DNS name (or IP) in the PEM

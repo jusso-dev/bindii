@@ -37,18 +37,19 @@ func run(args []string) int {
 	log := c.Logger("bindii-bouncer-nft")
 	ctx, stop := bouncer.SignalContext()
 	defer stop()
+	if *uninstall {
+		removed, err := bouncer.Uninstall(ctx, bouncer.ExecRunner{}, *backend)
+		if err != nil {
+			log.Error("uninstall failed", "error", err.Error())
+			return 1
+		}
+		log.Info("removed", "backends", removed)
+		return 0
+	}
 	b, err := bouncer.DetectBackend(ctx, bouncer.ExecRunner{}, *backend)
 	if err != nil {
 		log.Error("no firewall backend", "error", err.Error())
 		return 1
-	}
-	if *uninstall {
-		if err := b.Teardown(ctx); err != nil {
-			log.Error("uninstall failed", "error", err.Error())
-			return 1
-		}
-		log.Info("removed", "backend", b.Name())
-		return 0
 	}
 	if err := b.Setup(ctx); err != nil {
 		log.Error("firewall setup failed (CAP_NET_ADMIN is required)", "backend", b.Name(), "error", err.Error())

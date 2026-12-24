@@ -217,3 +217,20 @@ func TestForwardAuthClientAddressWithPort(t *testing.T) {
 		t.Fatalf("blocked client allowed: status %d, address resolved to %s", w.Code, ip)
 	}
 }
+
+// The package's pre-remove script does not know which --backend the bouncer
+// ran with, so "auto" must clean up all of them.
+func TestUninstallCleansEveryBackend(t *testing.T) {
+	r := &recorder{fail: map[string]bool{"nft delete table": true, " -D ": true}}
+	ctx := context.Background()
+	if err := (&Ipset{Run: r}).Setup(ctx); err != nil {
+		t.Fatal(err)
+	}
+	r.reset()
+	if _, err := Uninstall(ctx, r, "auto"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(r.all(), "ipset destroy "+IpsetV4) {
+		t.Errorf("uninstall succeeded without removing the ipsets; it ran:\n%s", r.all())
+	}
+}
