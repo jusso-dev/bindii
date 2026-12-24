@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/netip"
@@ -35,15 +34,30 @@ func newScenariosCmd(g *globalOptions) *cobra.Command {
 // loadConfigForCLI loads the configuration as serve does: without a file it
 // is the defaults and the environment.
 func loadConfigForCLI(g *globalOptions) (*config.Config, error) {
-	if g.configPath == "" {
-		if _, err := os.Stat(packagedConfig); err == nil || errors.Is(err, fs.ErrPermission) {
-			g.warn("cannot read " + packagedConfig + "; using the default settings. Run as root or as a member of the group bindii, or use --config")
-		}
+	if g.configPath == "" && packagedUnreadable() {
+		g.warn("cannot read " + packagedConfig + "; using the default settings. Run as root or as a member of the group bindii, or use --config")
 	}
-	snap, err := config.Load(g.configPath, os.Environ(), g.flagOverrides())
+	snap, err := config.Load(g.configPath, config.SettingsOnly(os.Environ()), g.flagOverrides())
 	if err != nil {
 		return nil, err
 	}
+	return snap.Config(), nil
+}
+
+// daemonConfig is loadConfigForCLI for commands that only need to know where
+// the daemon listens. It keeps running when its file is broken by an edit, so
+// they must keep working too, unless the user named another file: that may be
+// another daemon's.
+func daemonConfig(g *globalOptions) (*config.Config, error) {
+	cfg, err := loadConfigForCLI(g)
+	if err == nil || g.configPath != packagedConfig {
+		return cfg, err
+	}
+	snap, derr := config.Load("", config.SettingsOnly(os.Environ()), nil)
+	if derr != nil {
+		return nil, err
+	}
+	g.warn(fmt.Sprintf("%v; looking for the daemon at the default addresses", err))
 	return snap.Config(), nil
 }
 

@@ -27,6 +27,9 @@ func openKeys(g *globalOptions) (*decision.Keys, *decision.DB, error) {
 	if err != nil {
 		return nil, nil, &ExitError{Code: ExitValidation, Err: err}
 	}
+	if err := actAsOwner(cfg.State.DataDir); err != nil {
+		return nil, nil, &ExitError{Code: ExitFailure, Err: err}
+	}
 	db, err := decision.OpenDB(cfg.State.DataDir, slog.New(slog.DiscardHandler))
 	if err != nil {
 		return nil, nil, &ExitError{Code: ExitFailure, Err: err}

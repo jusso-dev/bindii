@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"runtime"
 	"strings"
@@ -195,6 +196,16 @@ func jsonRequested(args []string) bool {
 // packagedConfig is where the deb and rpm packages install the
 // configuration.
 var packagedConfig = "/etc/bindii/bindii.yaml"
+
+// packagedUnreadable reports whether there is a packaged configuration that
+// this user may not read.
+func packagedUnreadable() bool {
+	f, err := os.Open(packagedConfig)
+	if err == nil {
+		_ = f.Close()
+	}
+	return err != nil && !errors.Is(err, fs.ErrNotExist)
+}
 
 func defaultConfigPath() string {
 	if p := os.Getenv("BINDII_CONFIG"); p != "" {

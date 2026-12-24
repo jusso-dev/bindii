@@ -710,3 +710,12 @@ func TestFleetOnOneCorrelationKeyIsACrowd(t *testing.T) {
 		t.Fatalf("office fleet scored %.1f", m)
 	}
 }
+
+// Some frameworks split a query on ";" too, so rules must see those names.
+func TestQueryKeysSplitOnBothSeparators(t *testing.T) {
+	for q, want := range map[string]string{"a=1&b=2": "a b", "page=1;debug=1": "debug page", "a;b&c;": "a b c", ";;&": "", "a=1;a=2&a": "a"} {
+		if got := strings.Join(QueryKeys(q), " "); got != want {
+			t.Errorf("%q: %q, want %q", q, got, want)
+		}
+	}
+}

@@ -33,7 +33,7 @@ type adminClient struct {
 var errDaemonUnreachable = errors.New("the bindii daemon is not reachable")
 
 func (g *globalOptions) adminClient() (*adminClient, error) {
-	cfg, err := loadConfigForCLI(g)
+	cfg, err := daemonConfig(g)
 	if err != nil {
 		return nil, &ExitError{Code: ExitValidation, Err: err}
 	}

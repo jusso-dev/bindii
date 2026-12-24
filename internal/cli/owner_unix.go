@@ -1,0 +1,43 @@
+//go:build unix
+
+package cli
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"syscall"
+
+	"github.com/jusso-dev/bindii/internal/decision"
+)
+
+// actAsOwner makes a command run by root act as the user that the daemon runs
+// as, going by who owns its files. Files that root creates there would be
+// unreadable to the daemon. Call it when everything else has been read: there
+// is no way back.
+func actAsOwner(dir string) error {
+	if os.Geteuid() != 0 {
+		return nil
+	}
+	st, err := os.Stat(filepath.Join(dir, decision.DBFile))
+	if err != nil {
+		st, err = os.Stat(dir) // the daemon has not run yet
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	sys, ok := st.Sys().(*syscall.Stat_t)
+	if !ok || sys.Uid == 0 {
+		return nil
+	}
+	uid, gid := int(sys.Uid), int(sys.Gid)
+	if err := errors.Join(syscall.Setgroups([]int{gid}), syscall.Setgid(gid), syscall.Setuid(uid)); err != nil {
+		return fmt.Errorf("acting as the owner of %s: %w", dir, err)
+	}
+	return nil
+}

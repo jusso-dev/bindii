@@ -206,3 +206,35 @@ func TestEmptyListsSayWhatToDo(t *testing.T) {
 		}
 	}
 }
+
+// The daemon keeps running when its file is broken by an edit or may not be
+// read, and the commands an operator then needs must reach it.
+func TestCommandsWorkWhileTheConfigurationIsBroken(t *testing.T) {
+	defer func(p string) { packagedConfig = p }(packagedConfig)
+	packagedConfig = filepath.Join(t.TempDir(), "bindii.yaml")
+	t.Setenv("BINDII_ADMIN__SOCKET", filepath.Join(t.TempDir(), "none.sock"))
+	t.Setenv("BINDII_SERVER__ADMIN_LISTEN", "127.0.0.1:1")
+	t.Setenv("BINDII_SERVICE_HOST", "10.0.0.1")
+	t.Setenv("BINDII_SOMETHING", "else")
+	if err := os.WriteFile(packagedConfig, []byte("mode: enforcee\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"status"}, {"decisions", "list"}, {"healthcheck"}} {
+		if code, _, errOut := run(args...); code == ExitValidation || !strings.Contains(errOut, "enforcee") {
+			t.Errorf("%v: %d %s", args, code, errOut)
+		}
+	}
+	// What would write to the daemon's state must not guess where it is.
+	if code, _, _ := run("bouncers", "add", "x"); code != ExitValidation {
+		t.Errorf("bouncers add with a broken configuration: %d", code)
+	}
+	if os.Getuid() == 0 {
+		return
+	}
+	if err := os.Chmod(packagedConfig, 0); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errOut := run("serve"); code != ExitValidation || !strings.Contains(errOut, packagedConfig) {
+		t.Errorf("serve ignored the configuration it cannot read: %d %s", code, errOut)
+	}
+}

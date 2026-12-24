@@ -620,13 +620,37 @@ func TestPaddedPathsMatchDecoys(t *testing.T) {
 	}
 }
 
-// Simple servers answer a method they do not know with 501, whatever the
-// path: POST decoys would stay pending for ever.
-func TestProbeTakesNotImplementedAsClear(t *testing.T) {
-	for status, want := range map[int]verdict{404: verdictClear, 410: verdictClear, 501: verdictClear, 200: verdictServed, 302: verdictServed,
-		401: verdictServed, 405: verdictServed, 0: verdictUnknown, 500: verdictUnknown, 502: verdictUnknown, 503: verdictUnknown} {
-		if got := classify(status); got != want {
-			t.Errorf("%d: %v, want %v", status, got, want)
+// Model servers answer 501 on a route whose feature is off, and 404 for the
+// same method elsewhere: the route is theirs.
+func TestRouteAnswering501IsNotClear(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/chat/completions" {
+			http.Error(w, `{"error":"this server does not support chat completions; start it with --chat"}`, http.StatusNotImplemented)
+			return
 		}
+		http.NotFound(w, r) // POST to any other path too: the method is known
+	}))
+	defer up.Close()
+	d := &Decoy{Path: "/v1/chat/completions", Match: MatchExact, Response: "llm_fake", Methods: []string{"POST"}}
+	res := ProbeUpstream(context.Background(), up.URL, []*Decoy{d}, nil, nil)
+	if res.Clear[d.Key()] {
+		t.Errorf("the decoy goes live on a route the application has: %+v", res)
+	}
+}
+
+// Simple servers answer a method they do not know with 501, whatever the
+// path. Decoys for it would stay pending for ever.
+func TestMethodTheUpstreamDoesNotKnowIsClear(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusNotImplemented)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer up.Close()
+	d := &Decoy{Path: "/v1/chat/completions", Match: MatchExact, Response: "llm_fake", Methods: []string{"POST"}}
+	if res := ProbeUpstream(context.Background(), up.URL, []*Decoy{d}, nil, nil); !res.Clear[d.Key()] {
+		t.Errorf("still pending: %+v", res)
 	}
 }

@@ -249,6 +249,23 @@ func (a *Allowlist) Overlapping(p netip.Prefix) []netip.Prefix {
 // Reason explains why a request is allowlisted.
 type Reason string
 
+// encodedTwice reports whether a decoded path has more escapes that would
+// change where it leads: an upstream that decodes twice reads %252e%252e as
+// "..".
+func encodedTwice(p string) bool {
+	for {
+		i := strings.IndexByte(p, '%')
+		if i < 0 || len(p) < i+3 {
+			return false
+		}
+		switch strings.ToLower(p[i+1 : i+3]) {
+		case "2e", "2f", "5c", "3b", "25": // . / \ ; %
+			return true
+		}
+		p = p[i+1:]
+	}
+}
+
 // Match reports whether the client or path is allowlisted, and why.
 // The path is the decoded request path; it is cleaned before matching.
 // User-agent rules only match from their configured networks, so a
@@ -259,8 +276,7 @@ func (a *Allowlist) Match(c identity.Client, reqPath string) (Reason, bool) {
 	}
 	if len(a.paths) > 0 {
 		cp := CleanPath(reqPath)
-		// An upstream that decodes twice may read %252e%252e as "..".
-		whole := !strings.Contains(cp, "%")
+		whole := !encodedTwice(reqPath)
 		for _, p := range a.paths {
 			if cp == p || (whole && strings.HasSuffix(p, "/") && strings.HasPrefix(cp, p)) {
 				return Reason("path " + p), true

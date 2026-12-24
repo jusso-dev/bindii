@@ -77,7 +77,7 @@ func healthTarget(g *globalOptions, rawURL string, timeout time.Duration) (strin
 		}
 		return u.String(), client, nil
 	}
-	cfg, err := loadConfigForCLI(g)
+	cfg, err := daemonConfig(g)
 	if err != nil {
 		return "", nil, &ExitError{Code: ExitValidation, Err: err}
 	}

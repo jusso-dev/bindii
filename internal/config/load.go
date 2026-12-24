@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"reflect"
+	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,6 +29,29 @@ var ReservedEnv = map[string]bool{
 	"BINDII_API_URL":      true, // read by the bouncers, as are the next two
 	"BINDII_API_KEY":      true,
 	"BINDII_API_KEY_FILE": true,
+	"BINDII_ADMIN_KEY":    true, // names used in the documentation and
+	"BINDII_IMAGE":        true, // the Compose file
+}
+
+// serviceLink matches what Kubernetes sets in every pod for a Service named
+// bindii.
+var serviceLink = regexp.MustCompile(`^BINDII_(SERVICE_HOST|SERVICE_PORT(_.*)?|PORT_[0-9]+_(TCP|UDP|SCTP)(_.*)?)=|^BINDII_PORT=[a-z]+://`)
+
+// SettingsOnly drops the variables from env that cannot be meant as settings
+// for sure: those without a "__", apart from top-level settings. The daemon
+// refuses them, because BINDII_SERVER_LISTEN is a likely mistake; commands
+// that only talk to it need not.
+func SettingsOnly(env []string) []string {
+	top := map[string]bool{}
+	for f := range reflect.TypeFor[Config]().Fields() {
+		name, _, _ := strings.Cut(f.Tag.Get("yaml"), ",")
+		top[strings.ToUpper(name)] = true
+	}
+	return slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		rest, ours := strings.CutPrefix(name, EnvPrefix)
+		return ours && !strings.Contains(rest, "__") && !top[strings.ToUpper(rest)]
+	})
 }
 
 // maxConfigBytes bounds the size of a configuration file.
@@ -234,7 +259,7 @@ func envOverrides(env []string) []override {
 		name, value, ok := strings.Cut(kv, "=")
 		// An empty variable counts as not set: that is what Compose and
 		// shell scripts pass on for one that is not.
-		if !ok || value == "" || !strings.HasPrefix(name, EnvPrefix) || ReservedEnv[name] {
+		if !ok || value == "" || !strings.HasPrefix(name, EnvPrefix) || ReservedEnv[name] || serviceLink.MatchString(kv) {
 			continue
 		}
 		rest := strings.TrimPrefix(name, EnvPrefix)

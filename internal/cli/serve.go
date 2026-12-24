@@ -41,6 +41,9 @@ func runServe(ctx context.Context, g *globalOptions, info BuildInfo) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if g.configPath == "" && packagedUnreadable() {
+		return &ExitError{Code: ExitValidation, Err: fmt.Errorf("cannot read %s; run as the user bindii, or name another file with --config", packagedConfig)}
+	}
 	prov, err := config.NewReloadable(g.configPath, os.Environ(), g.flagOverrides(), slog.New(slog.DiscardHandler))
 	if err != nil {
 		var errs config.Errors

@@ -58,7 +58,7 @@ sudo systemctl edit bindii
 The nftables bouncer is a separate package (`bindii-bouncer-nft`) with its own unit, which runs as a dynamic user holding only `CAP_NET_ADMIN`. Create its key, store it, then enable it:
 
 ```sh
-sudo -u bindii bindii bouncers add nft \
+sudo bindii bouncers add nft \
   | sudo install -m 0600 -o root -g root /dev/stdin /etc/bindii/nft.key
 sudo systemctl enable --now bindii-bouncer-nft
 ```

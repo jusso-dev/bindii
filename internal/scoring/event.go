@@ -345,7 +345,7 @@ func NormalisePath(p string) (string, int64) {
 }
 
 // QueryKeys returns the sorted, de-duplicated parameter names of a raw
-// query string, at most MaxQueryKeys, each truncated. At most maxTokens
+// query string, separated by "&" or, as some frameworks read it, ";", at most MaxQueryKeys, each truncated. At most maxTokens
 // named parameters are examined.
 func QueryKeys(rawQuery string) []string {
 	if rawQuery == "" {
@@ -356,7 +356,11 @@ func QueryKeys(rawQuery string) []string {
 	var keys []string
 	for n := 0; rest != "" && n < maxTokens && len(keys) < MaxQueryKeys; {
 		var part string
-		part, rest, _ = strings.Cut(rest, "&")
+		if i := strings.IndexAny(rest, "&;"); i >= 0 {
+			part, rest = rest[:i], rest[i+1:]
+		} else {
+			part, rest = rest, ""
+		}
 		k, _, _ := strings.Cut(part, "=")
 		if k == "" {
 			continue

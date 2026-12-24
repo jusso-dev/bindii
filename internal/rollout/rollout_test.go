@@ -912,13 +912,13 @@ func TestPathPrefixCannotBeLeft(t *testing.T) {
 		_, ok := a.Match(identity.Client{}, u.Path)
 		return ok
 	}
-	for _, p := range []string{"/status/", "/status/db", "/status/a%20b", "/status/x/../db", "/status;v=1/db"} {
+	for _, p := range []string{"/status/", "/status/db", "/status/a%20b", "/status/x/../db", "/status;v=1/db", "/status/save-50%25.pdf", "/status/50%25", "/status/a%25zz"} {
 		if !match(p) {
 			t.Errorf("%s is not allowlisted", p)
 		}
 	}
 	for _, p := range []string{"/status", "/status/../admin", "/status/..;/admin", "/status/%2e%2e/admin", "/status/..%2fadmin", "/status/%2e%2e;x=1/admin", "/status/..%5cadmin",
-		"/status//../admin", "/status/x/../../admin", "/status/%252e%252e/admin", "/status/..%252fadmin", "/status/%25252e%25252e/admin"} {
+		"/status//../admin", "/status/x/../../admin", "/status/%252e%252e/admin", "/status/..%252fadmin", "/status/%25252e%25252e/admin", "/status/%252E%252E%252Fadmin", "/status/..%253b/admin", "/status/..%255cadmin", "/status/x;%252f..%252f..%252fadmin", "/status/%252e%252e%252fadmin/../x"} {
 		if match(p) {
 			t.Errorf("%s is allowlisted", p)
 		}

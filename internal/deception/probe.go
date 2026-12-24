@@ -17,7 +17,7 @@ import (
 type ProbeResult struct {
 	// Served holds decoys the upstream serves (decoy Key -> reason).
 	Served map[string]string
-	// Clear holds decoys the upstream answered 404, 410 or 501 for, on the path
+	// Clear holds decoys the upstream answered 404 or 410 for, on the path
 	// and every variant: safe to enable.
 	Clear map[string]bool
 	// Errors counts decoys whose probes were inconclusive (transport
@@ -29,17 +29,17 @@ type ProbeResult struct {
 type verdict int
 
 const (
-	verdictClear   verdict = iota // 404 / 410 / 501
+	verdictClear   verdict = iota // 404 / 410
 	verdictServed                 // the route exists
-	verdictUnknown                // transport error, timeout or another 5xx
+	verdictUnknown                // transport error, timeout or 5xx
 )
 
 func classify(status int) verdict {
 	switch {
-	case status == http.StatusNotFound || status == http.StatusGone || status == http.StatusNotImplemented:
-		return verdictClear // 501: the server does not know the method at all
 	case status == 0 || status >= 500:
 		return verdictUnknown
+	case status == http.StatusNotFound || status == http.StatusGone:
+		return verdictClear
 	default:
 		// 2xx, 401, 403, 405 and redirects mean the route exists.
 		return verdictServed
@@ -54,7 +54,8 @@ const probeWorkers = 8
 // normalised path (and, for exact decoys, every variant the matcher
 // serves) with the decoy's own methods and an empty body.
 //
-//   - 404, 410 or 501 everywhere: clear.
+//   - 404 or 410 everywhere: clear. So is 501, if a random path gets it too
+//     for that method: simple servers do not know POST at all.
 //   - 2xx, 401, 403, 405 or a redirect: served (the route exists).
 //   - Transport errors, timeouts and other 5xx: inconclusive; the decoy stays
 //     pending and is retried.
@@ -92,7 +93,8 @@ func ProbeUpstream(ctx context.Context, upstream string, decoys []*Decoy, client
 
 	nonce := make([]byte, 12)
 	_, _ = rand.Read(nonce)
-	switch classify(probe(ctx, client, http.MethodGet, at("/"+hex.EncodeToString(nonce)))) {
+	random := at("/" + hex.EncodeToString(nonce))
+	switch classify(probe(ctx, client, http.MethodGet, random)) {
 	case verdictUnknown:
 		res.Errors = len(decoys)
 		log.Warn("decoy conflict check could not reach the upstream; decoys stay disabled until a probe succeeds",
@@ -104,6 +106,19 @@ func ProbeUpstream(ctx context.Context, upstream string, decoys []*Decoy, client
 		}
 		log.Warn("upstream answers unknown paths; all decoys disabled for it", "component", "deception", "upstream", base.Host)
 		return res
+	}
+
+	var methodMu sync.Mutex
+	unknownMethod := map[string]bool{}
+	answers501 := func(method string) bool { // to anything
+		methodMu.Lock()
+		defer methodMu.Unlock()
+		is, asked := unknownMethod[method]
+		if !asked {
+			is = probe(ctx, client, method, random) == http.StatusNotImplemented
+			unknownMethod[method] = is
+		}
+		return is
 	}
 
 	type job struct {
@@ -126,7 +141,11 @@ func ProbeUpstream(ctx context.Context, upstream string, decoys []*Decoy, client
 			paths:
 				for _, path := range j.paths {
 					for _, m := range methods {
-						v := classify(probe(ctx, client, m, at(path)))
+						status := probe(ctx, client, m, at(path))
+						v := classify(status)
+						if status == http.StatusNotImplemented && answers501(m) {
+							v = verdictClear
+						}
 						switch v {
 						case verdictServed:
 							state, reason = verdictServed, "upstream serves "+m+" "+path

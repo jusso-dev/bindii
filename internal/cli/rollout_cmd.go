@@ -32,6 +32,9 @@ func rolloutDataDir(g *globalOptions) (string, error) {
 	if err != nil {
 		return "", &ExitError{Code: ExitValidation, Err: err}
 	}
+	if err := actAsOwner(cfg.State.DataDir); err != nil {
+		return "", &ExitError{Code: ExitFailure, Err: err}
+	}
 	return cfg.State.DataDir, nil
 }
 

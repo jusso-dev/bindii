@@ -19,7 +19,7 @@ Lowest to highest:
 
 `BINDII_CONFIG` is reserved: it names the configuration file and is not treated as a key.
 
-Environment variable names map to YAML paths by lower-casing and replacing `__` with a dot: `BINDII_SERVER__LISTEN=:8443` sets `server.listen`. List values use YAML flow syntax: `BINDII_SERVER__TRUSTED_PROXIES='[10.0.0.0/8, 192.0.2.1]'`. An empty variable counts as not set. To set an empty string, write two quotes as the value: `BINDII_ADMIN__SOCKET="''"`.
+Environment variable names map to YAML paths by lower-casing and replacing `__` with a dot: `BINDII_SERVER__LISTEN=:8443` sets `server.listen`. List values use YAML flow syntax: `BINDII_SERVER__TRUSTED_PROXIES='[10.0.0.0/8, 192.0.2.1]'`. An unknown setting is an error. An empty variable counts as not set. To set an empty string, write two quotes as the value: `BINDII_ADMIN__SOCKET="''"`.
 
 ## Checking a file
 

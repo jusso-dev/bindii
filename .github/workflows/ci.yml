@@ -201,7 +201,8 @@ jobs:
           wait_for sudo -u bindii bindii healthcheck
           test "$pid" != "$(systemctl show -p MainPID --value bindii)"
           # The bouncer follows decisions into nftables.
-          sudo -u bindii bindii bouncers add nft -o json | jq -r .key | sudo sh -c 'umask 077; cat > /etc/bindii/nft.key'
+          sudo bindii bouncers add nft -o json | jq -r .key | sudo sh -c 'umask 077; cat > /etc/bindii/nft.key'
+          test -z "$(sudo find /var/lib/bindii ! -user bindii)" # a command run as root leaves nothing the daemon cannot read
           sudo dpkg -i "$nft"
           sudo systemctl start bindii-bouncer-nft
           sudo -u bindii bindii decisions add --scope ip --value 203.0.113.9 --action block --duration 1h --enforce-in-shadow --reason ci

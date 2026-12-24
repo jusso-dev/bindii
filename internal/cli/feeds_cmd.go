@@ -25,6 +25,7 @@ import (
 
 	"github.com/jusso-dev/bindii/internal/admin"
 	"github.com/jusso-dev/bindii/internal/bouncer"
+	"github.com/jusso-dev/bindii/internal/config"
 	"github.com/jusso-dev/bindii/internal/feeds"
 	"github.com/jusso-dev/bindii/internal/proxy"
 )
@@ -410,16 +411,20 @@ directory can be served from any HTTPS location. Deltas are given as
 	return cmd
 }
 
-func feedService(g *globalOptions, info BuildInfo) (*feeds.Updater, error) {
+// feedService opens the daemon's feed state for a command that changes it.
+func feedService(g *globalOptions, info BuildInfo) (*feeds.Updater, *config.Config, error) {
 	cfg, err := loadConfigForCLI(g)
 	if err != nil {
-		return nil, &ExitError{Code: ExitValidation, Err: err}
+		return nil, nil, &ExitError{Code: ExitValidation, Err: err}
 	}
 	srcs, err := proxy.FeedSources(cfg)
 	if err != nil {
-		return nil, &ExitError{Code: ExitValidation, Err: err}
+		return nil, nil, &ExitError{Code: ExitValidation, Err: err}
 	}
-	return proxy.CLIFeedUpdater(cfg, srcs, info.Version, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))), nil
+	if err := actAsOwner(cfg.State.DataDir); err != nil {
+		return nil, nil, &ExitError{Code: ExitFailure, Err: err}
+	}
+	return proxy.CLIFeedUpdater(cfg, srcs, info.Version, slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))), cfg, nil
 }
 
 func newFeedsListCmd(g *globalOptions) *cobra.Command {
@@ -521,11 +526,10 @@ state directory: a running daemon picks the new version up within about
 					}
 				}
 			}
-			u, err := feedService(g, info)
+			u, cfg, err := feedService(g, info)
 			if err != nil {
 				return err
 			}
-			cfg, _ := loadConfigForCLI(g)
 			var names []string
 			for _, s := range cfg.Feeds.Sources {
 				if len(args) == 0 || args[0] == s.Name {
@@ -594,7 +598,7 @@ func newFeedsRollbackCmd(g *globalOptions, info BuildInfo) *cobra.Command {
 					return err
 				}
 			}
-			u, err := feedService(g, info)
+			u, _, err := feedService(g, info)
 			if err != nil {
 				return err
 			}
@@ -616,7 +620,7 @@ func newFeedsAllowDowngradeCmd(g *globalOptions, info BuildInfo) *cobra.Command 
 		Short: "Allow the next update to install an older version (down to <version>)",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			u, err := feedService(g, info)
+			u, _, err := feedService(g, info)
 			if err != nil {
 				return err
 			}

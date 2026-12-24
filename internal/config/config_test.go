@@ -630,3 +630,26 @@ func TestDocumentationExamplesLoad(t *testing.T) {
 		t.Fatalf("only %d examples found", n)
 	}
 }
+
+// Kubernetes sets these in every pod next to a Service named bindii.
+func TestServiceLinksAreNotSettings(t *testing.T) {
+	env := []string{"BINDII_SERVICE_HOST=10.0.0.1", "BINDII_SERVICE_PORT=80", "BINDII_SERVICE_PORT_HTTP=80", "BINDII_PORT=tcp://10.0.0.1:80", "BINDII_PORT_80_TCP=tcp://10.0.0.1:80",
+		"BINDII_PORT_80_TCP_PROTO=tcp", "BINDII_PORT_80_TCP_PORT=80", "BINDII_PORT_80_TCP_ADDR=10.0.0.1"}
+	if _, err := Load("", env, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, mistake := range []string{"BINDII_SERVER_LISTEN=:80", "BINDII_PORT=8080", "BINDII_MODES=x"} {
+		if _, err := Load("", []string{mistake}, nil); err == nil {
+			t.Errorf("%s accepted", mistake)
+		}
+		if _, err := Load("", SettingsOnly([]string{mistake}), nil); err != nil {
+			t.Errorf("%s stops a command: %v", mistake, err)
+		}
+	}
+	if snap, err := Load("", SettingsOnly([]string{"BINDII_MODE=enforce", "BINDII_STATE__DATA_DIR=/x"}), nil); err != nil || snap.Config().Mode != ModeEnforce || snap.Config().State.DataDir != "/x" {
+		t.Fatalf("settings lost: %v", err)
+	}
+	if _, err := Load("", SettingsOnly([]string{"BINDII_STATE__DATADIR=/x"}), nil); err == nil {
+		t.Fatal("a misspelt setting went unnoticed")
+	}
+}
