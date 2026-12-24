@@ -499,7 +499,7 @@ func (s *deceptionStage) Process(_ context.Context, rc *RequestContext) (Action,
 		}
 		return Action{}, nil
 	}
-	parts := []string{r.URL.RawQuery, r.URL.EscapedPath()}
+	parts := []string{r.URL.RawQuery, scoring.RequestPath(r.URL)}
 	for _, vs := range r.Header {
 		parts = append(parts, vs...)
 	}

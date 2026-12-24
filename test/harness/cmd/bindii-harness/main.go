@@ -91,7 +91,7 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 	_, _ = fmt.Fprintf(stdout, "%s: recall %.1f%%, benign actor FP %.2f%%, benign request FP %.3f%%, median TTD %.1fs (%d adversarial, %d benign actors); report in %s\n",
 		r.Profile, r.Recall*100, r.FalsePositiveRate*100, r.BenignRequestFPRate*100, r.MedianTimeToDetect, r.AdversarialActors, r.BenignActors, *out)
 	if r.InspectedRequests > 0 {
-		_, _ = fmt.Fprintf(stdout, "inspection: %d of %d requests overran the budget (detection dropped)\n", r.InspectionBudgetExceeded, r.InspectedRequests)
+		_, _ = fmt.Fprintf(stdout, "inspection: %d of %d requests overran the budget (later stages skipped)\n", r.InspectionBudgetExceeded, r.InspectedRequests)
 	}
 	l := res.Leak
 	_, _ = fmt.Fprintf(stdout, "resources: idle goroutines %d -> %d, idle heap %.1f -> %.1f MB, live heap second quarter %.1f MB, last quarter %.1f MB\n",

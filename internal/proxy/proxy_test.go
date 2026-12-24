@@ -415,7 +415,7 @@ func TestBudgetExceededBothModes(t *testing.T) {
 				case <-time.After(30 * time.Millisecond):
 				case <-ctx.Done():
 				}
-				return Action{Kind: ActionBlock}, nil
+				return Action{Kind: ActionBlock}, ctx.Err() // gave up: no result
 			}},
 			StageFunc{N: "never", F: func(context.Context, *RequestContext) (Action, error) {
 				t.Error("stage after budget ran")
@@ -433,6 +433,74 @@ func TestBudgetExceededBothModes(t *testing.T) {
 		if e.Stats().BudgetExceeded != 1 {
 			t.Fatalf("budget counter %d", e.Stats().BudgetExceeded)
 		}
+	}
+}
+
+// The action of a completed stage stands whatever happens to a later one.
+// Otherwise a blocked client that makes inspection slow (with padded
+// requests) or makes a stage fail would be let through.
+func TestCompletedActionSurvivesLaterStageFailure(t *testing.T) {
+	later := map[string]func(ctx context.Context) (Action, error){
+		"overrun":        func(ctx context.Context) (Action, error) { <-ctx.Done(); return Action{}, nil },
+		"weaker overrun": func(ctx context.Context) (Action, error) { <-ctx.Done(); return Action{Kind: ActionLog}, nil },
+		"gave up":        func(ctx context.Context) (Action, error) { <-ctx.Done(); return Action{}, ctx.Err() },
+		"internal error": func(context.Context) (Action, error) { return Action{}, errors.New("broken") },
+		"panic":          func(context.Context) (Action, error) { panic("boom") },
+	}
+	for name, f := range later {
+		t.Run(name, func(t *testing.T) {
+			e := newTestEngine(Settings{Budget: 20 * time.Millisecond})
+			e.SetStages([]Stage{
+				StageFunc{N: "decisions", F: func(context.Context, *RequestContext) (Action, error) {
+					return Action{Kind: ActionBlock, Reason: "stored"}, nil
+				}},
+				StageFunc{N: "later", F: func(ctx context.Context, _ *RequestContext) (Action, error) { return f(ctx) }},
+			})
+			served := false
+			rec := serve(e.Handler(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { served = true })))
+			if rec.Code != http.StatusForbidden || served {
+				t.Fatalf("blocked client got %d, reached the app: %v", rec.Code, served)
+			}
+		})
+	}
+}
+
+// A stage that completes after the deadline has already cost its time, so
+// its result counts; the stages after it are skipped.
+func TestLateResultCountsAndSkipsTheRest(t *testing.T) {
+	for _, closed := range []bool{false, true} {
+		e := newTestEngine(Settings{Budget: 5 * time.Millisecond, FailClosed: closed})
+		e.SetStages([]Stage{
+			StageFunc{N: "late", F: func(ctx context.Context, _ *RequestContext) (Action, error) {
+				<-ctx.Done()
+				return Action{Kind: ActionBlock}, nil
+			}},
+			StageFunc{N: "never", F: func(context.Context, *RequestContext) (Action, error) {
+				t.Error("stage after budget ran")
+				return Action{}, nil
+			}},
+		})
+		want := http.StatusForbidden
+		if closed {
+			want = http.StatusServiceUnavailable
+		}
+		if rec := serve(e.Handler(okHandler())); rec.Code != want || e.Stats().BudgetExceeded != 1 {
+			t.Fatalf("closed=%v: code %d, budget counter %d", closed, rec.Code, e.Stats().BudgetExceeded)
+		}
+	}
+}
+
+func TestDecoySurvivesLaterOverrun(t *testing.T) {
+	e := newTestEngine(Settings{Budget: 5 * time.Millisecond})
+	e.SetDecoyResponder(func(w http.ResponseWriter, _ *http.Request, _ *RequestContext, _ bool, _ http.Handler) {
+		w.WriteHeader(http.StatusTeapot)
+	})
+	e.SetStages([]Stage{
+		StageFunc{N: "deception", F: func(context.Context, *RequestContext) (Action, error) { return Action{Kind: ActionDecoy}, nil }},
+		StageFunc{N: "slow", F: func(ctx context.Context, _ *RequestContext) (Action, error) { <-ctx.Done(); return Action{}, nil }},
+	})
+	if rec := serve(e.Handler(okHandler())); rec.Code != http.StatusTeapot {
+		t.Fatalf("decoy not served: %d", rec.Code)
 	}
 }
 

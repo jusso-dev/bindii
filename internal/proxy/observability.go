@@ -430,7 +430,7 @@ func (o *ObservabilityService) observe(rc *RequestContext) {
 	}
 	if rc.Request != nil {
 		ev.Method = m
-		ev.Path, _ = scoring.NormalisePath(rc.Request.URL.EscapedPath())
+		ev.Path, _ = scoring.NormalisePath(scoring.RequestPath(rc.Request.URL))
 		ev.UserAgent = rc.Client.UserAgent
 		if sc := trace.SpanContextFromContext(rc.Request.Context()); sc.IsValid() {
 			ev.TraceID = sc.TraceID().String()

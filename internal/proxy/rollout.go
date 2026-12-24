@@ -493,7 +493,7 @@ func (g *RolloutGate) inCanary(rc *RequestContext, s *gateSettings) bool {
 func (g *RolloutGate) record(rc *RequestContext, a Action, outcome, allowReason string) {
 	path := ""
 	if rc.Request != nil {
-		path, _ = scoring.NormalisePath(rc.Request.URL.EscapedPath())
+		path, _ = scoring.NormalisePath(scoring.RequestPath(rc.Request.URL))
 	}
 	ua := rc.Client.UserAgent
 	if len(ua) > 128 {

@@ -205,16 +205,12 @@ func (r *replayEvent) toEvent() (scoring.Event, error) {
 	if r.Method == "" {
 		r.Method = "GET"
 	}
-	np, id := scoring.NormalisePath(r.Path)
-	return scoring.Event{
-		Time: r.Time, Client: c, Method: r.Method, Host: r.Host, Path: np, RawPath: r.Path,
-		QueryKeys: scoring.QueryKeys(r.Query), Status: r.Status, SessionKey: r.SessionKey, Decoy: r.Decoy,
-		PayloadSig:  scoring.PayloadSignature(np, r.Query, []byte(r.Body)),
-		PayloadHash: scoring.PayloadHash(np, r.Query, []byte(r.Body)),
-		Encoding:    scoring.EncodingIndicators(r.Path + "?" + r.Query + " " + r.Body),
-		ContentType: scoring.MediaType(r.ContentType), IDValue: id, IsAsset: scoring.IsAssetPath(np),
-		BrowserLike: scoring.IsBrowserLike(r.UserAgent),
-	}, nil
+	ev := scoring.Event{
+		Time: r.Time, Client: c, Method: r.Method, Host: r.Host, Status: r.Status, SessionKey: r.SessionKey, Decoy: r.Decoy,
+		ContentType: scoring.MediaType(r.ContentType), BrowserLike: scoring.IsBrowserLike(r.UserAgent),
+	}
+	ev.SetText(r.Path, r.Query, []byte(r.Body))
+	return ev, nil
 }
 
 func newScenariosTestCmd(g *globalOptions) *cobra.Command {

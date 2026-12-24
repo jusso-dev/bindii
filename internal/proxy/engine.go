@@ -21,8 +21,9 @@ import (
 // Stage is one step of request inspection. Stages run in order on the
 // request goroutine and must honour ctx, whose deadline is the end of the
 // request's inspection budget: the engine cannot pre-empt a stage, so a
-// stage that ignores ctx delays the request until it returns (its result is
-// then discarded as over budget). Stages must not block on I/O.
+// stage that ignores ctx delays the request until it returns. A completed
+// result counts even when it is late; the stages after it are skipped. A
+// stage that gives up returns ctx.Err(). Stages must not block on I/O.
 type Stage interface {
 	Name() string
 	// Process may annotate rc, or return an Action. Returning a non-nil
@@ -504,6 +505,13 @@ func (e *Engine) observe(o Observer, rc *RequestContext) {
 }
 
 // inspect runs the stages within the budget. It never panics.
+//
+// Failing open skips the inspection that is left; it does not undo what is
+// already decided. Actions of completed stages stand when a later stage
+// overruns or fails, and a stage that completes late still counts: the time
+// is spent, and its result is no less correct. Only a stage that fails, or
+// gives up when its context expires, contributes nothing. A blocked client
+// could otherwise get through by making inspection slow.
 func (e *Engine) inspect(ctx context.Context, s *Settings, rc *RequestContext) {
 	stages := *e.stages.Load()
 	if len(stages) == 0 || rc.BreakerOpen || rc.InspectErr != nil {
@@ -548,21 +556,18 @@ func (e *Engine) inspect(ctx context.Context, s *Settings, rc *RequestContext) {
 		// Classify by cause first, timing second.
 		switch {
 		case err == nil:
+			rc.Intended = stronger(rc.Intended, a)
 		case errors.Is(err, ErrClientBody):
 			rc.InspectErr = err
 			return
 		case ctx.Err() != nil:
-			// The client went away; nothing to enforce and nothing to count.
-			rc.Intended = Action{}
+			// The client went away: nothing to count.
 			return
 		case errors.Is(err, context.DeadlineExceeded):
 			// Exceeding the budget is a budget event, not an internal error.
 			overran = true
 		default:
-			// Fail open means allow: an internal error discards any action
-			// from earlier stages, as an overrun does.
 			rc.InspectErr = err
-			rc.Intended = Action{}
 			e.internalError(err, st.Name())
 			return
 		}
@@ -572,28 +577,24 @@ func (e *Engine) inspect(ctx context.Context, s *Settings, rc *RequestContext) {
 			if e.limiter.Allow("budget") {
 				e.log.Warn("inspection budget exceeded; remaining stages skipped", "stage", st.Name(), "budget", s.Budget.String())
 			}
-			// Results of an overrunning pass are not trusted: allow.
-			rc.Intended = Action{}
 			return
 		}
-		if rc.Intended.Kind == ActionDecoy {
-			// Locked: later stages run for their side effects only.
-		} else if a.Kind > rc.Intended.Kind {
-			rc.Intended = a
-		} else if a.Kind == rc.Intended.Kind && a.Kind != ActionAllow && rc.Intended.Shadow && !a.Shadow {
-			rc.Intended = a
-		}
-		if a.Kind == ActionDecoy {
-			// The decoy is served whatever later stages say, but they still
-			// run so scoring records the decoy hit.
-			decoy := rc.Intended
-			defer func() {
-				if !rc.BudgetExceeded && rc.InspectErr == nil {
-					rc.Intended = decoy
-				}
-			}()
-		}
 	}
+}
+
+// stronger returns the action to apply after a stage asked for next. A
+// decoy is final: it is served whatever later stages say, and they still
+// run so that scoring records the hit.
+func stronger(cur, next Action) Action {
+	switch {
+	case cur.Kind == ActionDecoy:
+		return cur
+	case next.Kind > cur.Kind:
+		return next
+	case next.Kind == cur.Kind && next.Kind != ActionAllow && cur.Shadow && !next.Shadow:
+		return next
+	}
+	return cur
 }
 
 // errStagePanic wraps recovered panics.

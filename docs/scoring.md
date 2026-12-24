@@ -127,7 +127,7 @@ The test fails if more than 0.1% of benign requests reach the challenge threshol
 
 ## Request bodies
 
-The payload signature covers the inspected body prefix (`proxy.max_request_body_inspect`). The prefix is read before the inspection budget starts, and only when the request declares a `Content-Length`, so streaming bodies (chunked uploads, gRPC, HTTP/2 streams without a length) are never buffered and cannot stall a client that waits for the server. With scoring disabled no body is read.
+The payload signature covers up to 8 KB of the query and the first 4 KB of the inspected body prefix (`proxy.max_request_body_inspect`), at most 256 tokens of each. Encoding indicators look at the first 512 bytes of the path and 8 KB each of the query and body, and query keys at the first 256 parameters. From a query longer than 8 KB, the first 128 bytes of each parameter are taken until 8 KB is reached, and encoding indicators also look at its first 8 KB as sent. Padding one part, or a few parameters, therefore does not hide the rest, and the cost of scoring a request's text does not grow with its size (`TestInspectionCostIsBounded`). An `Authorization` value or session cookie longer than 8 KB is not treated as a session. The prefix is read before the inspection budget starts, and only when the request declares a `Content-Length`, so streaming bodies (chunked uploads, gRPC, HTTP/2 streams without a length) are never buffered and cannot stall a client that waits for the server. With scoring disabled no body is read.
 
 ## Metrics
 

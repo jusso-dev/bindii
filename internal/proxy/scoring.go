@@ -143,31 +143,17 @@ func (s *ScoringStage) buildEvent(rc *RequestContext) *scoring.Event {
 // buildEvent builds the scoring event for a request.
 func buildEvent(rc *RequestContext, sessionKey func(*RequestContext) string) *scoring.Event {
 	r := rc.Request
-	normPath, id := scoring.NormalisePath(r.URL.EscapedPath())
-	raw := r.URL.EscapedPath()
-	if len(raw) > scoring.MaxRawPath {
-		raw = raw[:scoring.MaxRawPath]
-	}
-	body := rc.bodyPrefix // read before the budget by the engine
-	rawQuery := r.URL.RawQuery
 	ev := &scoring.Event{
 		Time:        rc.ReceivedAt,
 		Client:      rc.Client,
 		Method:      truncMethod(r.Method),
 		Host:        truncHost(r.Host),
-		Path:        normPath,
-		RawPath:     raw,
-		QueryKeys:   scoring.QueryKeys(rawQuery),
-		ReqBodyHash: scoring.HashBytes(body),
-		PayloadSig:  scoring.PayloadSignature(normPath, rawQuery, body),
-		PayloadHash: scoring.PayloadHash(normPath, rawQuery, body),
-		Encoding:    scoring.EncodingIndicators(raw + "?" + rawQuery + " " + string(body)),
 		ContentType: scoring.MediaType(r.Header.Get("Content-Type")),
-		IDValue:     id,
-		IsAsset:     scoring.IsAssetPath(normPath),
 		AcceptsHTML: scoring.AcceptsHTML(r.Header.Get("Accept")),
 		BrowserLike: scoring.IsBrowserLike(rc.Client.UserAgent),
 	}
+	// The body prefix was read before the budget by the engine.
+	ev.SetText(scoring.RequestPath(r.URL), r.URL.RawQuery, rc.bodyPrefix)
 	ev.SessionKey = sessionKey(rc)
 	if d, ok := rc.Annotations[annotationDecoy].(bool); ok && d {
 		ev.Decoy = true
@@ -175,17 +161,22 @@ func buildEvent(rc *RequestContext, sessionKey func(*RequestContext) string) *sc
 	return ev
 }
 
+// maxSessionToken bounds the token hashed for the session key. Browsers cap
+// cookies at 4 KB and servers reject far shorter headers than this by
+// default, so a longer value is not a session.
+const maxSessionToken = 8 << 10
+
 func sessionToken(r *http.Request, cookie string) string {
-	if cookie != "" {
-		if c, err := r.Cookie(cookie); err == nil {
-			return c.Value
-		}
+	tok := ""
+	if cookie == "" {
+		tok = r.Header.Get("Authorization")
+	} else if c, err := r.Cookie(cookie); err == nil {
+		tok = c.Value
+	}
+	if len(tok) > maxSessionToken {
 		return ""
 	}
-	if a := r.Header.Get("Authorization"); a != "" {
-		return a
-	}
-	return ""
+	return tok
 }
 
 func truncMethod(m string) string {
@@ -196,11 +187,7 @@ func truncMethod(m string) string {
 }
 
 func truncHost(h string) string {
-	h = strings.ToLower(h)
-	if len(h) > 255 {
-		return h[:255]
-	}
-	return h
+	return strings.ToLower(h[:min(len(h), 255)])
 }
 
 // ScoringService owns the scoring engine and its pipeline stage.

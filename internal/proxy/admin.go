@@ -540,7 +540,7 @@ func (a *activity) observe(rc *RequestContext) {
 	}
 	path := ""
 	if rc.Request != nil {
-		path, _ = scoring.NormalisePath(rc.Request.URL.EscapedPath())
+		path, _ = scoring.NormalisePath(scoring.RequestPath(rc.Request.URL))
 		b.paths = incr(b.paths, clip(path, 128))
 	}
 	outcome := rc.Rollout

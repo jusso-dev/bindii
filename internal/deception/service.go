@@ -144,7 +144,7 @@ func (s *Service) Stats() Stats {
 
 // Match returns the decoy for a request, or nil.
 func (s *Service) Match(r *http.Request) *Decoy {
-	return s.matcher.Load().Match(r.URL.EscapedPath(), r.Method)
+	return s.matcher.Load().Match(scoring.RequestPath(r.URL), r.Method)
 }
 
 // ServeDecoy writes the decoy response for d, issuing per-client canaries,

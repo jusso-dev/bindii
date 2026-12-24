@@ -55,6 +55,62 @@ func TestDecisionStoreDrivesL7Actions(t *testing.T) {
 	}
 }
 
+// A stored block must hold however slow a client makes inspection. The
+// budget here is so small that every request overruns it, in the first
+// stage; the handler is served directly, as embedded middleware is, so
+// headers up to Go's default 1 MB arrive.
+func TestStoredBlockHoldsWhenInspectionOverruns(t *testing.T) {
+	up := httptest.NewServer(http.NotFoundHandler())
+	defer up.Close()
+	cfg := deceptionConfig(t, up.URL, config.ModeEnforce)
+	srv, _ := startServer(t, cfg)
+	addManual(t, srv.Deception().DecisionStore(), "203.0.113.60", "block", false)
+	st := srv.Engine().Settings()
+	st.Budget = time.Nanosecond
+	srv.Engine().Apply(st)
+	app := httptest.NewServer(srv.Engine().Handler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "real app") })))
+	defer app.Close()
+
+	big := strings.Repeat("a&", 400<<10)
+	for name, c := range map[string]struct {
+		path, body string
+		hdr        map[string]string
+	}{
+		"plain":         {path: "/"},
+		"query":         {path: "/?" + big},
+		"path":          {path: "/" + strings.Repeat("%2e/", 200<<10)},
+		"authorization": {path: "/", hdr: map[string]string{"Authorization": "Bearer " + big}},
+		"cookie":        {path: "/", hdr: map[string]string{"Cookie": "s=" + strings.Repeat("a", 800<<10)}},
+		"body":          {path: "/", body: big},
+	} {
+		t.Run(name, func(t *testing.T) {
+			before := srv.Engine().Stats().BudgetExceeded
+			for ip, want := range map[string]int{"203.0.113.60": http.StatusForbidden, "203.0.113.61": http.StatusOK} {
+				req, err := http.NewRequest(http.MethodPost, app.URL+c.path, strings.NewReader(c.body))
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header.Set("X-Forwarded-For", ip)
+				req.Header.Set("User-Agent", "agent-"+ip)
+				for k, v := range c.hdr {
+					req.Header.Set(k, v)
+				}
+				resp, err := http.DefaultClient.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_ = resp.Body.Close()
+				if resp.StatusCode != want {
+					t.Errorf("%s got %d, want %d", ip, resp.StatusCode, want)
+				}
+			}
+			if got := srv.Engine().Stats().BudgetExceeded - before; got != 2 {
+				t.Errorf("%d of 2 requests overran the budget", got)
+			}
+		})
+	}
+}
+
 func TestManualEnforceInShadow(t *testing.T) {
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "real app") }))
 	defer up.Close()

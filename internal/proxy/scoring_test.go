@@ -187,3 +187,22 @@ func TestScoringConfigMapping(t *testing.T) {
 		t.Fatalf("%+v", s)
 	}
 }
+
+// An oversized token is no session at all: truncating it would let two
+// clients whose tokens share a prefix share a session.
+func TestSessionTokenLimit(t *testing.T) {
+	for _, cookie := range []string{"", "sid"} {
+		for n, ok := range map[int]bool{1: true, maxSessionToken: true, maxSessionToken + 1: false} {
+			tok := strings.Repeat("a", n)
+			r := httptest.NewRequest(http.MethodGet, "/", nil)
+			if cookie == "" {
+				r.Header.Set("Authorization", tok)
+			} else {
+				r.Header.Set("Cookie", cookie+"="+tok)
+			}
+			if got := sessionToken(r, cookie); (got == tok) != ok || !ok && got != "" {
+				t.Errorf("cookie %q, %d bytes: got %d bytes", cookie, n, len(got))
+			}
+		}
+	}
+}

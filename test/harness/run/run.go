@@ -50,8 +50,8 @@ type Profile struct {
 	Allowlist []string `yaml:"allowlist"`
 	// InspectionBudget overrides Bindii's inspection.budget for the
 	// in-process run (default 20ms). Bindii fails open when a request's
-	// inspection overruns its budget and drops that request's detection,
-	// including serving a decoy. With every actor starting together on a
+	// inspection overruns its budget and skips the stages that are left,
+	// so the request is not scored. With every actor starting together on a
 	// shared CI runner, the production default (1ms) is overrun often
 	// enough to make detection results depend on the runner rather than
 	// on Bindii's logic. Overruns are counted in the report. Inspection

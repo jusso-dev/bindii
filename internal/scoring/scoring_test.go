@@ -36,14 +36,10 @@ func client(ip, corr string) identity.Client {
 
 // req builds an event the way the pipeline does.
 func req(c identity.Client, method, path, query string, body string, status int) Event {
-	np, id := NormalisePath(path)
-	return Event{
-		Client: c, Method: method, Path: np, RawPath: path, QueryKeys: QueryKeys(query),
-		Status: status, PayloadSig: PayloadSignature(np, query, []byte(body)), PayloadHash: PayloadHash(np, query, []byte(body)),
-		Encoding: EncodingIndicators(path + "?" + query + " " + body), IDValue: id,
-		IsAsset: IsAssetPath(np), AcceptsHTML: strings.HasSuffix(path, "/") || !strings.Contains(path, "."),
-		BrowserLike: IsBrowserLike(c.UserAgent),
-	}
+	ev := Event{Client: c, Method: method, Status: status, BrowserLike: IsBrowserLike(c.UserAgent),
+		AcceptsHTML: strings.HasSuffix(path, "/") || !strings.Contains(path, ".")}
+	ev.SetText(path, query, []byte(body))
+	return ev
 }
 
 // step scores then records an event at the current time, advancing by gap.
@@ -361,7 +357,8 @@ func TestEncodingIndicators(t *testing.T) {
 		"/getUserById?x=CamelCase": 0,
 	}
 	for in, want := range cases {
-		if got := EncodingIndicators(in); got&want != want || (want == 0 && got&EncCaseToggle != 0) {
+		p, q, _ := strings.Cut(in, "?")
+		if got := EncodingIndicators(p, q, nil); got&want != want || (want == 0 && got&EncCaseToggle != 0) {
 			t.Errorf("%q: %v want %v", in, got, want)
 		}
 	}

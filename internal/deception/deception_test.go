@@ -197,6 +197,27 @@ func TestCanaryRegistryBoundedAndTTL(t *testing.T) {
 	}
 }
 
+// The tag is known to anyone who has fetched a decoy; repeating it must not
+// make the scan slow.
+func TestFindCanariesBoundsRepeatedTags(t *testing.T) {
+	best := time.Hour
+	s := strings.Repeat("ABC", 350<<10)
+	for range 20 {
+		t0 := time.Now()
+		if got := findCanaries(s, "ABC"); len(got) != 0 {
+			t.Fatalf("found %q", got)
+		}
+		best = min(best, time.Since(t0))
+	}
+	if best > time.Millisecond {
+		t.Fatalf("scanning repeated tags took %s", best)
+	}
+	c := "ABC" + strings.Repeat("Q", canaryLen)
+	if got := findCanaries(strings.Repeat("ABC-", 1000)+c, "ABC"); len(got) != 1 || got[0] != c {
+		t.Fatalf("canary after repeated tags: %q", got)
+	}
+}
+
 func TestFindCanaries(t *testing.T) {
 	reg := NewRegistry(10, time.Hour)
 	c := reg.Issue("/.env", scoring.Key{})

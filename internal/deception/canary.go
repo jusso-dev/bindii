@@ -164,11 +164,14 @@ func (r *Registry) Len() int {
 // checks each against the registry.
 func (r *Registry) Find(s string) []string { return findCanaries(s, r.tag) }
 
-// FindCanaries finds tokens for a registry created with the given secret
-// (tests and tools use FindCanariesTag).
+// maxTagHits bounds the candidates examined in one string. Anyone who has
+// seen a canary knows the tag, and could repeat it to make the scan slow.
+const maxTagHits = 4096
+
+// findCanaries finds canary-shaped tokens that start with canaryTag.
 func findCanaries(s, canaryTag string) []string {
 	var out []string
-	for i := 0; i < len(s) && len(out) < 8; {
+	for i, hits := 0, 0; i < len(s) && len(out) < 8 && hits < maxTagHits; hits++ {
 		j := strings.Index(s[i:], canaryTag)
 		if j < 0 {
 			break

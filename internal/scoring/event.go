@@ -4,10 +4,8 @@
 package scoring
 
 import (
-	"hash/fnv"
 	"math/bits"
 	"net/url"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,6 +20,17 @@ const (
 	MaxQueryKeys = 32
 	maxTokenLen  = 64
 	maxTokens    = 256
+
+	// Text beyond these limits is not inspected. A client chooses how much
+	// it sends, so without them it could make inspection as slow as it
+	// liked. Each part has its own limit: a padded query must not push the
+	// body out of view, nor one long parameter the others.
+	maxPathText      = 8 << 10
+	maxQueryText     = 8 << 10
+	maxQueryScan     = 256 << 10 // raw bytes a longer query is sampled from
+	maxParamText     = 128       // of each parameter of a longer query
+	maxBodyText      = 8 << 10
+	maxBodySignature = 4 << 10
 )
 
 // Event describes one completed request. It is emitted after the response
@@ -37,7 +46,6 @@ type Event struct {
 	QueryKeys   []string // sorted query parameter names, at most MaxQueryKeys
 	Status      int
 	RespBytes   int64
-	ReqBodyHash uint64 // FNV-1a of the inspected body prefix, 0 when none
 	PayloadSig  uint64 // simhash of normalised path, query and body prefix
 	PayloadHash uint64 // exact hash of the same normalised inputs, for distinct counting
 	SessionKey  string // salted hash of the session cookie or Authorization header, never raw
@@ -56,6 +64,62 @@ type Event struct {
 	IsAsset     bool          // static asset by extension
 	AcceptsHTML bool          // Accept header prefers text/html
 	BrowserLike bool          // user agent looks like a browser
+}
+
+// SetText fills the fields derived from the request's text: the escaped
+// path, the raw query and the inspected body prefix. Its cost is bounded
+// whatever their size.
+func (ev *Event) SetText(rawPath, rawQuery string, body []byte) {
+	ev.Path, ev.IDValue = NormalisePath(rawPath)
+	ev.RawPath = rawPath[:min(len(rawPath), MaxRawPath)]
+	ev.IsAsset = IsAssetPath(ev.Path)
+	q := sampleQuery(rawQuery)
+	ev.QueryKeys = QueryKeys(q)
+	ev.PayloadSig, ev.PayloadHash = Payload(ev.Path, q, body)
+	ev.Encoding = EncodingIndicators(ev.RawPath, q, body)
+	if len(q) < len(rawQuery) {
+		// The sample cuts parameters short; read the start in full too.
+		ev.Encoding |= EncodingIndicators("", rawQuery, nil)
+	}
+}
+
+// RequestPath returns the escaped path of u for inspection, at most
+// maxPathText bytes. URL.EscapedPath re-encodes the whole path on every
+// call, which a client can make slow.
+func RequestPath(u *url.URL) string {
+	if len(u.Path) <= maxPathText && len(u.RawPath) <= maxPathText {
+		return truncEscaped(u.EscapedPath(), maxPathText)
+	}
+	if u.RawPath != "" {
+		return truncEscaped(u.RawPath, maxPathText)
+	}
+	return truncEscaped((&url.URL{Path: u.Path[:maxPathText]}).EscapedPath(), maxPathText)
+}
+
+// sampleQuery returns the part of a raw query that is inspected: all of an
+// ordinary query, and the start of each parameter of a very long one.
+func sampleQuery(raw string) string {
+	if len(raw) <= maxQueryText {
+		return raw
+	}
+	raw = raw[:min(len(raw), maxQueryScan)]
+	var b strings.Builder
+	b.Grow(maxQueryText)
+	for n := 0; n < maxTokens; n++ {
+		raw = strings.TrimLeft(raw, "&")
+		if raw == "" {
+			break
+		}
+		var part string
+		part, raw, _ = strings.Cut(raw, "&")
+		part = truncEscaped(part, maxParamText)
+		if b.Len()+len(part)+1 > maxQueryText {
+			break
+		}
+		b.WriteString(part)
+		b.WriteByte('&')
+	}
+	return b.String()
 }
 
 // EncodingFlags are indicators of payload encoding and evasion techniques.
@@ -86,29 +150,80 @@ func (f EncodingFlags) String() string {
 	return strings.Join(out, ",")
 }
 
-var (
-	reUUID  = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
-	reHex   = regexp.MustCompile(`^[0-9a-fA-F]{16,}$`)
-	reB64   = regexp.MustCompile(`^[A-Za-z0-9_\-+/]{24,}={0,2}$`)
-	reInt   = regexp.MustCompile(`^[0-9]+$`)
-	reHTMLE = regexp.MustCompile(`&#[xX]?[0-9a-fA-F]+;|&(lt|gt|quot|amp|apos);`)
-)
-
 // classify returns the placeholder for an id-like segment, or "".
 func classify(seg string) string {
 	switch {
 	case seg == "":
 		return ""
-	case reInt.MatchString(seg):
+	case isInt(seg):
 		return "{int}"
-	case len(seg) == 36 && reUUID.MatchString(seg):
+	case isUUID(seg):
 		return "{uuid}"
-	case reHex.MatchString(seg):
+	case len(seg) >= 16 && isHexRun(seg):
 		return "{hex}"
-	case reB64.MatchString(seg) && hasMixedClasses(seg):
+	case isBase64(seg) && hasMixedClasses(seg):
 		return "{b64}"
 	}
 	return ""
+}
+
+func isInt(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return s != ""
+}
+
+func isHexRun(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if !isHex(s[i]) {
+			return false
+		}
+	}
+	return s != ""
+}
+
+// isUUID matches the 8-4-4-4-12 form.
+func isUUID(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		switch i {
+		case 8, 13, 18, 23:
+			if s[i] != '-' {
+				return false
+			}
+		default:
+			if !isHex(s[i]) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// isBase64 matches at least 24 base64 or base64url characters with up to
+// two padding characters.
+func isBase64(s string) bool {
+	for i := 0; i < 2 && strings.HasSuffix(s, "="); i++ {
+		s = s[:len(s)-1]
+	}
+	if len(s) < 24 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if !isBase64Char(s[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func isBase64Char(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-' || c == '+' || c == '/'
 }
 
 // hasMixedClasses avoids treating long plain words (for example a slug
@@ -171,26 +286,31 @@ func NormalisePath(p string) (string, int64) {
 }
 
 // QueryKeys returns the sorted, de-duplicated parameter names of a raw
-// query string, at most MaxQueryKeys, each truncated.
+// query string, at most MaxQueryKeys, each truncated. At most maxTokens
+// named parameters are examined.
 func QueryKeys(rawQuery string) []string {
 	if rawQuery == "" {
 		return nil
 	}
+	rest := truncEscaped(rawQuery, maxQueryText)
 	seen := map[string]bool{}
 	var keys []string
-	for _, part := range strings.Split(rawQuery, "&") {
-		if len(keys) >= MaxQueryKeys {
-			break
-		}
+	for n := 0; rest != "" && n < maxTokens && len(keys) < MaxQueryKeys; {
+		var part string
+		part, rest, _ = strings.Cut(rest, "&")
 		k, _, _ := strings.Cut(part, "=")
+		if k == "" {
+			continue
+		}
+		n++
 		if dk, err := url.QueryUnescape(k); err == nil {
 			k = dk
 		}
-		if k == "" || seen[k] {
-			continue
-		}
 		if len(k) > maxTokenLen {
 			k = k[:maxTokenLen]
+		}
+		if k == "" || seen[k] {
+			continue
 		}
 		seen[k] = true
 		keys = append(keys, k)
@@ -199,11 +319,30 @@ func QueryKeys(rawQuery string) []string {
 	return keys
 }
 
-// EncodingIndicators inspects raw (undecoded) request text for encoding
-// and evasion indicators.
-func EncodingIndicators(raw string) EncodingFlags {
-	if len(raw) > 8<<10 {
-		raw = raw[:8<<10]
+// truncEscaped cuts s to at most n bytes without splitting a percent
+// escape, so the result still decodes.
+func truncEscaped(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	s = s[:n]
+	if i := strings.LastIndexByte(s, '%'); i >= 0 && i > n-3 {
+		s = s[:i]
+	}
+	return s
+}
+
+// EncodingIndicators inspects the raw (undecoded) path, query and body for
+// encoding and evasion indicators.
+func EncodingIndicators(rawPath, rawQuery string, body []byte) EncodingFlags {
+	return textIndicators(rawPath[:min(len(rawPath), MaxRawPath)]) |
+		textIndicators(rawQuery[:min(len(rawQuery), maxQueryText)]) |
+		textIndicators(string(body[:min(len(body), maxBodyText)]))
+}
+
+func textIndicators(raw string) EncodingFlags {
+	if raw == "" {
+		return 0
 	}
 	var f EncodingFlags
 	lower := strings.ToLower(raw)
@@ -228,19 +367,51 @@ func EncodingIndicators(raw string) EncodingFlags {
 	if strings.Contains(lower, "%00") || strings.Contains(raw, "\x00") {
 		f |= EncNullByte
 	}
-	if reHTMLE.MatchString(raw) {
+	if hasHTMLEntity(raw) {
 		f |= EncHTMLEntity
 	}
 	if hasCaseToggle(raw) {
 		f |= EncCaseToggle
 	}
 	for _, tok := range tokens(raw) {
-		if len(tok) >= 40 && reB64.MatchString(tok) && hasMixedClasses(tok) {
+		if len(tok) >= 40 && isBase64(tok) && hasMixedClasses(tok) {
 			f |= EncBase64Blob
 			break
 		}
 	}
 	return f
+}
+
+// hasHTMLEntity reports a numeric character reference (&#60; or &#x3c;) or
+// one of the five named entities that matter in markup.
+func hasHTMLEntity(s string) bool {
+	for {
+		i := strings.IndexByte(s, '&')
+		if i < 0 {
+			return false
+		}
+		s = s[i+1:]
+		if !strings.HasPrefix(s, "#") {
+			for _, n := range []string{"lt;", "gt;", "quot;", "amp;", "apos;"} {
+				if strings.HasPrefix(s, n) {
+					return true
+				}
+			}
+			continue
+		}
+		s = s[1:]
+		if s != "" && (s[0] == 'x' || s[0] == 'X') {
+			s = s[1:]
+		}
+		n := 0
+		for n < len(s) && isHex(s[n]) {
+			n++
+		}
+		if n > 0 && n < len(s) && s[n] == ';' {
+			return true
+		}
+		s = s[n:]
+	}
 }
 
 func hasPercentEscape(s string) bool {
@@ -343,76 +514,67 @@ func normToken(t string) string {
 	return strings.ToLower(t)
 }
 
-// PayloadSignature is a 64-bit simhash over the normalised tokens of the
-// path, query and body prefix. Requests that differ only in id-like values
-// share a signature; structural or payload mutations move it. Hamming
-// distance measures how different two payloads are.
-func PayloadSignature(normPath, rawQuery string, body []byte) uint64 {
-	var v [64]int
-	add := func(tok string, weight int) {
-		h := fnv.New64a()
-		_, _ = h.Write([]byte(tok))
-		x := h.Sum64()
-		for i := 0; i < 64; i++ {
-			if x&(1<<uint(i)) != 0 {
-				v[i] += weight
-			} else {
-				v[i] -= weight
-			}
+// Payload fingerprints the normalised path, query and body prefix in two
+// ways. Id-like values are normalised first, so cache busters, timestamps
+// and object ids change neither.
+//
+// sig is a 64-bit simhash: structural or payload mutations move it, and the
+// Hamming distance measures how different two payloads are. hash is exact:
+// any other change gives a new value, for distinct counting.
+func Payload(normPath, rawQuery string, body []byte) (sig, hash uint64) {
+	var v [64]int32
+	add := func(prefix, tok string, weight int32) {
+		x := fnvString(fnvString(fnvOffset, prefix), tok)
+		for i := range v {
+			v[i] += weight * (int32(x>>uint(i)&1)*2 - 1)
 		}
 	}
-	add("p:"+normPath, 2)
-	q := rawQuery
+	add("p:", normPath, 2)
+	hash = fnvString(fnvOffset, normPath)
+	q := truncEscaped(rawQuery, maxQueryText)
 	if dq, err := url.QueryUnescape(q); err == nil {
 		q = dq
 	}
 	for _, t := range tokens(q) {
-		add("q:"+normToken(t), 1)
+		t = normToken(t)
+		add("q:", t, 1)
+		hash = fnvString(fnvByte(hash, 0), t)
 	}
 	if len(body) > 0 {
-		b := body
-		if len(b) > 4096 {
-			b = b[:4096]
-		}
-		for _, t := range tokens(string(b)) {
-			add("b:"+normToken(t), 1)
+		hash = fnvByte(hash, 1)
+		for _, t := range tokens(string(body[:min(len(body), maxBodySignature)])) {
+			t = normToken(t)
+			add("b:", t, 1)
+			hash = fnvString(fnvByte(hash, 0), t)
 		}
 	}
-	var sig uint64
-	for i := 0; i < 64; i++ {
+	for i := range v {
 		if v[i] > 0 {
 			sig |= 1 << uint(i)
 		}
 	}
+	return sig, hash
+}
+
+// PayloadSignature returns the simhash part of Payload.
+func PayloadSignature(normPath, rawQuery string, body []byte) uint64 {
+	sig, _ := Payload(normPath, rawQuery, body)
 	return sig
 }
 
-// PayloadHash is an exact hash of the normalised path, query tokens and
-// body tokens. Id-like values are normalised as in PayloadSignature, so
-// cache busters do not count as new payloads, but any other change does.
-func PayloadHash(normPath, rawQuery string, body []byte) uint64 {
-	h := fnv.New64a()
-	_, _ = h.Write([]byte(normPath))
-	q := rawQuery
-	if dq, err := url.QueryUnescape(q); err == nil {
-		q = dq
+// FNV-1a, inlined so hashing a token does not allocate.
+const (
+	fnvOffset uint64 = 14695981039346656037
+	fnvPrime  uint64 = 1099511628211
+)
+
+func fnvByte(h uint64, c byte) uint64 { return (h ^ uint64(c)) * fnvPrime }
+
+func fnvString(h uint64, s string) uint64 {
+	for i := 0; i < len(s); i++ {
+		h = fnvByte(h, s[i])
 	}
-	for _, t := range tokens(q) {
-		_, _ = h.Write([]byte{0})
-		_, _ = h.Write([]byte(normToken(t)))
-	}
-	if len(body) > 0 {
-		b := body
-		if len(b) > 4096 {
-			b = b[:4096]
-		}
-		_, _ = h.Write([]byte{1})
-		for _, t := range tokens(string(b)) {
-			_, _ = h.Write([]byte{0})
-			_, _ = h.Write([]byte(normToken(t)))
-		}
-	}
-	return h.Sum64()
+	return h
 }
 
 // Hamming returns the number of differing bits between two signatures.
@@ -447,7 +609,7 @@ func IsBrowserLike(ua string) bool {
 
 // MediaType returns the lower-cased media type of a Content-Type value.
 func MediaType(ct string) string {
-	mt, _, _ := strings.Cut(ct, ";")
+	mt, _, _ := strings.Cut(ct[:min(len(ct), 256)], ";")
 	mt = strings.ToLower(strings.TrimSpace(mt))
 	if len(mt) > 64 {
 		mt = mt[:64]
@@ -457,13 +619,3 @@ func MediaType(ct string) string {
 
 // AcceptsHTML reports whether an Accept header asks for HTML.
 func AcceptsHTML(accept string) bool { return strings.Contains(accept, "text/html") }
-
-// HashBytes hashes b with FNV-1a, returning 0 for an empty slice.
-func HashBytes(b []byte) uint64 {
-	if len(b) == 0 {
-		return 0
-	}
-	h := fnv.New64a()
-	_, _ = h.Write(b)
-	return h.Sum64()
-}
