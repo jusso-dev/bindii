@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -455,14 +456,13 @@ func TestStagedPromotionAndRollback(t *testing.T) {
 	if !sink.last().Shadow {
 		t.Fatal("staged activation must be shadow")
 	}
-	s, srcs := u.snapshot()
 	u.stageOK = nil
-	u.maintain(srcs[0], s) // staging period not over
+	u.Tick() // staging period not over
 	if st, _ := u.Store().LoadState("community"); st.Phase != PhaseStaged {
 		t.Fatal("promoted too early")
 	}
 	u.now = func() time.Time { return base.Add(3 * time.Hour) }
-	u.maintain(srcs[0], s)
+	u.Tick()
 	if st, _ := u.Store().LoadState("community"); st.Phase != PhaseActive || sink.last().Shadow {
 		t.Fatalf("not promoted: %+v", st)
 	}
@@ -583,8 +583,7 @@ func TestDiskChangesReachLiveSink(t *testing.T) {
 	if _, err := cli.Rollback("community", "operator"); err != nil {
 		t.Fatal(err)
 	}
-	s, srcs := u.snapshot()
-	u.maintain(srcs[0], s)
+	u.Tick()
 	if v := sink.last().Version; v != "1.0.0" {
 		t.Fatalf("daemon did not apply the CLI rollback: %s", v)
 	}
@@ -920,5 +919,174 @@ func TestEvictedRecoversFromOfflineSameVersion(t *testing.T) {
 	}
 	if st, _ := u.Store().LoadState("community"); st.Phase != PhaseActive {
 		t.Fatalf("offline re-signed copy not installed: %+v", st)
+	}
+}
+
+// An unchanged index (304) must not keep an evicted version off.
+func TestEvictedVersionIsRefetched(t *testing.T) {
+	k := newKey(t)
+	fs := &feedServer{files: map[string][]byte{}}
+	srv := httptest.NewTLSServer(fs)
+	defer srv.Close()
+	u, _ := newUpdater(t, srv, k, false)
+	fs.publish(t, k, "1.0.0", bundle(t, k, manifest("community", "1.0.0"), v1Files), nil)
+	if err := u.Update(context.Background(), "community", false); err != nil {
+		t.Fatal(err)
+	}
+	// The stored copy is damaged; a restart evicts it.
+	p := filepath.Join(u.Store().Root, "community", "versions", "1.0.0", "indicators", "ipv4.txt")
+	if err := os.WriteFile(p, []byte("damaged\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, srcs := u.snapshot()
+	sink := &recSink{}
+	u2 := NewUpdater(u.Store().Root, s, srcs, sink, nil)
+	u2.client, u2.now = srv.Client(), u.now
+	u2.Restore()
+	if st, _ := u2.Store().LoadState("community"); st.Phase != PhaseEvicted {
+		t.Fatalf("setup: phase %q", st.Phase)
+	}
+	// The publisher still serves the good bundle: the next poll must install it.
+	err := u2.Update(context.Background(), "community", false)
+	st, _ := u2.Store().LoadState("community")
+	if st.Phase != PhaseActive || len(sink.acts) != 1 {
+		t.Fatalf("evicted feed not re-installed by the next poll: err=%v phase=%s activations=%d last_error=%q failing_since_zero=%v",
+			err, st.Phase, len(sink.acts), st.LastError, st.FailingSince.IsZero())
+	}
+}
+
+// A bundle verified before its key was revoked must not be installed after.
+func TestKeyRevokedDuringFetch(t *testing.T) {
+	k := newKey(t)
+	fs := &feedServer{files: map[string][]byte{}}
+	srv := httptest.NewTLSServer(fs)
+	defer srv.Close()
+	u, sink := newUpdater(t, srv, k, false)
+	fs.publish(t, k, "1.0.0", bundle(t, k, manifest("community", "1.0.0"), v1Files), nil)
+	// A hot reload revokes the signing key while the bundle is downloading.
+	fs.hook = func() {
+		s, srcs := u.snapshot()
+		s.Revoked = map[string]bool{k.pub.ID: true}
+		u.Apply(s, srcs)
+	}
+	err := u.Update(context.Background(), "community", false)
+	u.Tick()
+	u.Tick()
+	if st, _ := u.Store().LoadState("community"); len(sink.acts) > 0 && len(sink.deac) == 0 {
+		t.Fatalf("content signed by a revoked key is live and never evicted: update err=%v phase=%s activations=%d deactivations=%d",
+			err, st.Phase, len(sink.acts), len(sink.deac))
+	}
+}
+
+func TestExpiredIndexBehind304(t *testing.T) {
+	k := newKey(t)
+	fs := &feedServer{files: map[string][]byte{}}
+	srv := httptest.NewTLSServer(fs)
+	defer srv.Close()
+	u, _ := newUpdater(t, srv, k, false)
+	fs.publish(t, k, "1.0.0", bundle(t, k, manifest("community", "1.0.0"), v1Files), nil)
+	if err := u.Update(context.Background(), "community", false); err != nil {
+		t.Fatal(err)
+	}
+	// The index (valid 7 days) has expired and the host keeps serving it.
+	u.now = func() time.Time { return base.Add(20 * 24 * time.Hour) }
+	forced := u.Update(context.Background(), "community", true)
+	normal := u.Update(context.Background(), "community", false)
+	st, _ := u.Store().LoadState("community")
+	if forced == nil {
+		t.Fatal("setup: a full fetch of the expired index should be refused")
+	}
+	if normal == nil || st.FailingSince.IsZero() {
+		t.Fatalf("expired index accepted behind a 304: err=%v last_error=%q failing_since=%v (full fetch says: %v)", normal, st.LastError, st.FailingSince, forced)
+	}
+}
+
+func TestRejectedVersionIsNotARollbackTarget(t *testing.T) {
+	k := newKey(t)
+	fs := &feedServer{files: map[string][]byte{}}
+	srv := httptest.NewTLSServer(fs)
+	defer srv.Close()
+	u, sink := newUpdater(t, srv, k, false)
+	ctx := context.Background()
+	pub := func(v string) {
+		t.Helper()
+		fs.publish(t, k, v, bundle(t, k, manifest("community", v), v1Files), nil)
+		if err := u.Update(ctx, "community", false); err != nil {
+			t.Fatal(v, err)
+		}
+	}
+	pub("1.0.0")
+	pub("2.0.0")
+	if err := u.AllowDowngrade("community", "1.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	pub("1.0.0")
+	if prev, err := u.Rollback("community", "1.0.0 is bad"); err != nil || prev != "2.0.0" {
+		t.Fatalf("setup: %q %v", prev, err)
+	}
+	prev, err := u.Rollback("community", "2.0.0 is bad too")
+	st, _ := u.Store().LoadState("community")
+	if prev == "1.0.0" {
+		t.Fatalf("rolled-back version activated again: now %s, live %s, rejected %v, err %v", prev, sink.last().Version, st.Rejected, err)
+	}
+}
+
+// A key revoked while one source is being fetched must evict the content of
+// the others too, although none of them changed.
+func TestKeyRevokedDuringAnotherSourcesFetch(t *testing.T) {
+	slow, other := newKey(t), newKey(t)
+	fs := &feedServer{files: map[string][]byte{}}
+	srv := httptest.NewTLSServer(fs)
+	defer srv.Close()
+	u, sink := newUpdater(t, srv, slow, false)
+	s, srcs := u.snapshot()
+	in := t.TempDir()
+	srcs = append(srcs, Source{Name: "other", Path: in, Trusted: []PublicKey{other.pub}})
+	u.Apply(s, srcs)
+	var buf bytes.Buffer
+	raw, err := Build(manifest("other", "1.0.0"), v1Files, func(m *Manifest) error { return Sign(m, other.priv) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Pack(&buf, raw, v1Files); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(in, "1.0.0.bundle.tar.zst"), buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := u.Update(context.Background(), "other", false); err != nil {
+		t.Fatal(err)
+	}
+	fs.publish(t, slow, "1.0.0", bundle(t, slow, manifest("community", "1.0.0"), v1Files), nil)
+	// Run polls the sources in order, "community" first. The hot reload that
+	// revokes the other source's key arrives during that download.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	revoked := make(chan struct{})
+	var once sync.Once
+	fs.hook = func() {
+		once.Do(func() {
+			s.Revoked = map[string]bool{other.pub.ID: true}
+			u.Apply(s, srcs)
+			close(revoked)
+		})
+	}
+	done := make(chan struct{})
+	go func() { defer close(done); u.Run(ctx) }()
+	<-revoked
+	evicted := func() bool {
+		sink.mu.Lock()
+		defer sink.mu.Unlock()
+		return slices.Contains(sink.deac, "other")
+	}
+	for deadline := time.Now().Add(3 * time.Second); !evicted() && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+	}
+	cancel()
+	<-done
+	u.Tick()
+	u.Tick()
+	if !evicted() {
+		st, _ := u.Store().LoadState("other")
+		t.Fatalf("content signed by a revoked key is still live: phase %s", st.Phase)
 	}
 }

@@ -596,3 +596,16 @@ func TestECSEventType(t *testing.T) {
 		t.Error("Teredo address treated as public")
 	}
 }
+
+// An unusable CA file must not mean trusting the system's authorities.
+func TestSyslogCAFileMustBeUsable(t *testing.T) {
+	empty := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(empty, []byte("not a certificate"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{empty, empty + ".missing"} {
+		if _, err := newSyslogSink(SyslogOptions{Address: "127.0.0.1:6514", TLS: true, CAFile: f, Host: "h"}); err == nil {
+			t.Errorf("%s accepted", f)
+		}
+	}
+}

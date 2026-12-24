@@ -134,7 +134,7 @@ func (u *Updater) Remove(name string) {
 	delete(u.sources, name)
 	u.mu.Unlock()
 	u.sink.Deactivate(name)
-	u.setLive(name, "", "")
+	u.clearLive(name)
 }
 
 // Sources returns the configured source names.
@@ -159,15 +159,24 @@ func (u *Updater) configured(name string) bool {
 type liveState struct {
 	version string
 	phase   Phase
-	trust   string // trustGen when activated
+	trust   string // trustOf the source and settings it was verified with
 }
 
-// trustGen identifies a source's trusted and revoked keys; a change makes
-// maintain re-verify the live version.
-func (u *Updater) trustGen(src Source) string {
+// current returns a source and the settings that go with it, as one.
+func (u *Updater) current(name string) (Source, Settings, bool) {
 	u.mu.Lock()
-	revoked := u.settings.Revoked
-	u.mu.Unlock()
+	defer u.mu.Unlock()
+	src, ok := u.sources[name]
+	return src, u.settings, ok
+}
+
+// trustOf identifies the keys and permissions content is verified against.
+// It is recorded with the live version, and maintain verifies that version
+// again when the current ones differ. What is recorded must be what was used,
+// not what is current by then, or a key revoked during a verification would
+// go unnoticed.
+func trustOf(src Source, s Settings) string {
+	revoked := s.Revoked
 	ids := make([]string, 0, len(src.Trusted)+len(revoked)+len(src.Subscribe)+2)
 	for _, k := range src.Trusted {
 		ids = append(ids, "+"+k.ID)
@@ -201,24 +210,19 @@ func (u *Updater) lock(name string) func() {
 	return func() { release(); mu.Unlock() }
 }
 
-func (u *Updater) setLive(name, version string, phase Phase) {
-	trust := ""
-	if version != "" {
-		u.mu.Lock()
-		src := u.sources[name]
-		u.mu.Unlock()
-		trust = u.trustGen(src)
-	}
+func (u *Updater) setLive(name, version string, phase Phase, trust string) {
 	u.liveMu.Lock()
+	defer u.liveMu.Unlock()
 	if u.live == nil {
 		u.live = map[string]liveState{}
 	}
-	if version == "" {
-		delete(u.live, name)
-	} else {
-		u.live[name] = liveState{version, phase, trust}
-	}
-	u.liveMu.Unlock()
+	u.live[name] = liveState{version, phase, trust}
+}
+
+func (u *Updater) clearLive(name string) {
+	u.liveMu.Lock()
+	defer u.liveMu.Unlock()
+	delete(u.live, name)
 }
 
 func (u *Updater) getLive(name string) (liveState, bool) {
@@ -321,7 +325,7 @@ func (u *Updater) Restore() {
 			st.StagedAt = u.now()
 			_ = u.store.SaveState(src.Name, st)
 		}
-		u.setLive(src.Name, st.Current, st.Phase)
+		u.setLive(src.Name, st.Current, st.Phase, trustOf(src, s))
 		unlock()
 	}
 }
@@ -338,7 +342,7 @@ func (u *Updater) Run(ctx context.Context) {
 		s, srcs := u.snapshot()
 		now := u.now()
 		for _, src := range srcs {
-			u.maintain(src, s)
+			u.maintain(src.Name)
 			if now.Before(next[src.Name]) {
 				continue
 			}
@@ -371,18 +375,21 @@ func (u *Updater) Run(ctx context.Context) {
 // Tick runs one maintenance pass over every source (promotion, expiry,
 // following disk changes); Run calls it every 10 seconds.
 func (u *Updater) Tick() {
-	s, srcs := u.snapshot()
+	_, srcs := u.snapshot()
 	for _, src := range srcs {
-		u.maintain(src, s)
+		u.maintain(src.Name)
 	}
 }
 
 // maintain promotes a staged version whose staging period has passed and
 // handles expiry.
-func (u *Updater) maintain(src Source, s Settings) {
-	defer u.lock(src.Name)()
-	if !u.configured(src.Name) {
-		return // removed or disabled since the snapshot
+func (u *Updater) maintain(name string) {
+	defer u.lock(name)()
+	// Read here, not by the caller: another source's download may have taken
+	// minutes since.
+	src, s, ok := u.current(name)
+	if !ok {
+		return // removed or disabled meanwhile
 	}
 	st, err := u.store.LoadState(src.Name)
 	if err != nil {
@@ -393,28 +400,40 @@ func (u *Updater) maintain(src Source, s Settings) {
 	if live, ok := u.getLive(src.Name); st.Current == "" || st.Phase == PhaseExpired || st.Phase == PhaseEvicted {
 		if ok {
 			u.sink.Deactivate(src.Name)
-			u.setLive(src.Name, "", "")
+			u.clearLive(src.Name)
 			u.log.Warn("feed deactivated", "source", src.Name, "phase", st.Phase)
 		}
 		return
-	} else if !ok || live.version != st.Current || live.phase != st.Phase || live.trust != u.trustGen(src) {
+	} else if !ok || live.version != st.Current || live.phase != st.Phase || live.trust != trustOf(src, s) {
 		b, err := u.store.Read(src.Name, st.Current, u.verifyOptions(src, s))
 		if err != nil {
 			u.log.Error("feed version on disk failed verification; removing its content", "source", src.Name, "version", st.Current, "error", err.Error())
 			u.sink.Deactivate(src.Name)
-			u.setLive(src.Name, "", "")
+			u.clearLive(src.Name)
 			st.Phase, st.LastError = PhaseEvicted, "evicted: "+err.Error()
 			_ = u.store.SaveState(src.Name, st)
 			return
 		}
+		if st.Phase == PhaseStaged && len(st.Previous) > 0 {
+			// While a version is staged the one before it is enforcing, and
+			// must pass the same checks.
+			if _, err := u.store.Read(src.Name, st.Previous[0], u.verifyOptions(src, s)); err != nil {
+				u.log.Error("the live feed version failed verification; removing its content", "source", src.Name, "version", st.Previous[0], "error", err.Error())
+				u.sink.Deactivate(src.Name)
+				st.Previous = st.Previous[1:]
+				_ = u.store.SaveState(src.Name, st)
+			}
+		}
 		// A version that changed on disk (CLI update) is reported to the
-		// breaker like any update; re-applying the same version is not.
+		// breaker like any update; re-applying the same version is not. A
+		// rollback on disk also drops what the bad version decided.
 		changed := ok && live.version != st.Current
-		if err := u.activateReport(src, s, b, st.Phase == PhaseStaged, changed); err != nil {
+		_, rolledBack := st.Rejected[live.version]
+		if err := u.activateFull(src, s, b, st.Phase == PhaseStaged, changed, changed && rolledBack); err != nil {
 			u.log.Error("activating feed version set on disk failed", "source", src.Name, "error", err.Error())
 			return
 		}
-		u.setLive(src.Name, st.Current, st.Phase)
+		u.setLive(src.Name, st.Current, st.Phase, trustOf(src, s))
 		u.log.Info("feed version applied from disk", "source", src.Name, "version", st.Current, "phase", st.Phase)
 	}
 	now := u.now()
@@ -444,7 +463,7 @@ func (u *Updater) maintain(src Source, s Settings) {
 		}
 		st.Phase, st.ActivatedAt = PhaseActive, now
 		_ = u.store.SaveState(src.Name, st)
-		u.setLive(src.Name, st.Current, st.Phase)
+		u.setLive(src.Name, st.Current, st.Phase, trustOf(src, s))
 		u.log.Info("feed promoted after staging", "source", src.Name, "version", st.Current)
 	}
 	if !st.ExpiresAt.IsZero() && now.After(st.ExpiresAt) {
@@ -453,7 +472,7 @@ func (u *Updater) maintain(src Source, s Settings) {
 			st.Phase = PhaseExpired
 			_ = u.store.SaveState(src.Name, st)
 			u.sink.Deactivate(src.Name)
-			u.setLive(src.Name, "", "")
+			u.clearLive(src.Name)
 			u.log.Error("feed expired beyond its grace period; its decisions are no longer enforced", "source", src.Name, "version", st.Current, "expired_at", st.ExpiresAt)
 		} else {
 			u.log.Warn("feed has expired; still enforcing until a new version arrives", "source", src.Name, "version", st.Current, "expired_at", st.ExpiresAt)
@@ -470,10 +489,7 @@ var ErrNotModified = errors.New("not modified")
 // allow-downgrade made meanwhile (by the CLI or an automatic rollback) is
 // never overwritten.
 func (u *Updater) Update(ctx context.Context, name string, force bool) error {
-	u.mu.Lock()
-	src, ok := u.sources[name]
-	s := u.settings
-	u.mu.Unlock()
+	src, s, ok := u.current(name)
 	if !ok {
 		return fmt.Errorf("unknown feed source %q", name)
 	}
@@ -481,7 +497,11 @@ func (u *Updater) Update(ctx context.Context, name string, force bool) error {
 	if err != nil {
 		return err
 	}
-	if force {
+	// A 304 only says the index has not changed. Ask for it in full when
+	// what it lists is needed again (the version was evicted), or when the
+	// one last seen has expired: an old index served for ever is how a
+	// frozen feed looks.
+	if force || st.Phase == PhaseEvicted || !u.now().Before(st.IndexExpires) {
 		st.ETag, st.LastMod = "", ""
 	}
 	// The validators of a new index response are committed only once the
@@ -489,19 +509,25 @@ func (u *Updater) Update(ctx context.Context, name string, force bool) error {
 	// download or rejected bundle is retried on the next poll instead of
 	// being hidden behind a 304.
 	var cand []*Bundle
-	etag, lastMod := st.ETag, st.LastMod
+	ix := indexInfo{etag: st.ETag, lastMod: st.LastMod, expires: st.IndexExpires}
 	if src.Path != "" {
 		cand, err = u.fromDir(src, s, st)
 	} else {
 		var b *Bundle
-		b, etag, lastMod, err = u.fromIndex(ctx, src, s, st)
+		b, ix, err = u.fromIndex(ctx, src, s, st)
 		if b != nil {
 			cand = []*Bundle{b}
 		}
 	}
 	defer u.lock(name)()
-	if !u.configured(name) {
+	fetchedWith := trustOf(src, s)
+	if src, s, ok = u.current(name); !ok {
 		return errors.New("feed source was removed or disabled during the update")
+	}
+	if trustOf(src, s) != fetchedWith {
+		// What was fetched was verified with keys that may have been
+		// revoked since.
+		return errors.New("trusted keys or permissions changed during the update; retrying later")
 	}
 	cur, lerr := u.store.LoadState(name)
 	if lerr != nil {
@@ -510,7 +536,7 @@ func (u *Updater) Update(ctx context.Context, name string, force bool) error {
 	fetchedFor := st.Current
 	cur.LastCheck = u.now()
 	commit := func() error {
-		cur.LastError, cur.ETag, cur.LastMod, cur.FailingSince = "", etag, lastMod, time.Time{}
+		cur.LastError, cur.ETag, cur.LastMod, cur.IndexExpires, cur.FailingSince = "", ix.etag, ix.lastMod, ix.expires, time.Time{}
 		u.countUpdate(name, "ok")
 		return u.store.SaveState(name, cur)
 	}
@@ -616,9 +642,9 @@ func (u *Updater) install(src Source, s Settings, st *SourceState, b *Bundle) er
 		return err
 	}
 	if staged {
-		u.setLive(src.Name, b.Manifest.Version, PhaseStaged)
+		u.setLive(src.Name, b.Manifest.Version, PhaseStaged, trustOf(src, s))
 	} else {
-		u.setLive(src.Name, b.Manifest.Version, PhaseActive)
+		u.setLive(src.Name, b.Manifest.Version, PhaseActive, trustOf(src, s))
 	}
 	if err := u.store.Switch(src.Name, b.Manifest.Version); err != nil {
 		return err
@@ -747,10 +773,7 @@ var ScenarioNames = func(string, []byte) []string { return nil }
 // Rollback reverts a source to its previous version and remembers why,
 // so the rolled-back version is not activated again.
 func (u *Updater) Rollback(name, reason string) (string, error) {
-	u.mu.Lock()
-	src, ok := u.sources[name]
-	s := u.settings
-	u.mu.Unlock()
+	src, s, ok := u.current(name)
 	if !ok {
 		return "", fmt.Errorf("unknown feed source %q", name)
 	}
@@ -775,6 +798,9 @@ func (u *Updater) rollbackLocked(src Source, s Settings, reason string) (string,
 	for len(st.Previous) > 0 {
 		prev := st.Previous[0]
 		st.Previous = st.Previous[1:]
+		if _, bad := st.Rejected[prev]; bad {
+			continue // rolled back itself, before a downgrade brought it back
+		}
 		b, err := u.store.Read(name, prev, u.verifyOptions(src, s))
 		if err != nil {
 			u.log.Warn("previous feed version unusable", "source", name, "version", prev, "error", err.Error())
@@ -790,13 +816,13 @@ func (u *Updater) rollbackLocked(src Source, s Settings, reason string) (string,
 		if err := u.store.SaveState(name, st); err != nil {
 			return "", err
 		}
-		u.setLive(name, prev, PhaseActive)
+		u.setLive(name, prev, PhaseActive, trustOf(src, s))
 		u.log.Error("feed rolled back", "source", name, "from", bad, "to", prev, "reason", reason)
 		return prev, nil
 	}
 	// Nothing to fall back to: deactivate the source entirely.
 	u.sink.Deactivate(name)
-	u.setLive(name, "", "")
+	u.clearLive(name)
 	st.Current, st.Phase = "", ""
 	if err := u.store.SaveState(name, st); err != nil {
 		return "", err
@@ -878,31 +904,39 @@ func (u *Updater) get(ctx context.Context, target *url.URL, limit int64, cond bo
 	return b, resp.Header.Get("ETag"), resp.Header.Get("Last-Modified"), nil
 }
 
+// indexInfo is what is remembered of an index: its validators and expiry.
+type indexInfo struct {
+	etag, lastMod string
+	expires       time.Time
+}
+
 // fromIndex returns the bundle for the index's latest version and the
 // index validators to commit once it is installed. A delta from the local
 // version is preferred; if it cannot be fetched, opened or applied, the
 // full bundle is used.
-func (u *Updater) fromIndex(ctx context.Context, src Source, s Settings, st SourceState) (*Bundle, string, string, error) {
+func (u *Updater) fromIndex(ctx context.Context, src Source, s Settings, st SourceState) (*Bundle, indexInfo, error) {
 	base, err := url.Parse(src.URL)
 	if err != nil || base.Scheme != "https" {
-		return nil, "", "", fmt.Errorf("feed %s: index URL must be https", src.Name)
+		return nil, indexInfo{}, fmt.Errorf("feed %s: index URL must be https", src.Name)
 	}
 	raw, etag, lastMod, err := u.get(ctx, base, maxManifestBytes, true, st.ETag, st.LastMod)
+	info := indexInfo{etag: etag, lastMod: lastMod, expires: st.IndexExpires}
 	if err != nil {
-		return nil, etag, lastMod, err
+		return nil, info, err
 	}
 	ix, err := ParseIndex(raw, src.Trusted, s.Revoked)
 	if err != nil {
-		return nil, "", "", err
+		return nil, indexInfo{}, err
 	}
 	if ix.Feed != src.Name {
-		return nil, "", "", fmt.Errorf("index is for feed %q", ix.Feed)
+		return nil, indexInfo{}, fmt.Errorf("index is for feed %q", ix.Feed)
 	}
 	if u.now().After(ix.ExpiresAt) {
-		return nil, "", "", fmt.Errorf("index expired at %s (replayed or stale index; check the clock if this looks wrong)", ix.ExpiresAt.UTC().Format(time.RFC3339))
+		return nil, indexInfo{}, fmt.Errorf("index expired at %s (replayed or stale index; check the clock if this looks wrong)", ix.ExpiresAt.UTC().Format(time.RFC3339))
 	}
+	info.expires = ix.ExpiresAt
 	if ix.Latest == st.Current && st.Phase != PhaseEvicted {
-		return nil, etag, lastMod, ErrNotModified
+		return nil, info, ErrNotModified
 	}
 	fetch := func(r Ref) (*Bundle, error) {
 		target, err := resolveRef(base, r.URL)
@@ -931,7 +965,7 @@ func (u *Updater) fromIndex(ctx context.Context, src Source, s Settings, st Sour
 			if rerr == nil {
 				full, aerr := MaterialiseDelta(baseB, b)
 				if aerr == nil {
-					return full, etag, lastMod, nil
+					return full, info, nil
 				}
 				err = aerr
 			}
@@ -941,12 +975,12 @@ func (u *Updater) fromIndex(ctx context.Context, src Source, s Settings, st Sour
 	}
 	b, err := fetch(ix.Full)
 	if err != nil {
-		return nil, "", "", err
+		return nil, indexInfo{}, err
 	}
 	if b.Manifest.Version != ix.Latest {
-		return nil, "", "", fmt.Errorf("full bundle is version %s, index says %s", b.Manifest.Version, ix.Latest)
+		return nil, indexInfo{}, fmt.Errorf("full bundle is version %s, index says %s", b.Manifest.Version, ix.Latest)
 	}
-	return b, etag, lastMod, nil
+	return b, info, nil
 }
 
 func errString(err error) string {

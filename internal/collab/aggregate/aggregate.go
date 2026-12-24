@@ -34,6 +34,7 @@ import (
 	"fmt"
 	"math"
 	"net/netip"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -136,7 +137,12 @@ type Node struct {
 	released     bool           // released from a Sybil quarantine: not re-linked
 	sybil        bool           // the current quarantine is a Sybil one
 	upheld       int            // upheld disputes (each halves reputation)
+	// benign holds the benign addresses the node has been penalised for
+	// (at most maxBenignSeen; by then it has no standing left to lose).
+	benign map[string]bool
 }
+
+const maxBenignSeen = 1000
 
 type recentReport struct {
 	net string
@@ -194,11 +200,10 @@ type Aggregator struct {
 	// contrib keeps each published address's votes (node -> strongest
 	// evidence), so the entry can be re-checked when a contributor is
 	// revoked, quarantined or contradicted.
-	contrib    map[string]map[string]collab.Evidence
-	everPub    map[string]time.Time // addresses published recently (not Sybil evidence)
-	benignSeen map[string]time.Time // node|ip already penalised for a benign report
-	disputes   map[string]*dispute
-	changelog  []Change
+	contrib   map[string]map[string]collab.Evidence
+	everPub   map[string]time.Time // addresses published recently (not Sybil evidence)
+	disputes  map[string]*dispute
+	changelog []Change
 }
 
 // reportCount returns how many reports are held. It is computed rather
@@ -207,6 +212,13 @@ func (a *Aggregator) reportCount() int {
 	n := 0
 	for _, rs := range a.reports {
 		n += len(rs)
+	}
+	// Reports held for review take memory like any other.
+	for _, x := range a.nodes {
+		n += len(x.held)
+	}
+	for _, d := range a.disputes {
+		n += len(d.held)
 	}
 	return n
 }
@@ -227,7 +239,7 @@ func New(cfg Config, benign *BenignList, now func() time.Time) *Aggregator {
 	}
 	return &Aggregator{cfg: cfg, now: now, benign: benign, nodes: map[string]*Node{}, reports: map[string][]report{},
 		batches: map[string]time.Time{}, published: map[string]*Entry{}, contrib: map[string]map[string]collab.Evidence{},
-		everPub: map[string]time.Time{}, benignSeen: map[string]time.Time{}, disputes: map[string]*dispute{}}
+		everPub: map[string]time.Time{}, disputes: map[string]*dispute{}}
 }
 
 // Register adds a node. Honeypot nodes (project operated) start with the
@@ -263,9 +275,10 @@ func (a *Aggregator) RegisterSigned(raw []byte, asn uint32) (*Node, error) {
 	}
 	a.mu.Lock()
 	n, exists := a.nodes[collab.NodeID(pub)]
+	revoked := exists && n.Revoked
 	full := a.cfg.MaxNodes > 0 && len(a.nodes) >= a.cfg.MaxNodes
 	a.mu.Unlock()
-	if exists && n.Revoked {
+	if revoked {
 		return nil, ErrRevoked
 	}
 	if exists {
@@ -635,10 +648,12 @@ func (a *Aggregator) Publish() []Entry {
 			delete(a.everPub, k)
 		}
 	}
-	for k, at := range a.benignSeen {
-		if now.Sub(at) > 2*a.cfg.Window {
-			delete(a.benignSeen, k)
-		}
+	for _, n := range a.nodes {
+		// Held reports are released only while in the window.
+		n.held = slices.DeleteFunc(n.held, func(h heldReport) bool { return now.Sub(h.r.at) > a.cfg.Window })
+	}
+	for _, d := range a.disputes {
+		d.held = slices.DeleteFunc(d.held, func(r report) bool { return now.Sub(r.at) > a.cfg.Window })
 	}
 	a.sybilLocked(now)
 	ips := make([]string, 0, len(a.reports))
@@ -656,7 +671,11 @@ func (a *Aggregator) Publish() []Entry {
 		if had {
 			e.FirstSeen = cur.FirstSeen
 		} else {
-			a.creditLocked(ip, best, viaHoneypot, now)
+			if _, before := a.everPub[ip]; !before {
+				// Published in the last few days, it was there to copy:
+				// reporting it proves nothing.
+				a.creditLocked(ip, best, viaHoneypot, now)
+			}
 			a.logLocked(now, ip, "added", e.ReasonCode)
 		}
 		a.published[ip] = e
@@ -812,9 +831,11 @@ func (a *Aggregator) evaluateLocked(ip string, rs []report, now time.Time) (*Ent
 		// reputation once per node and address (a mistake or a
 		// false-flag attempt).
 		for _, r := range rs {
-			k := r.node + "|" + ip
-			if n := a.nodes[r.node]; n != nil && !n.Honeypot && a.benignSeen[k].IsZero() {
-				a.benignSeen[k] = now
+			if n := a.nodes[r.node]; n != nil && !n.Honeypot && !n.benign[ip] && len(n.benign) < maxBenignSeen {
+				if n.benign == nil {
+					n.benign = map[string]bool{}
+				}
+				n.benign[ip] = true
 				n.contradicted++
 				a.adjustLocked(n)
 			}
@@ -856,6 +877,19 @@ func (a *Aggregator) evaluateLocked(ip string, rs []report, now time.Time) (*Ent
 	ok, viaHoneypot := a.quorum(reporters, weight, honeypot)
 	if !ok {
 		return nil, nil, false, false
+	}
+	if honeypot && !viaHoneypot {
+		// The honeypot may still be what made up the ordinary quorum. An
+		// attacker decides what a honeypot sees, so confirmations that rest
+		// on one stay limited (see creditLocked).
+		others := map[string]collab.Evidence{}
+		for id, ev := range votes {
+			if !a.nodes[id].Honeypot {
+				others[id] = ev
+			}
+		}
+		enough, _ := a.quorum(a.tally(others))
+		viaHoneypot = !enough
 	}
 	names := make([]string, 0, len(scen))
 	for s := range scen {
@@ -966,10 +1000,19 @@ func (a *Aggregator) Contradict(nodeID string) {
 	a.recheckPublishedLocked(a.now())
 }
 
+// canonicalIP spells an address as signals do (see collab.Signal.Validate).
+func canonicalIP(s string) string {
+	if a, err := netip.ParseAddr(strings.TrimSpace(s)); err == nil {
+		return a.Unmap().WithZone("").String()
+	}
+	return s
+}
+
 // Dispute removes an address from the feed at once and suppresses it
 // until the dispute is resolved. Reporters are only penalised if the
 // dispute is upheld (a dispute is a request, not a verdict).
 func (a *Aggregator) Dispute(ip, reason string) {
+	ip = canonicalIP(ip)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	d := a.disputes[ip]
@@ -998,6 +1041,7 @@ func (a *Aggregator) Dispute(ip, reason string) {
 // half of what remains). When rejected, the suppression is lifted with no
 // penalty and the held reports are restored.
 func (a *Aggregator) ResolveDispute(ip string, upheld bool) {
+	ip = canonicalIP(ip)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	d := a.disputes[ip]

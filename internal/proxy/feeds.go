@@ -581,11 +581,13 @@ func (f *FeedService) syncDecisions(source string, staged bool) {
 	}
 	tag := indicatorTag(source, staged)
 	now := time.Now()
+	// An expired feed keeps enforcing until its grace period ends (the
+	// updater deactivates it then), so near and after its expiry the
+	// decisions are kept about a day ahead. In steps, or every refresh would
+	// change every decision.
 	exp := slot.expires
-	if !exp.After(now) {
-		// An expired feed keeps enforcing until its grace period ends
-		// (the updater deactivates it then): extend by a day at a time.
-		exp = now.Add(24 * time.Hour)
+	if ahead := now.Truncate(6 * time.Hour).Add(24 * time.Hour); ahead.After(exp) {
+		exp = ahead
 	}
 	keep := map[int64]bool{}
 	var errs int

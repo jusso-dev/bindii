@@ -86,6 +86,8 @@ const (
 	MaxSignalsPerHour = 5000
 	maxPath           = 256
 	maxName           = 128
+	maxCount          = 1_000_000 // observations merged into one signal
+	maxBatchID        = 64
 )
 
 var (
@@ -111,6 +113,14 @@ var nonPublicNets = []netip.Prefix{
 	netip.MustParsePrefix("100::/64"),
 	netip.MustParsePrefix("2001:10::/28"),
 	netip.MustParsePrefix("2001:20::/28"),
+	// Ranges that embed an IPv4 address, which may be a private one:
+	// NAT64, 6to4, Teredo and IPv4-translated. And the old site-local range.
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("2002::/16"),
+	netip.MustParsePrefix("2001::/32"),
+	netip.MustParsePrefix("::ffff:0:0:0/96"),
+	netip.MustParsePrefix("fec0::/10"),
 }
 
 func nonPublic(a netip.Addr) bool {
@@ -161,8 +171,8 @@ func (s *Signal) Validate() error {
 	if s.Score < 0 || s.Score > 100 {
 		return errors.New("score must be between 0 and 100")
 	}
-	if s.Count < 1 || s.Count > 1_000_000 {
-		return errors.New("count must be between 1 and 1000000")
+	if s.Count < 1 || s.Count > maxCount {
+		return fmt.Errorf("count must be between 1 and %d", maxCount)
 	}
 	if s.ObservedAt.IsZero() {
 		return errors.New("observed_at is required")
@@ -254,6 +264,12 @@ func ParseBatch(data []byte) (*Batch, error) {
 	}
 	if dec.More() {
 		return nil, errors.New("invalid batch: trailing data")
+	}
+	if b.BatchID == "" || len(b.BatchID) > maxBatchID {
+		return nil, errors.New("invalid batch id")
+	}
+	if len(b.Signals) == 0 {
+		return nil, errors.New("empty batch")
 	}
 	if len(b.Signals) > MaxSignalsPerBatch {
 		return nil, errors.New("too many signals")

@@ -138,7 +138,7 @@ A source publishes `index.json` next to its bundles. It is signed the same way a
 - `latest`: the latest version;
 - `full`: the full bundle, with its URL (relative to the index), SHA-256 and size;
 - `deltas`: the available deltas, each with its `base`;
-- `expires_at`: when the index expires. An index past it is refused, which stops a stale index being replayed. Re-sign the index before it expires.
+- `expires_at`: when the index expires. An index past it is refused, which stops a stale index being replayed. A `304 Not Modified` does not extend it: once it has passed, Bindii fetches the index in full again. Re-sign the index before it expires.
 
 ## Publishing
 

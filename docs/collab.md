@@ -37,7 +37,7 @@ Each signal carries only these fields. The wire format is checked by a golden-fi
 
 | Field | Content |
 | --- | --- |
-| `ip` | The client address. Private, loopback, link-local, multicast, shared (carrier-grade NAT, `100.64.0.0/10`), benchmarking, reserved and other special-purpose addresses are never shared |
+| `ip` | The client address. Private, loopback, link-local, multicast, shared (carrier-grade NAT, `100.64.0.0/10`), benchmarking, reserved and other special-purpose addresses are never shared, nor are IPv6 addresses that embed an IPv4 one (NAT64, 6to4, Teredo) |
 | `asn` | The client's autonomous system number |
 | `ja4` | The TLS ClientHello fingerprint (validated JA4 format) |
 | `h2` | The HTTP/2 fingerprint hash |
@@ -94,7 +94,7 @@ The aggregation logic lives in `internal/collab/aggregate`, so it can be tested 
 3. **Evidence weighting.** A report counts as the reporter's reputation multiplied by an evidence weight: `canary_reuse` 1.0, `decoy_hit` 0.9, `scenario_match` 0.6, `score_threshold` 0.4.
 4. **Reporter reputation** in [0, 1]. New nodes start at 0.2. Reputation grows with confirmed reports (up to 0.6 over 50 confirmations) and with age (up to 0.2 over 90 days, but only in proportion to the node's track record, so a key cannot gain standing by waiting), and is capped at 0.95. A node is **established** after 10 confirmations and 14 days.
    - A confirmation is earned only when an address the node reported is **first** published, and only for reports received before publication. Reporting an address already in the public feed earns nothing, and re-publishing earns nothing.
-   - When an address was published through the honeypot rule, only reports received before the honeypot's own report earn a confirmation, and at most one such confirmation a day. An attacker can drive a honeypot with addresses it controls, in either order, so this path is deliberately slow: becoming established through it alone takes at least ten days.
+   - When an address would not have been published without a honeypot's report, only reports received before the honeypot's own report earn a confirmation, and at most one such confirmation a day. An attacker can drive a honeypot with addresses it controls, in either order, so this path is deliberately slow: becoming established through it alone takes at least ten days.
    - A node earns at most one confirmation per target network and at most five a day.
    - Each contradicted report (an upheld dispute, or a report against benign infrastructure) costs 0.1, once per node and address, and each upheld dispute also halves what is left, so repeated false reports remove a reporter's standing in a few steps. Penalties do not decay in the reference implementation; a service may choose to age them out.
 5. **Quorum.** An address is published only when at least 3 independent reporters, with a combined weight of at least 1.5, report it within 24 hours. Independent means different networks: nodes in the same ASN count once, at the strongest weight among them, and nodes whose network is unknown share one bucket. **All nodes that are not yet established share a single seat**, however many networks they are in, so any number of new keys counts as one reporter. Each node counts once per address.

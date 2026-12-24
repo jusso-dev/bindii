@@ -426,7 +426,11 @@ func NewDecisionLog(o DecisionLogOptions) (*DecisionLog, error) {
 	if o.Syslog != nil {
 		// Syslog has its own queue and goroutine: a slow or unreachable
 		// collector never holds up the file.
-		l.syslog = newSyslogSink(*o.Syslog)
+		sink, err := newSyslogSink(*o.Syslog)
+		if err != nil {
+			return nil, err
+		}
+		l.syslog = sink
 		l.sysCh = make(chan []byte, o.Buffer)
 		l.sysDone = make(chan struct{})
 		go func() {
@@ -623,7 +627,7 @@ type syslogSink struct {
 	tlsCfg  *tls.Config
 }
 
-func newSyslogSink(o SyslogOptions) *syslogSink {
+func newSyslogSink(o SyslogOptions) (*syslogSink, error) {
 	s := &syslogSink{o: o}
 	if o.Host == "" {
 		o.Host, _ = os.Hostname()
@@ -635,15 +639,20 @@ func newSyslogSink(o SyslogOptions) *syslogSink {
 			cfg.ServerName = host
 		}
 		if o.CAFile != "" {
-			if pem, err := os.ReadFile(o.CAFile); err == nil { // #nosec G304 -- operator configured
-				pool := x509.NewCertPool()
-				pool.AppendCertsFromPEM(pem)
-				cfg.RootCAs = pool
+			// Never fall back to the system's authorities: the operator
+			// asked for this one only.
+			pem, err := os.ReadFile(o.CAFile) // #nosec G304 -- operator configured
+			if err != nil {
+				return nil, fmt.Errorf("syslog CA file: %w", err)
+			}
+			cfg.RootCAs = x509.NewCertPool()
+			if !cfg.RootCAs.AppendCertsFromPEM(pem) {
+				return nil, fmt.Errorf("syslog CA file %s holds no certificate", o.CAFile)
 			}
 		}
 		s.tlsCfg = cfg
 	}
-	return s
+	return s, nil
 }
 
 func (s *syslogSink) dial() error {

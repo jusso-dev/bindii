@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/jusso-dev/bindii/internal/config"
 	"github.com/jusso-dev/bindii/internal/decision"
 	"github.com/jusso-dev/bindii/internal/observe"
+	"github.com/jusso-dev/bindii/internal/rollout"
 	"github.com/jusso-dev/bindii/internal/scenario"
 	"github.com/jusso-dev/bindii/internal/scoring"
 )
@@ -381,5 +383,89 @@ func TestCampaignClientsAreAddresses(t *testing.T) {
 	srv.obs.camp.Flush()
 	if c := srv.obs.camp.Evaluate(); !c.Firing || !strings.Contains(c.Summary, "3 clients") {
 		t.Fatalf("rotating addresses behind one correlation key: %+v", c)
+	}
+}
+
+func TestRollbackAlertSurvivesWebhookOutage(t *testing.T) {
+	var mu sync.Mutex
+	got := map[string]int{}
+	var calls atomic.Int32
+	receiver := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) <= 3 { // down for the first delivery (three attempts, three seconds)
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		var m map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&m)
+		mu.Lock()
+		got[m["rule"].(string)+"/"+m["status"].(string)]++
+		mu.Unlock()
+	}))
+	defer receiver.Close()
+	cfg := testDefaults()
+	cfg.Upstream.URL = "http://127.0.0.1:1"
+	cfg.Observability.Alerts.Webhooks = []config.Webhook{{Name: "soc", URL: receiver.URL, Format: "generic"}}
+	srv, err := NewServer(newTestProvider(t, cfg), NewEngine(SettingsFromConfig(&cfg), quietLog()), quietLog())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = srv.obs.Close(context.Background())
+	var offset atomic.Int64
+	obs, err := NewObservabilityService(&cfg, srv, ObservabilityOptions{WebhookClient: receiver.Client(),
+		Now: func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }}, quietLog())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = obs.Close(context.Background()) }()
+	// Automatic rollback trips and stays tripped.
+	srv.gate.Breaker.Restore(rollout.State{Tripped: true, TrippedAt: time.Now(), Reason: "spike"})
+	srv.gate.onBreaker(rollout.Event{Tripped: true, Reason: "spike", Time: time.Now()})
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, failed := obs.hooks.Stats(); failed == 1 {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	// Two hours pass (repeat_interval is 15 minutes); the receiver is back.
+	for i := 0; i < 8; i++ {
+		offset.Add(int64(16 * time.Minute))
+		obs.EvaluateRules()
+	}
+	time.Sleep(500 * time.Millisecond)
+	sent, failed := obs.hooks.Stats()
+	mu.Lock()
+	defer mu.Unlock()
+	if got["rollback_triggered/firing"] == 0 {
+		t.Fatalf("rollback still active (%v) but the critical alert was never delivered: sent=%d failed=%d active=%q", srv.gate.Breaker.Tripped(), sent, failed, obs.alerts.Active())
+	}
+}
+
+func TestCanaryReuseLogPathIsNormalised(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "real app") }))
+	defer up.Close()
+	cfg := deceptionConfig(t, up.URL, config.ModeEnforce)
+	srv, _ := startServer(t, cfg)
+	logBuf := &syncBuf{}
+	cfg.Observability.DecisionsLog = config.DecisionsLog{Enabled: true, Format: "json", File: "stderr", Buffer: 100}
+	obs, err := NewObservabilityService(&cfg, srv, ObservabilityOptions{DecisionLogStderr: logBuf}, quietLog())
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := "http://" + srv.Addrs()[0].String()
+	_, body := getAs(t, base, "/.env", "203.0.113.10", nil)
+	canaries := srv.Deception().Svc.Canaries.Find(body)
+	if len(canaries) == 0 {
+		t.Fatal("setup: no canary")
+	}
+	_, _ = getAs(t, base, "/orders/48213377/reset/9f8e7d6c5b4a39281706f5e4d3c2b1a0", "198.51.100.30", map[string]string{"Authorization": "Bearer sk-proj-" + canaries[0]})
+	_ = obs.Close(context.Background())
+	for _, line := range strings.Split(logBuf.String(), "\n") {
+		if strings.Contains(line, "9f8e7d6c5b4a39281706f5e4d3c2b1a0") || strings.Contains(line, "48213377") {
+			t.Errorf("raw path identifiers in the decision log: %s", line)
+		}
+	}
+	if !strings.Contains(logBuf.String(), "canary_reuse") {
+		t.Fatalf("setup: no canary record: %s", logBuf.String())
 	}
 }

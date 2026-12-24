@@ -507,8 +507,9 @@ func (o *ObservabilityService) onHit(h deception.Hit) {
 	if h.Kind != deception.HitCanaryReuse || o.dlog == nil {
 		return
 	}
+	path, _ := scoring.NormalisePath(h.Path)
 	o.dlog.Log(observe.DecisionEvent{Time: h.Time, Kind: "detection", Action: h.Action, Outcome: "canary_reuse", Shadow: h.Shadow,
-		Scenario: "bindii/canary-reuse", ClientIP: o.ip(client), Path: h.Path, Method: h.Method, UserAgent: h.UserAgent,
+		Scenario: "bindii/canary-reuse", ClientIP: o.ip(client), Path: path, Method: h.Method, UserAgent: h.UserAgent,
 		Reasons: []string{string(h.Kind)}})
 }
 
@@ -717,6 +718,18 @@ func (o *ObservabilityService) EvaluateRules() {
 		o.alerts.Update(c)
 	} else {
 		o.alerts.ResolveMissing("circuit_breaker_open", none)
+	}
+	if r.RollbackTriggered && o.s.gate != nil {
+		// The event alone would be announced once, and lost if the receiver
+		// happened to be down.
+		st := o.s.gate.Breaker.State()
+		c := observe.Condition{Rule: "rollback_triggered", Firing: st.Tripped, Severity: "critical", Summary: "enforcement resumed"}
+		if st.Tripped {
+			c.Summary = "automatic rollback is active; nothing is enforced until it is resumed: " + observe.Sanitise(st.Reason, 256)
+		}
+		o.alerts.Update(c)
+	} else {
+		o.alerts.ResolveMissing("rollback_triggered", none)
 	}
 	now := time.Now()
 	if d := r.FeedUpdateFailedFor.D(); d <= 0 || o.s.feeds == nil {

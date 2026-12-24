@@ -267,7 +267,7 @@ func (c *Client) Report(ob Observation) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if q, ok := c.queue[k]; ok {
-		q.Signal.Count++
+		q.Signal.Count = min(q.Signal.Count+1, maxCount) // more would be refused, and the batch with it
 		if s.Score > q.Signal.Score {
 			q.Signal.Score = s.Score
 		}

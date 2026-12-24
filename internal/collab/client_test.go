@@ -360,3 +360,68 @@ func TestReregistersAfterUnauthorised(t *testing.T) {
 		t.Fatalf("registrations: %d", col.nodes)
 	}
 }
+
+// A signal counted past the limit would be refused by the service, and
+// every batch holding it.
+func TestFloodedSignalStaysValid(t *testing.T) {
+	accepted := 0
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/nodes") {
+			w.WriteHeader(http.StatusCreated)
+			return
+		}
+		zr, _ := gzip.NewReader(r.Body)
+		raw, _ := io.ReadAll(zr)
+		b, err := ParseBatch(raw) // what the reference service does
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		accepted += len(b.Signals)
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+	c, now := newTestClient(t, srv.URL, srv.Client())
+	// A flood: one address requests a decoy more than a million times in
+	// one minute (the first million are set directly to keep this fast).
+	flood := observation()
+	c.Report(flood)
+	for _, q := range c.queue {
+		q.Signal.Count = 1_000_000
+	}
+	c.Report(flood)
+	other := observation()
+	other.IP = "198.51.100.4"
+	c.Report(other)
+	var last error
+	for i := 0; i < 48; i++ { // two days of hourly attempts
+		*now = now.Add(time.Hour)
+		last = c.Flush(context.Background(), true)
+	}
+	if accepted == 0 {
+		t.Fatalf("nothing uploaded in 48 attempts; queued=%d last error: %v", c.Status().Queued, last)
+	}
+}
+
+func TestEmbeddedPrivateAddressesAreNotShared(t *testing.T) {
+	var shared []string
+	for _, ip := range []string{
+		"64:ff9b::a00:5",    // NAT64 of 10.0.0.5
+		"2001:0:a00:5::1",   // Teredo
+		"64:ff9b:1::a00:5",  // local-use NAT64
+		"2002:a00:5::1",     // 6to4 of 10.0.0.5
+		"fec0::5",           // site-local
+		"::ffff:0:10.0.0.5", // IPv4-translated
+	} {
+		ob := observation()
+		ob.IP = ip
+		c, _ := newTestClient(t, "https://collab.invalid", nil)
+		c.Report(ob)
+		for _, s := range c.Preview(true).Signals {
+			shared = append(shared, s.IP)
+		}
+	}
+	if len(shared) > 0 {
+		t.Fatalf("special-purpose addresses would be shared: %v", shared)
+	}
+}
