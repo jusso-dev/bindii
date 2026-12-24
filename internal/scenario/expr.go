@@ -288,21 +288,36 @@ func (g *guard) Visit(node *ast.Node) {
 	}
 }
 
+// input is one event prepared for evaluation. The expression VM takes its
+// environment as an interface, so converting the event for every filter
+// would copy the whole struct to the heap each time. It is converted once
+// here and shared by every scenario that sees the same event: expressions
+// cannot modify their environment.
+type input struct {
+	evt *Evt
+	env any // env, boxed
+}
+
+func newInput(e *Evt) input { return input{evt: e, env: env{Evt: *e}} }
+
 // Match evaluates the filter. A nil filter matches everything. Evaluation
 // errors (which a compiled, type-checked filter should not produce) count
 // as no match.
 func (f *Filter) Match(e *Evt) (bool, error) {
-	return f.matchEnv(&env{Evt: *e})
+	if f == nil {
+		return true, nil
+	}
+	return f.match(newInput(e))
 }
 
-func (f *Filter) matchEnv(en *env) (bool, error) {
+func (f *Filter) match(in input) (bool, error) {
 	if f == nil {
 		return true, nil
 	}
 	m := vmPool.Get().(*vm.VM)
 	defer vmPool.Put(m)
 	m.MemoryBudget = maxMemoryUnits
-	out, err := m.Run(f.prog, *en)
+	out, err := m.Run(f.prog, in.env)
 	if err != nil {
 		return false, err
 	}

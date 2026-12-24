@@ -147,6 +147,10 @@ func (e *Engine) Process(ev *scoring.Event, score float64) []Match {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	changed := e.sigs.changed(ev, &base)
+	// Scenarios differ only in PayloadChanged (it depends on the groupby
+	// field), so at most two inputs are built per event, not one each.
+	same := newInput(&base)
+	var differs input
 	k := len(set.list)
 	off := int(n % uint64(k))
 	for i := 0; i < k; i++ {
@@ -162,9 +166,16 @@ func (e *Engine) Process(ev *scoring.Event, score float64) []Match {
 			e.budgetExceeded.Add(1)
 			break
 		}
-		evt := base
-		evt.PayloadChanged = changed[groupKind(s.GroupBy)]
-		m, ok := e.evalSafe(s, st, ev, &evt)
+		in := same
+		if changed[groupKind(s.GroupBy)] {
+			if differs.evt == nil {
+				evt := base
+				evt.PayloadChanged = true
+				differs = newInput(&evt)
+			}
+			in = differs
+		}
+		m, ok := e.evalSafe(s, st, ev, in)
 		if ok {
 			st.matches++
 			e.matches.Add(1)
@@ -174,7 +185,7 @@ func (e *Engine) Process(ev *scoring.Event, score float64) []Match {
 	return out
 }
 
-func (e *Engine) evalSafe(s *Scenario, st *scenState, ev *scoring.Event, evt *Evt) (m Match, ok bool) {
+func (e *Engine) evalSafe(s *Scenario, st *scenState, ev *scoring.Event, in input) (m Match, ok bool) {
 	defer func() {
 		if p := recover(); p != nil {
 			e.panics.Add(1)
@@ -188,7 +199,7 @@ func (e *Engine) evalSafe(s *Scenario, st *scenState, ev *scoring.Event, evt *Ev
 			ok = false
 		}
 	}()
-	return st.process(s, ev, evt)
+	return st.process(s, ev, in)
 }
 
 // scenState is per-scenario group state, bounded by an LRU of groups and,
@@ -309,9 +320,9 @@ func (r *counterRing) total(now time.Time) int {
 
 func (r *counterRing) reset() { *r = counterRing{width: r.width} }
 
-func (st *scenState) process(s *Scenario, ev *scoring.Event, e *Evt) (Match, bool) {
+func (st *scenState) process(s *Scenario, ev *scoring.Event, in input) (Match, bool) {
 	now := ev.Time
-	groupVal := s.groupBy(e)
+	groupVal := s.groupBy(in.evt)
 	if groupVal == "" {
 		return Match{}, false
 	}
@@ -326,13 +337,13 @@ func (st *scenState) process(s *Scenario, ev *scoring.Event, e *Evt) (Match, boo
 			st.lru.MoveToFront(g)
 			gr = g.Value.(*group)
 		} else {
-			if !anyStep(s, e) {
+			if !anyStep(s, in) {
 				return Match{}, false
 			}
 			gr = st.get(groupVal, now)
 		}
 		gr.lastSeen = now
-		fired = st.sequence(s, gr, e, now)
+		fired = st.sequence(s, gr, in, now)
 		if fired {
 			return st.fire(s, gr, ev, groupVal, now)
 		}
@@ -341,7 +352,7 @@ func (st *scenState) process(s *Scenario, ev *scoring.Event, e *Evt) (Match, boo
 
 	// Trigger, leaky and counter: the filter runs before any state is
 	// touched, so non-matching traffic never creates or evicts groups.
-	ok, err := s.filter.Match(e)
+	ok, err := s.filter.match(in)
 	if err != nil || !ok {
 		return Match{}, false
 	}
@@ -354,7 +365,7 @@ func (st *scenState) process(s *Scenario, ev *scoring.Event, e *Evt) (Match, boo
 	g.lastSeen = now
 	var dh uint64
 	if s.distinct != nil {
-		dh = maphash.String(st.seed, s.distinct(e))
+		dh = maphash.String(st.seed, s.distinct(in.evt))
 	}
 	limit := hitCap(s)
 	switch s.Type {
@@ -415,8 +426,8 @@ func (st *scenState) process(s *Scenario, ev *scoring.Event, e *Evt) (Match, boo
 	return st.fire(s, g, ev, groupVal, now)
 }
 
-func anyStep(s *Scenario, e *Evt) bool {
-	ok, err := s.steps[0].Filter.Match(e)
+func anyStep(s *Scenario, in input) bool {
+	ok, err := s.steps[0].Filter.match(in)
 	return err == nil && ok
 }
 
@@ -470,7 +481,7 @@ func (st *scenState) fire(s *Scenario, g *group, ev *scoring.Event, groupVal str
 	return m, true
 }
 
-func (st *scenState) sequence(s *Scenario, g *group, e *Evt, now time.Time) bool {
+func (st *scenState) sequence(s *Scenario, g *group, in input, now time.Time) bool {
 	window := time.Duration(s.Window)
 	if g.step >= len(s.steps) {
 		g.step, g.stepCount = 0, 0
@@ -487,7 +498,7 @@ func (st *scenState) sequence(s *Scenario, g *group, e *Evt, now time.Time) bool
 		if g.stepCount > 0 && step.Window > 0 && now.Sub(g.stepStart) > step.Window {
 			g.stepCount = 0
 		}
-		ok, err := step.Filter.Match(e)
+		ok, err := step.Filter.match(in)
 		if err != nil {
 			return false
 		}

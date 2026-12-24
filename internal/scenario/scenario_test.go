@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -229,6 +230,58 @@ decision: {action: log}
 	diff := run(e, mk(4, `{"q":"' OR 1=1"}`), mk(5, `{"x":"<script>"}`), mk(6, `{"cmd":"id;uname -a"}`), mk(7, `{"path":"../../etc/passwd"}`))
 	if len(diff) != 1 {
 		t.Fatalf("changed payloads: %d", len(diff))
+	}
+}
+
+// Scenarios share one evaluation input per event, but PayloadChanged
+// depends on the groupby field: on one event it can hold for a scenario
+// grouped by IP and not for one grouped by correlation key, whichever is
+// evaluated first.
+func TestPayloadChangedIsPerGroupField(t *testing.T) {
+	y := "name: t/%s\ntype: trigger\nversion: 1\nfilter: 'evt.PayloadChanged'\ngroupby: %s\ndecision: {action: log}\n"
+	e := engineWith(t,
+		mustParse(t, fmt.Sprintf(y, "corr", "evt.Client.CorrelationKey")),
+		mustParse(t, fmt.Sprintf(y, "ip", "evt.Client.IP")),
+	)
+	bodies := []string{`{"a":1}`, `{"q":"' OR 1=1"}`}
+	for i := 0; i < 8; i++ { // the starting scenario rotates per event
+		x := ev("192.0.2.9", time.Duration(i)*time.Second, "/api", 200)
+		x.PayloadSig = scoring.PayloadSignature("/api", "", []byte(bodies[i%2]))
+		x.Client.CorrelationKey = fmt.Sprintf("new-%d", i) // first seen: never changed
+		var got []string
+		for _, m := range e.Process(x, 0) {
+			got = append(got, m.Scenario)
+		}
+		want := "[t/ip]"
+		if i == 0 {
+			want = "[]"
+		}
+		if fmt.Sprint(got) != want {
+			t.Fatalf("event %d matched %v, want %s", i, got, want)
+		}
+	}
+}
+
+// The event must not be copied once per scenario: with 50 scenarios that
+// was over 40 KB of garbage per request.
+func TestProcessAllocationIndependentOfScenarioCount(t *testing.T) {
+	var ss []*Scenario
+	for i := 0; i < 50; i++ {
+		ss = append(ss, mustParse(t, fmt.Sprintf("name: t/s%d\ntype: trigger\nversion: 1\nfilter: 'evt.Status == 500'\ndecision: {action: log}\n", i)))
+	}
+	e := engineWith(t, ss...)
+	x := ev("192.0.2.10", 0, "/", 200)
+	const n = 500
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	for i := 0; i < n; i++ {
+		e.Process(x, 0)
+	}
+	runtime.ReadMemStats(&after)
+	// About 2 KB (more under -race, which empties sync.Pools at random);
+	// one copy of the event per scenario alone is over 20 KB.
+	if per := (after.TotalAlloc - before.TotalAlloc) / n; per > 12<<10 {
+		t.Fatalf("%d bytes allocated per event with 50 scenarios", per)
 	}
 }
 

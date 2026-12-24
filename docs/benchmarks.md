@@ -237,9 +237,11 @@ go test -run '^$' -bench . -benchtime 20000x -benchmem ./internal/proxy/ ./inter
 | `BenchmarkObserve` | Scoring state update | 700 ns | 6 |
 | `BenchmarkScore` | Scoring read | 1.4 us | 22 |
 | `BenchmarkDecoyMatch` | Decoy match | 158 ns | 5 |
-| `BenchmarkEngine50Scenarios` | Scenario engine, 50 scenarios | 19 us per event (asynchronous, off the request path) | 121 |
+| `BenchmarkEngine50Scenarios` | Scenario engine, 50 scenarios | 11 us per event (asynchronous, off the request path) | 21 |
 | `BenchmarkEngineAllow` | Whole pipeline, allowed request | 275 ns | 7 |
 | `BenchmarkProxyAllow` | Proxied request end to end | added p50 82 us, p99 237 us | 162 |
+
+Garbage matters as well as time: the scenario engine runs off the request path, but the collector it triggers competes with requests for the same CPUs. Two rules keep it down, both covered by tests. The scenario engine converts each event for the expression VM once and shares it between scenarios (1.7 KB per event with 50 scenarios, not 43 KB), and the proxy recycles its 32 KB response copy buffers (14 KB per request in `BenchmarkProxyAllow`, which includes the test's own client and upstream, not 46 KB). At 5k rps with four CPUs this took the collector from 11 cycles a second to 2.
 
 ### Load test
 
@@ -250,7 +252,7 @@ go build -o bindii ./cmd/bindii
 DURATION=10s CONCURRENCY=64 RATES="1000 5000 20000 max" ./test/bench/loadtest.sh
 ```
 
-Recorded on the same host (load generator, upstream and Bindii share the machine):
+Recorded on the same host (load generator, upstream and Bindii share the machine), before the reduction in garbage described above:
 
 | Rate | Added p50 | Added p95 | Added p99 |
 | --- | --- | --- | --- |
