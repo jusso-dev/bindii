@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -893,5 +894,33 @@ func TestOversizedListIsRefused(t *testing.T) {
 	}
 	if _, err := NewAllowlist(AllowlistSpec{CIDRFiles: []string{f}}); err == nil || !strings.Contains(err.Error(), "larger") {
 		t.Fatalf("read in part: %v", err)
+	}
+}
+
+// An allowlisted prefix must not carry a request to another path, however
+// the upstream reads it.
+func TestPathPrefixCannotBeLeft(t *testing.T) {
+	a, err := NewAllowlist(AllowlistSpec{Paths: []string{"/status/"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	match := func(target string) bool {
+		u, err := url.ParseRequestURI(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, ok := a.Match(identity.Client{}, u.Path)
+		return ok
+	}
+	for _, p := range []string{"/status/", "/status/db", "/status/a%20b", "/status/x/../db", "/status;v=1/db"} {
+		if !match(p) {
+			t.Errorf("%s is not allowlisted", p)
+		}
+	}
+	for _, p := range []string{"/status", "/status/../admin", "/status/..;/admin", "/status/%2e%2e/admin", "/status/..%2fadmin", "/status/%2e%2e;x=1/admin", "/status/..%5cadmin",
+		"/status//../admin", "/status/x/../../admin", "/status/%252e%252e/admin", "/status/..%252fadmin", "/status/%25252e%25252e/admin"} {
+		if match(p) {
+			t.Errorf("%s is allowlisted", p)
+		}
 	}
 }

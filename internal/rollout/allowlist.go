@@ -259,8 +259,10 @@ func (a *Allowlist) Match(c identity.Client, reqPath string) (Reason, bool) {
 	}
 	if len(a.paths) > 0 {
 		cp := CleanPath(reqPath)
+		// An upstream that decodes twice may read %252e%252e as "..".
+		whole := !strings.Contains(cp, "%")
 		for _, p := range a.paths {
-			if cp == p || (strings.HasSuffix(p, "/") && strings.HasPrefix(cp, p)) {
+			if cp == p || (whole && strings.HasSuffix(p, "/") && strings.HasPrefix(cp, p)) {
 				return Reason("path " + p), true
 			}
 		}
