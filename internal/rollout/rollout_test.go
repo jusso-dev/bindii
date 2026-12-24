@@ -900,7 +900,7 @@ func TestOversizedListIsRefused(t *testing.T) {
 // An allowlisted prefix must not carry a request to another path, however
 // the upstream reads it.
 func TestPathPrefixCannotBeLeft(t *testing.T) {
-	a, err := NewAllowlist(AllowlistSpec{Paths: []string{"/status/"}})
+	a, err := NewAllowlist(AllowlistSpec{Paths: []string{"/status/", "/healthz"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -912,13 +912,13 @@ func TestPathPrefixCannotBeLeft(t *testing.T) {
 		_, ok := a.Match(identity.Client{}, u.Path)
 		return ok
 	}
-	for _, p := range []string{"/status/", "/status/db", "/status/a%20b", "/status/x/../db", "/status;v=1/db", "/status/save-50%25.pdf", "/status/50%25", "/status/a%25zz"} {
+	for _, p := range []string{"/status/", "/status/db", "/status/a%20b", "/status/a..b/..c", "/status;v=1/db", "/healthz", "/healthz;v=1", "/status/save-50%25.pdf", "/status/50%25", "/status/a%25zz"} {
 		if !match(p) {
 			t.Errorf("%s is not allowlisted", p)
 		}
 	}
 	for _, p := range []string{"/status", "/status/../admin", "/status/..;/admin", "/status/%2e%2e/admin", "/status/..%2fadmin", "/status/%2e%2e;x=1/admin", "/status/..%5cadmin",
-		"/status//../admin", "/status/x/../../admin", "/status/%252e%252e/admin", "/status/..%252fadmin", "/status/%25252e%25252e/admin", "/status/%252E%252E%252Fadmin", "/status/..%253b/admin", "/status/..%255cadmin", "/status/x;%252f..%252f..%252fadmin", "/status/%252e%252e%252fadmin/../x"} {
+		"/status//../admin", "/status/x/../../admin", "/status/%252e%252e/admin", "/status/..%252fadmin", "/status/%25252e%25252e/admin", "/status/%252E%252E%252Fadmin", "/status/..%253b/admin", "/status/..%255cadmin", "/status/x;%252f..%252f..%252fadmin", "/status/%252e%252e%252fadmin/../x", "/status/%25%2532e%25%2532e/admin", "/healthz;%252f..%252fadmin", "/healthz/%252e%252e/admin", "/admin/../status/", "/admin/..;/status/", "/admin/..%5cstatus/", "/admin/%252e%252e/status/", "/index.php/..;/healthz", "/status/x/../db", "/status/%2525252525252e"} {
 		if match(p) {
 			t.Errorf("%s is allowlisted", p)
 		}

@@ -249,21 +249,74 @@ func (a *Allowlist) Overlapping(p netip.Prefix) []netip.Prefix {
 // Reason explains why a request is allowlisted.
 type Reason string
 
-// encodedTwice reports whether a decoded path has more escapes that would
-// change where it leads: an upstream that decodes twice reads %252e%252e as
-// "..".
-func encodedTwice(p string) bool {
-	for {
-		i := strings.IndexByte(p, '%')
-		if i < 0 || len(p) < i+3 {
-			return false
+// readings are the paths an upstream may take a request to, cleaned: some
+// decode twice, or stop at the first escape that is not one and go on after
+// it.
+type readings struct {
+	path [6]string
+	n    int // 0 when nobody can say where it leads
+}
+
+func readingsOf(reqPath string) (r readings) {
+	for r.n < len(r.path) {
+		if climbs(reqPath) {
+			break
 		}
-		switch strings.ToLower(p[i+1 : i+3]) {
-		case "2e", "2f", "5c", "3b", "25": // . / \ ; %
+		r.path[r.n] = CleanPath(reqPath)
+		r.n++
+		next := unescape(reqPath)
+		if next == reqPath {
+			return r
+		}
+		reqPath = next
+	}
+	r.n = 0
+	return r
+}
+
+// climbs reports whether a path has a ".." segment, written in any way that
+// some server takes for one. Others do not: /admin/..;/status/ is /status/ to
+// one and a page under /admin/ to the next. Clients resolve such segments
+// before they send a request.
+func climbs(p string) bool {
+	if !strings.Contains(p, "..") {
+		return false
+	}
+	for seg := range strings.FieldsFuncSeq(p, func(c rune) bool { return c == '/' || c == '\\' }) {
+		if name, _, _ := strings.Cut(seg, ";"); name == ".." {
 			return true
 		}
-		p = p[i+1:]
 	}
+	return false
+}
+
+// match reports whether an entry covers the path however it is read.
+func (r *readings) match(entry string) bool {
+	for _, p := range r.path[:r.n] {
+		if p != entry && (!strings.HasSuffix(entry, "/") || !strings.HasPrefix(p, entry)) {
+			return false
+		}
+	}
+	return r.n > 0
+}
+
+// unescape decodes what is an escape, and keeps what is not.
+func unescape(p string) string {
+	if !strings.Contains(p, "%") {
+		return p
+	}
+	var b strings.Builder
+	for i := 0; i < len(p); i++ {
+		if p[i] == '%' && i+2 < len(p) {
+			if v, err := strconv.ParseUint(p[i+1:i+3], 16, 8); err == nil {
+				b.WriteByte(byte(v))
+				i += 2
+				continue
+			}
+		}
+		b.WriteByte(p[i])
+	}
+	return b.String()
 }
 
 // Match reports whether the client or path is allowlisted, and why.
@@ -275,10 +328,9 @@ func (a *Allowlist) Match(c identity.Client, reqPath string) (Reason, bool) {
 		return "", false
 	}
 	if len(a.paths) > 0 {
-		cp := CleanPath(reqPath)
-		whole := !encodedTwice(reqPath)
+		r := readingsOf(reqPath)
 		for _, p := range a.paths {
-			if cp == p || (whole && strings.HasSuffix(p, "/") && strings.HasPrefix(cp, p)) {
+			if r.match(p) {
 				return Reason("path " + p), true
 			}
 		}
