@@ -68,9 +68,9 @@ With no routes, every request goes to `upstream.url`. Route matching prefers an 
 
 ## What passes through unchanged
 
-Apart from these headers, the application sees the request the client sent, and the client the response the application gave: raw path and query (also a query that does not parse, such as `?q=50%`), repeated headers, bodies, trailers and early hints. A response without a `Content-Type` stays without one. `TestProxyIsTransparent` compares random exchanges with and without Bindii.
+Apart from these headers, the application sees the request the client sent, and the client the response the application gave: raw path and query (also a query that does not parse, such as `?q=50%`), repeated headers, bodies, response trailers and early hints. A response without a `Content-Type` stays without one. `TestProxyIsTransparent` compares random exchanges with and without Bindii.
 
-What HTTP lets a proxy change may change: reason phrases, the case of header names, characters in the path that must be escaped, and repeated `User-Agent` or `TE` headers.
+What HTTP lets a proxy change may change: reason phrases, the case of header names, characters in the path that must be escaped, and repeated `User-Agent` or `TE` headers. Trailers of requests, which HTTP allows a proxy to drop, are dropped: no application should depend on them, and they would pass uninspected.
 
 ## Timeouts
 

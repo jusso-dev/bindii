@@ -153,8 +153,11 @@ func newReverseProxy(target *url.URL, tr *http.Transport, preserveHost bool, o R
 			// also what was inspected.
 			pr.Out.URL.RawQuery = pr.In.URL.RawQuery
 			pr.SetURL(target)
-			// The values arrive with the end of the body, in this map.
-			pr.Out.Trailer = pr.In.Trailer
+			// Trailers are not passed on. The server fills In.Trailer while
+			// the transport may already be done with the request, and one
+			// that arrives after the upstream has answered ends an HTTP/2
+			// connection that other clients share.
+			pr.Out.Trailer = nil
 			if upgradesToHTTP(pr.Out.Header) {
 				// The connection would carry requests past inspection.
 				pr.Out.Header.Del("Upgrade")

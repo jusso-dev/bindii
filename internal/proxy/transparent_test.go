@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -54,7 +55,8 @@ func diffLines(a, b []string) string {
 // but for the headers a proxy adds, and the client the same response, but for
 // what any HTTP/1.1 intermediary may do: reason phrases are not kept, one
 // User-Agent and TE header is, characters that must be escaped in a path are,
-// and "Content-Length: 0" goes without saying.
+// "Content-Length: 0" goes without saying, and trailers of requests are
+// dropped.
 func TestProxyIsTransparent(t *testing.T) {
 	seeds := 300
 	if s := os.Getenv("MODEL_SEEDS"); s != "" {
@@ -71,7 +73,7 @@ func TestProxyIsTransparent(t *testing.T) {
 			r.Header.Del("Content-Length")
 		}
 		mu.Lock()
-		seen = describe(r.Method+" "+r.RequestURI+" "+r.Host, r.Header, body, r.Trailer, "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "Connection")
+		seen = describe(r.Method+" "+r.RequestURI+" "+r.Host, r.Header, body, nil, "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "Connection")
 		answer := response
 		mu.Unlock()
 		conn, brw, err := w.(http.Hijacker).Hijack()
@@ -199,5 +201,56 @@ func TestProxyIsTransparent(t *testing.T) {
 		if d := diffLines(got, got2); d != "" {
 			t.Errorf("seed %d: the client sees another response through Bindii:\n%s\n%q", seed, d, response[:min(len(response), 300)])
 		}
+	}
+}
+
+// Trailers of requests must not reach an upstream: passed on, they let one
+// client crash Bindii (the server writes the map the transport reads) and end
+// the HTTP/2 connection it shares with other clients. Run with -race.
+func TestRequestTrailersAreDropped(t *testing.T) {
+	var got atomic.Int64
+	up := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/early" {
+			w.WriteHeader(http.StatusUnauthorized) // without reading the body
+			return
+		}
+		_, _ = io.Copy(io.Discard, r.Body)
+		got.Add(int64(len(r.Trailer)))
+	}))
+	var p http.Protocols
+	p.SetUnencryptedHTTP2(true)
+	up.Config.Protocols = &p
+	up.Start()
+	defer up.Close()
+	cfg := deceptionConfig(t, up.URL, config.ModeShadow)
+	cfg.Deception.Enabled = false
+	cfg.Proxy.Routes = []config.Route{{Host: "*", PathPrefix: "/", Upstream: up.URL, H2C: true}}
+	srv, _ := startServer(t, cfg)
+	addr := srv.Addrs()[0].String()
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range 40 {
+				conn, err := net.Dial("tcp", addr)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				path := []string{"/early", "/"}[i%2]
+				_, _ = io.WriteString(conn, "POST "+path+" HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\nTrailer: X-Sum\r\n\r\n1\r\nx\r\n0\r\nX-Sum: 7\r\nX-Forwarded-For: 10.0.0.1\r\n\r\n")
+				resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+				if err != nil || resp.StatusCode == http.StatusBadGateway {
+					t.Errorf("%s: %v %+v", path, err, resp)
+				}
+				_ = conn.Close()
+			}
+		}()
+	}
+	wg.Wait()
+	if n := got.Load(); n != 0 {
+		t.Errorf("the application got %d trailers", n)
 	}
 }
