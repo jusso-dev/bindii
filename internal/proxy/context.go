@@ -104,6 +104,8 @@ type RequestContext struct {
 
 	// writer is where the response goes, while it is being served.
 	writer http.ResponseWriter
+	// body is the request's body, once it has been inspected.
+	body *bodySource
 	// Route is the matched route template ("host/prefix" from the
 	// configuration), set when the request reaches the router.
 	Route string
@@ -190,8 +192,8 @@ func (rc *RequestContext) InspectBody() ([]byte, error) {
 		return nil, rc.bodyErr
 	}
 	rc.bodyPrefix = buf.Bytes()
-	src := newBodySource(rc.bodyPrefix, r.Body)
-	r.Body, r.GetBody = src.current, src.again
+	rc.body = newBodySource(rc.bodyPrefix, r.Body)
+	r.Body, r.GetBody = rc.body.current, rc.body.again
 	return rc.bodyPrefix, rc.bodyErr
 }
 

@@ -48,6 +48,14 @@ func TestBodyCanBeSentAgain(t *testing.T) {
 		t.Fatal("the client's body in use was not closed")
 	}
 
+	// Once the request is over, nothing reads any more.
+	s = newBodySource([]byte("prefix"), rest)
+	last, _ := s.again()
+	s.finish()
+	if n, err := last.Read(buf); n != 0 || !errors.Is(err, http.ErrBodyReadAfterClose) {
+		t.Fatalf("read after the end: %d %v", n, err)
+	}
+
 	// Nothing after the prefix: it can be sent as often as needed.
 	s = newBodySource([]byte("all"), io.NopCloser(strings.NewReader("")))
 	for range 3 {
@@ -93,13 +101,13 @@ func TestRetryAfterAnotherClientsCancellation(t *testing.T) {
 		ok                         bool
 		sent                       int
 	}{
-		{"get", "GET", "", "", context.Background(), roundTrips{canceled, canceled, fine}, true, 3},
+		{"get", "GET", "", "", context.Background(), roundTrips{canceled, fine}, true, 2},
 		{"put", "PUT", "body", "", context.Background(), roundTrips{canceled, fine}, true, 2},
 		{"put too large to keep", "PUT", "body", "more", context.Background(), roundTrips{canceled}, false, 1},
 		{"post", "POST", "body", "", context.Background(), roundTrips{canceled}, false, 1},
 		{"its own client is gone", "GET", "", "", gone, roundTrips{canceled}, false, 1},
 		{"the upstream failed", "GET", "", "", context.Background(), roundTrips{broken}, false, 1},
-		{"for ever", "GET", "", "", context.Background(), roundTrips{canceled, canceled, canceled}, false, 3},
+		{"twice", "GET", "", "", context.Background(), roundTrips{canceled, canceled}, false, 2},
 	} {
 		got = nil
 		r, _ := http.NewRequestWithContext(c.ctx, c.method, "http://a/", http.NoBody)

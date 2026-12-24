@@ -48,6 +48,18 @@ func (s *bodySource) again() (io.ReadCloser, error) {
 	return s.current, nil
 }
 
+// finish ends every reader: the transport may still be sending the body when
+// the request has been answered, and the server takes the client's back.
+func (s *bodySource) finish() {
+	s.mu.Lock()
+	s.current = nil
+	reading := s.reading
+	s.mu.Unlock()
+	if reading {
+		_ = s.rest.Close()
+	}
+}
+
 func (b *replayBody) Read(p []byte) (int, error) {
 	s := b.src
 	s.mu.Lock()

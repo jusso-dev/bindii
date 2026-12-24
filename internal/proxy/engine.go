@@ -402,6 +402,9 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request, next http.Handler
 	completed := false
 	defer func() {
 		rc.writer = nil
+		if rc.body != nil {
+			rc.body.finish()
+		}
 		status := rw.finalStatus()
 		if !completed && !rw.wroteHeader && !rw.hijacked {
 			status = http.StatusInternalServerError
