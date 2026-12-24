@@ -591,8 +591,10 @@ func NewStore(o StoreOptions) *MemStore {
 			limit = byMem
 		}
 	}
-	if limit < o.Shards {
-		limit = o.Shards
+	if limit < o.Shards*maxKinds {
+		// Room in every shard for all keys of one client, or they would evict
+		// each other when they fall into the same one.
+		limit = o.Shards * maxKinds
 	}
 	if o.IdleTTL <= 0 {
 		o.IdleTTL = 30 * time.Minute

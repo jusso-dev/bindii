@@ -30,3 +30,19 @@ func TestDistinctCountsAcrossMinute(t *testing.T) {
 		t.Fatalf("the same request scores %v, then %v once one request from the next minute is recorded", before, after)
 	}
 }
+
+// One client's keys must not push each other out, whichever shards they
+// fall into, however small the store.
+func TestSmallestStoreHoldsOneClient(t *testing.T) {
+	for range 200 { // the hash seed differs each time
+		s := NewStore(StoreOptions{})
+		c := client("198.51.100.9", "corr")
+		keys := []Key{{KeyIP, "198.51.100.9"}, {KeyCorrelation, "corr"}, {KeySession, "s"}, {KeyPrefix, "198.51.100.0/24"}}
+		s.Observe(&Event{Time: time.Now(), Client: c, Path: "/"}, keys)
+		for _, k := range keys {
+			if _, ok := s.Get(k); !ok {
+				t.Fatalf("%s key evicted by the client's others", k.Kind)
+			}
+		}
+	}
+}
