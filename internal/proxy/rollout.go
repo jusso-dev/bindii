@@ -419,6 +419,7 @@ func (g *RolloutGate) Apply(rc *RequestContext, a Action) Action {
 				continue
 			}
 			a, outcome = alt, OutcomeEnforced
+			rc.Intended, rc.Waived = alt, asked // so that logs pair this outcome with this action
 			if a.decisionID != 0 {
 				rc.Annotations[annotationDecisionID] = a.decisionID
 			}

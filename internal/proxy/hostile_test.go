@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -21,6 +22,7 @@ import (
 	"golang.org/x/net/http2/hpack"
 
 	"github.com/jusso-dev/bindii/internal/config"
+	"github.com/jusso-dev/bindii/internal/scoring"
 )
 
 // rawRequest sends raw bytes and returns the parsed response.
@@ -369,4 +371,90 @@ func TestEnablingDeceptionByReloadProbes(t *testing.T) {
 	waitFor(t, func() bool {
 		return srv.Deception().Svc.Match(httptest.NewRequest(http.MethodGet, "/.env", nil)) != nil
 	})
+}
+
+// When the gate falls back to a weaker action, the log must not pair the
+// stronger one with "enforced".
+func TestDecisionLogDoesNotClaimAShadowBlockWasEnforced(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("real app")) }))
+	defer up.Close()
+	cfg := deceptionConfig(t, up.URL, config.ModeEnforce)
+	srv, _ := startServer(t, cfg)
+	logBuf := &syncBuf{}
+	cfg.Observability.DecisionsLog = config.DecisionsLog{Enabled: true, Format: "json", File: "stderr", Buffer: 100}
+	obs, err := NewObservabilityService(&cfg, srv, ObservabilityOptions{DecisionLogStderr: logBuf}, quietLog())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.engine.SetStages([]Stage{
+		StageFunc{N: "stored", F: func(context.Context, *RequestContext) (Action, error) {
+			return Action{Kind: ActionBlock, Reason: "stored", Scenario: "acme/new-rule", Shadow: true}, nil
+		}},
+		StageFunc{N: "scoring", F: func(context.Context, *RequestContext) (Action, error) {
+			return Action{Kind: ActionChallenge, Reason: "behaviour_score", Scenario: "bindii/behaviour-score"}, nil
+		}},
+	})
+	code, _ := getAs(t, "http://"+srv.Addrs()[0].String(), "/x", "203.0.113.77", nil)
+	for i := 0; i < 100 && !strings.Contains(logBuf.String(), "acme/new-rule"); i++ {
+		time.Sleep(10 * time.Millisecond) // observers may run after the client has its response
+	}
+	_ = obs.Close(context.Background())
+	found := false
+	for _, line := range strings.Split(strings.TrimSpace(logBuf.String()), "\n") {
+		var rec map[string]any
+		if json.Unmarshal([]byte(line), &rec) != nil || !strings.Contains(line, "acme/new-rule") {
+			continue
+		}
+		found = true
+		if rec["action"] == "block" && rec["outcome"] == OutcomeEnforced {
+			t.Errorf("response was %v, a challenge or the app, but the log says the shadow scenario's block was enforced: %s", code, line)
+		}
+	}
+	if !found {
+		t.Errorf("setup: no record names the shadow scenario: %s", logBuf.String())
+	}
+}
+
+// A long parameter must not crowd out what changes in another.
+func TestFillerParameterDoesNotHideMutations(t *testing.T) {
+	event := func(payload, filler string) *scoring.Event {
+		target := "/api/search?q=" + strings.Repeat("a", 130) + "%27" + payload + "&z=" + filler
+		rc := &RequestContext{Request: httptest.NewRequest(http.MethodGet, target, nil), Annotations: map[string]any{}}
+		return buildEvent(rc, func(*RequestContext) string { return "" })
+	}
+	for name, filler := range map[string]string{"short query (control)": "A", "8 KB filler": strings.Repeat("A", 8<<10)} {
+		a, b := event("UNION,SELECT,password,FROM,users", filler), event("OR,SLEEP(5),AND,benchmark(1,2)", filler)
+		if !scoring.SignaturesDiffer(a.PayloadSig, b.PayloadSig) || a.PayloadHash == b.PayloadHash {
+			t.Errorf("%s: two different payloads have the same fingerprint", name)
+		}
+	}
+}
+
+// A handler that panics after taking over the connection did not answer
+// with a server error.
+func TestPanicAfterHijackIsNotRecordedAs500(t *testing.T) {
+	e := newTestEngine(Settings{})
+	got := make(chan int, 1)
+	e.AddObserver(ObserverFunc(func(rc *RequestContext) { got <- rc.Response.Status }))
+	s := httptest.NewServer(e.Handler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		c, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_, _ = c.Write([]byte("HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\nConnection: Upgrade\r\n\r\n"))
+		_ = c.Close()
+		panic(http.ErrAbortHandler)
+	})))
+	defer s.Close()
+	if resp, err := http.Get(s.URL); err == nil {
+		_ = resp.Body.Close()
+	}
+	select {
+	case st := <-got:
+		if st != http.StatusSwitchingProtocols {
+			t.Errorf("recorded status %d, want 101", st)
+		}
+	case <-time.After(time.Second): // not observed at all before the change
+	}
 }

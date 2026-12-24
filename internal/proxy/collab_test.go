@@ -2,6 +2,8 @@ package proxy
 
 import (
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"path/filepath"
 	"testing"
@@ -23,7 +25,7 @@ func testCollab(t *testing.T) *CollabService {
 	cfg.Allowlist.ASNs = []uint32{64999}
 	_, g, _ := gateEngine(t, cfg, false)
 	cfg.Collab = config.Collab{Enabled: true, ShareSignals: true, Endpoint: "https://collab.example.org/v1", MinScore: 80,
-		NodeKeyFile: filepath.Join(cfg.State.DataDir, "k")}
+		NodeKeyFile: filepath.Join(cfg.State.DataDir, "k"), Privacy: config.Defaults().Collab.Privacy}
 	cl, err := collab.NewClient(CollabOptions(&cfg, "test", nil))
 	if err != nil {
 		t.Fatal(err)
@@ -116,4 +118,31 @@ func TestCollabDisabledByDefault(t *testing.T) {
 	var nilSvc *CollabService
 	nilSvc.Start()
 	nilSvc.Reload(&c)
+}
+
+// Shared paths are redacted as the client sent them. Once decoded, nothing
+// shows which segments carried encoded data, or that one was two; and what
+// the format does not allow would drop the whole signal.
+func TestCollabRedactsEncodedPathSegments(t *testing.T) {
+	for target, want := range map[string]string{
+		"/patients/O%27Brien":            "/patients/{x}",
+		"/share/alice%2Fsalary-2026.xls": "/share/{x}",
+		"/lookup/%28555%29555-0100":      "/lookup/{x}",
+		"/item/1%20OR%201":               "/item/{x}",
+		"/caf%C3%A9/menu":                "/{x}/menu",
+		"/users/me;ssn=078-05-1120/pay":  "/users/{x}/pay",
+		"/users/alice@example.com":       "/users/{x}",
+		"/orders/1234/items":             "/orders/{int}/items",
+	} {
+		s := testCollab(t)
+		s.observe(&RequestContext{ReceivedAt: time.Now(), Request: httptest.NewRequest(http.MethodGet, target, nil),
+			Client:      identity.Client{IP: netip.MustParseAddr("203.0.113.2")},
+			Annotations: map[string]any{AnnotationScoring: scoring.Result{Score: 95}}})
+		b := s.Client.Preview(true)
+		if len(b.Signals) != 1 {
+			t.Errorf("%s: %d signals queued, want 1", target, len(b.Signals))
+		} else if got := b.Signals[0].Path; got != want {
+			t.Errorf("%s is shared as %q, want %q", target, got, want)
+		}
+	}
 }

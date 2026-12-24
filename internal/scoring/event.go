@@ -29,7 +29,6 @@ const (
 	maxPathText      = 32 << 10 // the proxy's header limit: padding cannot hide the end
 	maxQueryText     = 8 << 10
 	maxQueryScan     = 256 << 10 // raw bytes a longer query is sampled from
-	maxParamText     = 128       // of each parameter of a longer query
 	maxBodyText      = 8 << 10
 	maxBodySignature = 4 << 10
 )
@@ -77,7 +76,11 @@ func (ev *Event) SetText(rawPath, rawQuery string, body []byte) {
 	ev.IsAsset = IsAssetPath(ev.Path)
 	q := sampleQuery(rawQuery)
 	ev.QueryKeys = QueryKeys(q)
-	ev.PayloadSig, ev.PayloadHash = Payload(ev.Path, q, body)
+	payload := q
+	if params := pathParams(rawPath); params != "" {
+		payload = params + "&" + q // not part of Path, but a place for payloads
+	}
+	ev.PayloadSig, ev.PayloadHash = Payload(ev.Path, payload, body)
 	ev.Encoding = EncodingIndicators(ev.RawPath, q, body)
 	if len(q) < len(rawQuery) {
 		// The sample cuts parameters short; read the start in full too.
@@ -99,26 +102,29 @@ func RequestPath(u *url.URL) string {
 }
 
 // sampleQuery returns the part of a raw query that is inspected: all of an
-// ordinary query, and the start of each parameter of a very long one.
+// ordinary query, and the start of each parameter of a very long one. The
+// parameters share the space, so a long one cannot crowd out the others.
 func sampleQuery(raw string) string {
 	if len(raw) <= maxQueryText {
 		return raw
 	}
 	raw = raw[:min(len(raw), maxQueryScan)]
-	var b strings.Builder
-	b.Grow(maxQueryText)
-	for n := 0; n < maxTokens; n++ {
+	parts := make([]string, 0, 16)
+	for len(parts) < maxTokens {
 		raw = strings.TrimLeft(raw, "&")
 		if raw == "" {
 			break
 		}
 		var part string
 		part, raw, _ = strings.Cut(raw, "&")
-		part = truncEscaped(part, maxParamText)
-		if b.Len()+len(part)+1 > maxQueryText {
-			break
-		}
-		b.WriteString(part)
+		parts = append(parts, part)
+	}
+	var b strings.Builder
+	b.Grow(maxQueryText)
+	for i, part := range parts {
+		// What short parameters leave goes to the ones after them.
+		share := (maxQueryText-b.Len())/(len(parts)-i) - 1
+		b.WriteString(truncEscaped(part, share))
 		b.WriteByte('&')
 	}
 	return b.String()
@@ -257,22 +263,40 @@ func hasMixedClasses(s string) bool {
 // name: percent-encoding is decoded once, path parameters are dropped,
 // backslashes count as slashes, and empty and dot segments are resolved.
 func CleanPath(p string) string {
+	c, _ := cleanPath(p)
+	return c
+}
+
+// pathParams returns the path parameters CleanPath drops, joined by "&".
+func pathParams(rawPath string) string {
+	if !strings.Contains(rawPath, ";") && !strings.Contains(rawPath, "%3") {
+		return ""
+	}
+	_, params := cleanPath(truncEscaped(rawPath, maxPathText))
+	return params[:min(len(params), maxQueryText)]
+}
+
+func cleanPath(p string) (clean, params string) {
 	if !strings.ContainsAny(p, "%;\\") && !strings.Contains(p, "//") && !strings.Contains(p, "/.") {
-		return p
+		return p, ""
 	}
 	if dec, err := url.PathUnescape(p); err == nil {
 		p = dec
 	}
 	segs := strings.Split(strings.ReplaceAll(p, "\\", "/"), "/")
+	var dropped []string
 	for i, s := range segs {
-		segs[i], _, _ = strings.Cut(s, ";")
+		var rest string
+		if segs[i], rest, _ = strings.Cut(s, ";"); rest != "" {
+			dropped = append(dropped, rest)
+		}
 	}
 	p = strings.Join(segs, "/")
 	c := path.Clean("/" + p)
 	if strings.HasSuffix(p, "/") && c != "/" {
 		c += "/"
 	}
-	return c
+	return c, strings.Join(dropped, "&")
 }
 
 // NormalisePath cleans a path (see CleanPath) and replaces numeric, UUID, long hex and base64-like segments

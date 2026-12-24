@@ -158,8 +158,10 @@ func (s *CollabService) observe(rc *RequestContext) {
 	}
 	ip := rc.Client.IP.String()
 	path := ""
-	if ev, ok := rc.Annotations[annotationEvent].(*scoring.Event); ok {
-		path = ev.Path // normalised, without the query string
+	if rc.Request != nil {
+		// Redacted as sent: once decoded, nothing shows which segments
+		// carried encoded data, or that one was two.
+		path, _ = scoring.NormalisePath(collab.RedactEncoded(scoring.RequestPath(rc.Request.URL)))
 	}
 	s.Client.Report(collab.Observation{IP: ip, ASN: rc.Client.ASN, JA4: rc.Client.JA4, H2: rc.Client.H2Fingerprint,
 		Corr: corrOrEmpty(rc), Path: path, Evidence: collab.EvidenceScoreThreshold, Score: res.Score, ObservedAt: rc.ReceivedAt})

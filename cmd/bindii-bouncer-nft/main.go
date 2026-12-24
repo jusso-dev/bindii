@@ -63,6 +63,7 @@ func run(args []string) int {
 	}
 	log.Info("running", "backend", b.Name(), "api", c.API)
 	cl.Run(ctx)
+	fw.Stop()
 	if !*keep {
 		tctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()

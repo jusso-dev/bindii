@@ -1,6 +1,7 @@
 package scenario
 
 import (
+	"fmt"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -138,5 +139,63 @@ func TestLateEventDoesNotStretchStepWindow(t *testing.T) {
 		if ms := e.Process(ev("192.0.2.77", 140*time.Second, "/x", 500), 0); len(ms) != c.want {
 			t.Errorf("%s: %d matches, want %d", name, len(ms), c.want)
 		}
+	}
+}
+
+// Path parameters are not part of evt.Path, but are a place for payloads
+// (Spring and JAX-RS read them), so mutating one counts.
+func TestMutatedPathParametersAreSeen(t *testing.T) {
+	rep := NewLoader(LoaderOptions{Sources: []Source{{Origin: "bundled", FS: scenarios.Bundled}}}).Load()
+	if len(rep.Errors) > 0 {
+		t.Fatal(rep.Errors)
+	}
+	fires := func(at func(i int) *scoring.Event) bool {
+		e := engineWith(t, rep.Loaded...)
+		for i := range 30 {
+			for _, m := range e.Process(at(i), 0) {
+				if m.Scenario == "bindii/agentic-probe-mutate-retry" {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	payload := func(i int) string { return fmt.Sprintf("%%27UNION-SELECT-%c%c--", 'g'+i%19, 'h'+i%17) }
+	if !fires(func(i int) *scoring.Event {
+		x := ev("192.0.2.1", time.Duration(i)*time.Second, "/api/items", 400)
+		x.PayloadSig = scoring.PayloadSignature(x.Path, "id="+payload(i), nil)
+		return x
+	}) {
+		t.Fatal("control: mutating a query parameter does not match")
+	}
+	if !fires(func(i int) *scoring.Event {
+		x := ev("192.0.2.1", time.Duration(i)*time.Second, "/", 400)
+		x.SetText("/api/items;id="+payload(i), "", nil)
+		return x
+	}) {
+		t.Error("30 mutated payloads in a path parameter do not match agentic-probe-mutate-retry")
+	}
+}
+
+// max_gap runs from the last event of the step before, not from the moment
+// its count was reached.
+func TestContinuedReconKeepsMaxGapOpen(t *testing.T) {
+	e := engineWith(t, mustParse(t, `
+name: t/gap
+type: sequence
+version: 1
+window: 10m
+steps:
+  - {name: recon, filter: "evt.Status == 404", count: 3, window: 10s}
+  - {name: exploit, filter: "evt.Status == 500", max_gap: 20s}
+decision: {action: block, duration: 1h, scope: ip}
+`))
+	n := 0
+	for _, sec := range []int{0, 9, 11, 12, 19} {
+		n += len(run(e, ev("192.0.2.1", time.Duration(sec)*time.Second, "/x", 404)))
+	}
+	n += len(run(e, ev("192.0.2.1", 35*time.Second, "/x", 500)))
+	if n != 1 {
+		t.Errorf("recon until t=19s, exploit at t=35s, max_gap 20s: %d matches, want 1", n)
 	}
 }

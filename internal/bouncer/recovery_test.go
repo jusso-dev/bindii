@@ -234,3 +234,17 @@ func TestUninstallCleansEveryBackend(t *testing.T) {
 		t.Errorf("uninstall succeeded without removing the ipsets; it ran:\n%s", r.all())
 	}
 }
+
+// The sets are removed after Stop, so nothing may write to them any more.
+func TestStoppedFirewallDoesNotRetry(t *testing.T) {
+	b := &memBackend{set: map[netip.Prefix]bool{}, fail: 1}
+	fw := NewFirewall(b, false, quiet)
+	fw.Snapshot([]client.Decision{d(1, "ip", "203.0.113.1", "block", time.Hour)}) // fails, and schedules a retry
+	if fw.timer == nil {
+		t.Fatal("no retry scheduled")
+	}
+	fw.Stop()
+	if fw.timer != nil {
+		t.Fatal("retry still scheduled")
+	}
+}

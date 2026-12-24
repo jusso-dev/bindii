@@ -415,6 +415,9 @@ func (o *ObservabilityService) observe(rc *RequestContext) {
 	if rc.Intended.Reason != "" {
 		ev.Reasons = append(ev.Reasons, rc.Intended.Reason)
 	}
+	if w := rc.Waived; w.Kind.Enforcing() {
+		ev.Reasons = append(ev.Reasons, strings.TrimSpace("waived "+w.Kind.String()+" "+w.Scenario))
+	}
 	if scored {
 		ev.Score = res.Score
 		for i, r := range res.Reasons {

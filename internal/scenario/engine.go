@@ -569,7 +569,15 @@ func (st *scenState) sequence(s *Scenario, g *group, in input, now time.Time) bo
 		g.restart()
 	}
 	step := s.steps[g.step]
-	if ok, err := step.Filter.match(in); err != nil || !ok {
+	if ok, err := step.Filter.match(in); err != nil {
+		return false
+	} else if !ok {
+		if g.step > 0 {
+			// More of the step before: max_gap runs from its last event.
+			if again, err := s.steps[g.step-1].Filter.match(in); err == nil && again && now.After(g.lastStep) {
+				g.lastStep = now
+			}
+		}
 		return false
 	}
 	within := step.Window

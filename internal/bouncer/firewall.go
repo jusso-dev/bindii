@@ -139,8 +139,9 @@ type Firewall struct {
 	applied map[netip.Prefix]time.Time
 	// stale is set when an update failed: what is in the kernel is unknown,
 	// so the next one replaces everything instead of adding to it.
-	stale bool
-	timer *time.Timer
+	stale   bool
+	timer   *time.Timer
+	stopped bool
 }
 
 // firewallRetry is how soon a failed update is tried again.
@@ -294,13 +295,22 @@ func (f *Firewall) armLocked(applied map[netip.Prefix]time.Time) {
 	f.scheduleLocked(max(next.Sub(f.Now())-2*time.Second, time.Second))
 }
 
+// Stop waits for an update under way and makes no more on its own. Call it
+// before removing the backend's sets, which an update would create again.
+func (f *Firewall) Stop() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.stopped = true
+	f.scheduleLocked(0)
+}
+
 // scheduleLocked replaces the timer for the next reconcile; 0 clears it.
 func (f *Firewall) scheduleLocked(in time.Duration) {
 	if f.timer != nil {
 		f.timer.Stop()
 		f.timer = nil
 	}
-	if in <= 0 {
+	if in <= 0 || f.stopped {
 		return
 	}
 	f.timer = time.AfterFunc(in, func() {
@@ -308,7 +318,9 @@ func (f *Firewall) scheduleLocked(in time.Duration) {
 		defer cancel()
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		f.reconcileLocked(ctx)
+		if !f.stopped { // the timer may have fired just before Stop
+			f.reconcileLocked(ctx)
+		}
 	})
 }
 

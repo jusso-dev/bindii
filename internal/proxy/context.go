@@ -88,9 +88,12 @@ type RequestContext struct {
 	Response    *ResponseMeta
 	Annotations map[string]any
 
-	// Intended is the strongest action any stage asked for. Applied is what
-	// was actually done after shadow and fail-mode handling.
+	// Intended is the strongest action any stage asked for, or, when that
+	// was waived, the strongest one that was not (Waived is then the
+	// former). Applied is what was actually done after shadow and fail-mode
+	// handling.
 	Intended Action
+	Waived   Action
 	Applied  Action
 	// The strongest action is not always enforced. When it is waived, the
 	// gate falls back to these, which are waived under fewer and fewer

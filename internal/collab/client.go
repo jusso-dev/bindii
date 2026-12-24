@@ -677,6 +677,19 @@ func redactPath(p string) string {
 	return strings.Join(segs, "/")
 }
 
+// RedactEncoded replaces the segments of an escaped path that a client must
+// apply redactPath's rules to before the path is decoded: those with
+// percent-encoded bytes or path parameters.
+func RedactEncoded(escaped string) string {
+	segs := strings.Split(escaped, "/")
+	for i, seg := range segs {
+		if strings.ContainsAny(seg, "%;\\") {
+			segs[i] = "{x}"
+		}
+	}
+	return strings.Join(segs, "/")
+}
+
 // Close flushes the queue to disk.
 func (c *Client) Close() { c.save() }
 
