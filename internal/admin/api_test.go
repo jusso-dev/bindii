@@ -296,7 +296,7 @@ func TestUIHeadersAuthAndReadOnly(t *testing.T) {
 		t.Fatalf("immediate retry after a failed sign-in: %d", rec.Code)
 	}
 	a.loginFails.mu.Lock()
-	a.loginFails.until = map[string]time.Time{} // a second later
+	a.loginFails.hosts = map[string]failState{} // a second later
 	a.loginFails.mu.Unlock()
 	req = httptest.NewRequest(http.MethodPost, "/ui/login", strings.NewReader(url.Values{"token": {token}}.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -583,4 +583,44 @@ func TestStreamOutlivesWriteTimeout(t *testing.T) {
 		}
 	}
 	t.Fatalf("stream ended before the late event (scanner: %v)", sc.Err())
+}
+
+func TestBearerGuessingIsLimited(t *testing.T) {
+	_, _, mux, _ := setup(t, true)
+	for range 1000 {
+		if w := do(t, mux, "GET", "/admin/v1/status", "wrong-token-wrong-token", nil); w.Code == http.StatusTooManyRequests {
+			// Mutating routes share the limit, and nothing is compared.
+			if w := do(t, mux, "POST", "/admin/v1/scenarios/reload", token, nil); w.Code != http.StatusTooManyRequests {
+				t.Fatalf("a limited address was answered: %d", w.Code)
+			}
+			return
+		}
+	}
+	t.Fatal("1000 wrong admin tokens in a row from one address were all checked")
+}
+
+// Closing must not remove a socket another daemon has put at the path.
+func TestCloseKeepsForeignSocket(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "bdh-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	path := filepath.Join(dir, "a.sock")
+	old, err := ListenSocket(context.Background(), path, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(path) // a tmp cleaner, or an operator following the error text
+	cur, err := ListenSocket(context.Background(), path, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cur.Close() }()
+	_ = old.Close()
+	c, err := net.Dial("unix", path)
+	if err != nil {
+		t.Fatalf("the running daemon's socket is gone: %v", err)
+	}
+	_ = c.Close()
 }

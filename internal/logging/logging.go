@@ -201,9 +201,22 @@ func (l *ErrorLimiter) Allow(key string) bool {
 	if last, ok := l.last[key]; ok && t.Sub(last) < l.interval {
 		return false
 	}
+	if len(l.last) >= maxLimiterKeys {
+		// Keys can come from clients (their addresses): keep them bounded.
+		for k, last := range l.last {
+			if t.Sub(last) >= l.interval {
+				delete(l.last, k)
+			}
+		}
+		if len(l.last) >= maxLimiterKeys {
+			return false
+		}
+	}
 	l.last[key] = t
 	return true
 }
+
+const maxLimiterKeys = 1000
 
 type nopCloser struct{}
 

@@ -134,8 +134,9 @@ func buildComponents(prov config.Provider, logger *slog.Logger, info BuildInfo) 
 	if cfg.Observability.Metrics.Enabled {
 		admin.Handle("GET /metrics", observe.Default.Handler())
 	}
-	if api := proxySrv.DecisionAPI(); api != nil {
-		api.Register(admin)
+	decisions := proxySrv.NewDecisionAPI()
+	if decisions != nil {
+		decisions.Register(admin)
 	}
 	admin.HandleFunc("GET /version", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -166,6 +167,9 @@ func buildComponents(prov config.Provider, logger *slog.Logger, info BuildInfo) 
 
 	adminSrv := newHTTPServer(cfg.Server.AdminListen, admin, logger, "admin")
 	adminSrv.RegisterOnShutdown(api.Shutdown)
+	if decisions != nil {
+		adminSrv.RegisterOnShutdown(decisions.Shutdown)
+	}
 	if cfg.Admin.TLS.Enabled() {
 		cert, err := tls.LoadX509KeyPair(cfg.Admin.TLS.CertFile, cfg.Admin.TLS.KeyFile)
 		if err != nil {

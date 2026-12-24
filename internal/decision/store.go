@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"slices"
 	"sort"
 	"strconv"
 	"sync"
@@ -37,6 +38,12 @@ type Store struct {
 	// are marked Exempt: still enforced at L7, where the gate applies the
 	// allowlist per request, but withheld from bouncers.
 	exempt atomic.Pointer[ExemptFunc]
+	// adding is held for reading while a decision's exemption is computed
+	// and stored, and reexempt while the stored ones are recomputed, so
+	// that a verdict from before an allowlist change never overwrites one
+	// from after it. Both are taken before mu.
+	adding   sync.RWMutex
+	reexempt sync.Mutex
 
 	mu      sync.RWMutex
 	byID    map[int64]*entry
@@ -191,7 +198,14 @@ type Persister interface {
 // always older than any cursor of the current one: a bouncer reconnecting
 // after a Bindii restart is told to resynchronise instead of skipping
 // changes, however far the persisted state lagged.
-const cursorBits = 40
+//
+// Cursors are numbers in a public JSON API, and many parsers read those as
+// doubles, so they must stay below 2^53: 17 billion changes in each of half
+// a million runs.
+const (
+	cursorBits  = 34
+	maxBootBits = 53 - cursorBits
+)
 
 // Options configure a store.
 type Options struct {
@@ -374,17 +388,25 @@ func (s *Store) add(_ context.Context, d Decision) (Decision, bool, error) {
 	if err := Normalise(&d); err != nil {
 		return Decision{}, false, err
 	}
+	s.adding.RLock()
+	defer s.adding.RUnlock()
 	d.Exempt, d.Except = false, nil
 	if f := s.exempt.Load(); f != nil {
 		d.Exempt, d.Except = exemption(*f, d)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if cur, ok := s.byKey[KeyOf(d)]; ok {
+	cur, ok := s.byKey[KeyOf(d)]
+	if ok && !cur.d.ExpiresAt.After(s.now()) {
+		s.expireLocked(cur) // not swept yet: there is nothing left to extend
+		ok = false
+	}
+	if ok {
 		c := cur.d
 		changed := false
 		if c.Shadow && !d.Shadow {
-			c.Shadow, c.Reason, c.Scenario, c.Origin = false, d.Reason, d.Scenario, d.Origin
+			// What was enforced for nobody has no lifetime to keep.
+			c.Shadow, c.Reason, c.Scenario, c.Origin, c.ExpiresAt = false, d.Reason, d.Scenario, d.Origin, d.ExpiresAt
 			changed = true
 		}
 		if d.Origin == OriginManual && c.Origin != OriginManual {
@@ -618,6 +640,7 @@ func (s *Store) Reexempt() int {
 	if f == nil {
 		return 0
 	}
+	defer s.beginReexempt()()
 	s.mu.RLock()
 	snap := make([]Decision, 0, len(s.byID))
 	for _, e := range s.byID {
@@ -636,6 +659,7 @@ func (s *Store) ReexemptAddr(ip netip.Addr) int {
 		return 0
 	}
 	ip = ip.Unmap()
+	defer s.beginReexempt()()
 	s.mu.RLock()
 	var cand []Decision
 	for _, e := range s.byValue[scopeValue{ScopeIP, ip.String()}] {
@@ -654,6 +678,16 @@ func (s *Store) ReexemptAddr(ip netip.Addr) int {
 	}
 	s.mu.RUnlock()
 	return s.applyExemption(*f, cand)
+}
+
+// beginReexempt keeps re-evaluations apart and waits for adds that may have
+// asked the allowlist before it changed. The caller runs what it returns
+// when done.
+func (s *Store) beginReexempt() (end func()) {
+	s.reexempt.Lock()
+	s.adding.Lock()
+	s.adding.Unlock() //nolint:staticcheck // a barrier, not a critical section
+	return s.reexempt.Unlock
 }
 
 func (s *Store) applyExemption(f ExemptFunc, cand []Decision) int {
@@ -712,6 +746,12 @@ func (s *Store) Get(id int64) (Decision, bool) {
 	return e.d, true
 }
 
+func (s *Store) expireLocked(e *entry) {
+	s.removeLocked(e)
+	s.recordLocked(e.d, true)
+	s.noteRemovedLocked(e.d, "expired")
+}
+
 // Sweep removes expired decisions and records delete deltas. It returns
 // the number removed.
 func (s *Store) Sweep() int {
@@ -722,10 +762,7 @@ func (s *Store) Sweep() int {
 	for t := range s.tiers {
 		h := &s.tiers[t]
 		for h.Len() > 0 && !(*h)[0].d.ExpiresAt.After(now) {
-			e := (*h)[0]
-			s.removeLocked(e)
-			s.recordLocked(e.d, true)
-			s.noteRemovedLocked(e.d, "expired")
+			s.expireLocked((*h)[0])
 			n++
 		}
 	}
@@ -762,17 +799,17 @@ func (s *Store) LookupAt(c identity.Client, session string, now time.Time) (Deci
 // example challenge decisions for a client holding a valid pass, so a
 // lower-priority block still applies).
 func (s *Store) LookupWithout(c identity.Client, session string, now time.Time, skip string) (Decision, bool) {
-	best, _, ok := s.Match(c, session, now, skip)
+	best, _, ok := s.Match(c, session, now, Skip{Action: skip})
 	return best, ok
 }
 
 // Match is LookupWithout that also returns the strongest enforce_in_shadow
 // decision when a stronger one without the flag outranks it. Where that one
 // is waived (shadow mode, an allowlisted client), the returned one is not.
-func (s *Store) Match(c identity.Client, session string, now time.Time, skip string) (best Decision, always *Decision, found bool) {
+func (s *Store) Match(c identity.Client, session string, now time.Time, skip Skip) (best Decision, always *Decision, found bool) {
 	consider := func(list []*entry) {
 		for _, e := range list {
-			if !e.d.ExpiresAt.After(now) || (skip != "" && e.d.Action == skip) {
+			if !e.d.ExpiresAt.After(now) || skip.match(&e.d) {
 				continue
 			}
 			if !found || Priority(e.d, best) {
@@ -784,7 +821,7 @@ func (s *Store) Match(c identity.Client, session string, now time.Time, skip str
 			}
 		}
 	}
-	ip := c.IP.Unmap()
+	ip := c.IP.Unmap().WithZone("")
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if len(s.byID) == 0 {
@@ -939,18 +976,21 @@ func (s *Store) changesLocked(since int64, f Filter, limit int) (Delta, error) {
 	if since > s.cursor || (since < s.oldestLocked()-1 && since != s.cursor) {
 		return Delta{}, ErrCursorExpired
 	}
-	d := Delta{Cursor: since}
-	if since == s.cursor {
-		return d, nil
+	end := s.cursor
+	if limit > 0 {
+		end = min(end, since+int64(limit))
 	}
-	n := 0
-	for cur := since + 1; cur <= s.cursor; cur++ {
-		if limit > 0 && n >= limit {
-			break
-		}
+	d := Delta{Cursor: end}
+	// Walk backwards and keep the last change of each decision: clients
+	// apply a delta's deletions before its additions, so one that was added
+	// and then deleted must not appear in both.
+	seen := make(map[int64]bool)
+	for cur := end; cur > since; cur-- {
 		c := s.at(cur)
-		d.Cursor = c.cursor
-		n++
+		if seen[c.d.ID] {
+			continue
+		}
+		seen[c.d.ID] = true
 		if len(f.Scopes) > 0 && !containsScope(f.Scopes, c.d.Scope) {
 			continue
 		}
@@ -964,6 +1004,8 @@ func (s *Store) changesLocked(since int64, f Filter, limit int) (Delta, error) {
 		}
 		d.New = append(d.New, c.d)
 	}
+	slices.Reverse(d.New)
+	slices.Reverse(d.Deleted)
 	return d, nil
 }
 

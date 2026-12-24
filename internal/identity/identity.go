@@ -46,7 +46,7 @@ func FromRemoteAddr(remoteAddr string) Client {
 	if err != nil {
 		return Client{}
 	}
-	ip := ap.Addr().Unmap()
+	ip := plainAddr(ap.Addr())
 	return Client{IP: ip, IPSource: SourceRemoteAddr, Prefix: DefaultPrefix(ip)}
 }
 
@@ -73,3 +73,8 @@ func truncate(s string, n int) string {
 	}
 	return s[:n]
 }
+
+// plainAddr returns the address decisions and allowlists are written for:
+// IPv4 rather than IPv4-mapped IPv6, and without the zone the kernel adds
+// to link-local peers (fe80::1%eth0).
+func plainAddr(a netip.Addr) netip.Addr { return a.Unmap().WithZone("") }

@@ -36,9 +36,9 @@ func (r *DecisionRecord) action() Action {
 // DecisionBackend stores decisions and answers lookups on the hot path.
 type DecisionBackend interface {
 	Put(d DecisionRecord)
-	Lookup(c identity.Client, session string, now time.Time) (DecisionRecord, bool)
-	// LookupWithout ignores decisions with the given action.
-	LookupWithout(c identity.Client, session string, now time.Time, skip ActionKind) (DecisionRecord, bool)
+	// Lookup returns the decision that applies to a client, leaving out
+	// those that match skip.
+	Lookup(c identity.Client, session string, now time.Time, skip decision.Skip) (DecisionRecord, bool)
 }
 
 // StoreBackend adapts the decision store to the pipeline.
@@ -104,18 +104,9 @@ func (b *StoreBackend) Put(r DecisionRecord) {
 	})
 }
 
-// Lookup returns the highest-priority active decision for the client.
-func (b *StoreBackend) Lookup(c identity.Client, session string, now time.Time) (DecisionRecord, bool) {
-	return b.LookupWithout(c, session, now, ActionAllow)
-}
-
-// LookupWithout implements DecisionBackend.
-func (b *StoreBackend) LookupWithout(c identity.Client, session string, now time.Time, skip ActionKind) (DecisionRecord, bool) {
-	sk := ""
-	if skip != ActionAllow {
-		sk = skip.String()
-	}
-	d, always, ok := b.Store.Match(c, session, now, sk)
+// Lookup implements DecisionBackend.
+func (b *StoreBackend) Lookup(c identity.Client, session string, now time.Time, skip decision.Skip) (DecisionRecord, bool) {
+	d, always, ok := b.Store.Match(c, session, now, skip)
 	if !ok {
 		return DecisionRecord{}, false
 	}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	mrand "math/rand/v2"
 	"os"
 	"path/filepath"
 	"strings"
@@ -67,6 +68,7 @@ type DB struct {
 	done    chan struct{}
 	stop    context.CancelFunc
 	failed  atomic.Uint64
+	last    error // of the final flush; read after done is closed
 }
 
 // OpenDB opens (creating if needed) the database in dataDir with mode 0600.
@@ -117,18 +119,22 @@ func (d *DB) NextBoot() (int64, error) {
 		return 0, err
 	}
 	defer func() { _, _ = d.db.ExecContext(ctx, `PRAGMA synchronous = NORMAL`) }()
-	if _, err := d.db.ExecContext(ctx, `INSERT INTO meta (k, v) VALUES ('boot', 1) ON CONFLICT(k) DO UPDATE SET v = v + 1`); err != nil {
+	// A new database starts at a random number. If it always started at 1,
+	// a cursor from a lost database's first boot would look valid here.
+	first := 1 + mrand.Int64N(1<<(maxBootBits-1)) // #nosec G404 -- avoids collisions, not guessing
+	if _, err := d.db.ExecContext(ctx, `INSERT INTO meta (k, v) VALUES ('boot', ?) ON CONFLICT(k) DO UPDATE SET v = v + 1`, first); err != nil {
 		return 0, err
 	}
 	var b int64
 	err := d.db.QueryRowContext(ctx, `SELECT v FROM meta WHERE k = 'boot'`).Scan(&b)
-	if b >= 1<<(63-cursorBits) {
+	if b >= 1<<maxBootBits {
 		return 0, errors.New("boot counter exhausted")
 	}
 	return b, err
 }
 
-// Load returns active decisions and the next decision ID.
+// Load returns active decisions and the next decision ID, and deletes the
+// rows of decisions that expired while nothing was running to sweep them.
 func (d *DB) Load(now time.Time) (decs []Decision, nextID int64, err error) {
 	rows, err := d.db.QueryContext(context.Background(), `SELECT id, scope, value, action, scenario, reason, origin, shadow, enforce_in_shadow, exempt, except_nets, created_at, expires_at
 		FROM decisions WHERE expires_at > ? ORDER BY id`, now.UnixNano())
@@ -151,9 +157,13 @@ func (d *DB) Load(now time.Time) (decs []Decision, nextID int64, err error) {
 			x.Except = strings.Split(except, ",")
 		}
 		x.CreatedAt, x.ExpiresAt = time.Unix(0, c), time.Unix(0, e)
+		exp := x.ExpiresAt
 		if Normalise(&x) != nil {
 			continue
 		}
+		// Normalise limits the lifetime from creation, but renewing a
+		// decision keeps its creation time.
+		x.ExpiresAt = exp
 		decs = append(decs, x)
 	}
 	if err := rows.Err(); err != nil {
@@ -163,6 +173,10 @@ func (d *DB) Load(now time.Time) (decs []Decision, nextID int64, err error) {
 	var storedNext int64
 	if d.db.QueryRowContext(context.Background(), `SELECT v FROM meta WHERE k = 'next_id'`).Scan(&storedNext) == nil && storedNext > nextID {
 		nextID = storedNext
+	}
+	_ = rows.Close() // the only connection
+	if _, err := d.db.ExecContext(context.Background(), `DELETE FROM decisions WHERE expires_at <= ?`, now.UnixNano()); err != nil {
+		d.log.Warn("could not delete expired decisions", "error", err.Error())
 	}
 	return decs, nextID, nil
 }
@@ -197,14 +211,14 @@ func (d *DB) writer(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
-			d.flush()
+			d.last = d.flush()
 			return
 		case <-d.wake:
 		}
-		d.flush()
+		_ = d.flush() // logged, and retried
 		select {
 		case <-ctx.Done():
-			d.flush()
+			d.last = d.flush()
 			return
 		case <-time.After(200 * time.Millisecond):
 		}
@@ -214,16 +228,17 @@ func (d *DB) writer(ctx context.Context) {
 // Failed returns the number of failed flushes.
 func (d *DB) Failed() uint64 { return d.failed.Load() }
 
-func (d *DB) flush() {
+func (d *DB) flush() error {
 	d.mu.Lock()
 	if len(d.pending) == 0 {
 		d.mu.Unlock()
-		return
+		return nil
 	}
 	batch := d.pending
 	d.pending = map[int64]*Decision{}
 	d.mu.Unlock()
-	if err := d.write(batch); err != nil {
+	err := d.write(batch)
+	if err != nil {
 		d.failed.Add(1)
 		d.log.Error("persisting decisions failed; changes are kept in memory and retried", "error", err.Error())
 		// Requeue what has not been superseded since.
@@ -237,6 +252,7 @@ func (d *DB) flush() {
 		// Retry after a pause even if nothing else changes.
 		time.AfterFunc(5*time.Second, d.kick)
 	}
+	return err
 }
 
 func (d *DB) write(batch map[int64]*Decision) error {
@@ -280,7 +296,8 @@ func b2i(b bool) int {
 	return 0
 }
 
-// Close flushes pending writes and closes the database.
+// Close flushes pending writes and closes the database. It returns an
+// error if some could not be written.
 func (d *DB) Close(ctx context.Context) error {
 	d.stop()
 	select {
@@ -288,5 +305,8 @@ func (d *DB) Close(ctx context.Context) error {
 	case <-ctx.Done():
 		return errors.Join(ctx.Err(), d.db.Close())
 	}
-	return d.db.Close()
+	if d.last != nil {
+		d.last = fmt.Errorf("decision changes were not saved: %w", d.last)
+	}
+	return errors.Join(d.last, d.db.Close())
 }

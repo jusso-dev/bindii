@@ -645,7 +645,7 @@ func (f *FeedService) ScenarioStaged(scenario string) bool {
 
 // FeedReasonPrefix starts the reason of every decision a feed scenario
 // makes, followed by the source name.
-const FeedReasonPrefix = "feed scenario "
+const FeedReasonPrefix = decision.FeedReasonPrefix
 
 // SourceOfFile returns the feed source a mirrored scenario file belongs
 // to, or "".

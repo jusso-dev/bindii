@@ -247,7 +247,7 @@ func accept(ln net.Listener, opts CaptureOptions, tlsLayer bool) (net.Conn, erro
 	}
 	ci := &ConnInfo{debugCapture: opts.DebugCapture, PeerSource: SourceRemoteAddr}
 	if ap, err := netip.ParseAddrPort(c.RemoteAddr().String()); err == nil {
-		ci.Peer = ap.Addr().Unmap()
+		ci.Peer = plainAddr(ap.Addr())
 		ci.TCPPeer = ci.Peer
 	}
 	rc := &recordConn{Conn: c, r: bufio.NewReaderSize(c, 512), ci: ci, tlsLayer: tlsLayer, opts: opts}
@@ -305,7 +305,7 @@ func (c *recordConn) readProxy() error {
 		return err
 	}
 	if src.IsValid() {
-		c.ci.setPeer(src.Unmap(), SourceProxyProtocol)
+		c.ci.setPeer(plainAddr(src), SourceProxyProtocol)
 	}
 	return nil
 }

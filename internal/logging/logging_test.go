@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -110,5 +111,25 @@ func TestSetupFile(t *testing.T) {
 	}
 	if _, _, err := Setup(Options{Level: "nope"}); err == nil {
 		t.Fatal("bad level accepted")
+	}
+}
+
+// Keys can be client addresses, so their number must be bounded.
+func TestErrorLimiterIsBounded(t *testing.T) {
+	l := NewErrorLimiter(time.Minute)
+	now := time.Unix(0, 0)
+	l.now = func() time.Time { return now }
+	allowed := 0
+	for i := range 5 * maxLimiterKeys {
+		if l.Allow(strconv.Itoa(i)) {
+			allowed++
+		}
+	}
+	if allowed != maxLimiterKeys || len(l.last) != maxLimiterKeys {
+		t.Fatalf("%d allowed, %d keys", allowed, len(l.last))
+	}
+	now = now.Add(time.Minute)
+	if !l.Allow("new") || len(l.last) != 1 {
+		t.Fatalf("old keys not dropped: %d", len(l.last))
 	}
 }

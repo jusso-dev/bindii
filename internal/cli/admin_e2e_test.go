@@ -313,3 +313,50 @@ func keys(m map[string][]byte) []string {
 	}
 	return out
 }
+
+func TestBouncerStreamDoesNotBlockShutdown(t *testing.T) {
+	dir := t.TempDir()
+	adminAddr := freePort(t)
+	cfg := filepath.Join(dir, "bindii.yaml")
+	body := fmt.Sprintf("server:\n  listen: %q\n  admin_listen: %q\n  shutdown_timeout: 6s\nupstream:\n  url: \"http://%s\"\nstate:\n  data_dir: %q\nadmin:\n  socket: \"\"\n",
+		freePort(t), adminAddr, freePort(t), filepath.Join(dir, "data"))
+	if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, key, errOut := run("--config", cfg, "bouncers", "add", "fw")
+	i := strings.Index(key, "bdk_")
+	if i < 0 {
+		t.Fatalf("no key: %q %q", key, errOut)
+	}
+	key = strings.Fields(key[i:])[0]
+	cmd := exec.Command(os.Args[0], "serve", "--config", cfg) // #nosec G204 -- test binary
+	cmd.Env = append(os.Environ(), "TEST_BINDII_AS_BINARY=1")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill() }()
+	var resp *http.Response
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		req, _ := http.NewRequest("GET", "http://"+adminAddr+"/v1/decisions/stream?startup=true", http.NoBody)
+		req.Header.Set("Authorization", "Bearer "+key)
+		var err error
+		if resp, err = http.DefaultClient.Do(req); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("serve did not start: %s", stderr.String())
+		}
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("stream: %s", resp.Status)
+	}
+	start := time.Now()
+	_ = cmd.Process.Signal(syscall.SIGTERM)
+	err := cmd.Wait()
+	if d := time.Since(start); err != nil || d > 3*time.Second {
+		t.Fatalf("with one bouncer connected, stopping took %v and ended with: %v", d.Round(100*time.Millisecond), err)
+	}
+}

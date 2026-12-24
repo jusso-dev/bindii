@@ -243,8 +243,10 @@ func (s *Server) openDecisions(cfg *config.Config, log *slog.Logger) error {
 	return nil
 }
 
-// DecisionAPI returns the Decision API, or nil when disabled.
-func (s *Server) DecisionAPI() *decision.API {
+// NewDecisionAPI returns a Decision API over this server's decisions, or nil
+// when it is off. Each call returns a new one, with its own tokens, streams
+// and Shutdown.
+func (s *Server) NewDecisionAPI() *decision.API {
 	cfg := s.prov.Current().Config()
 	if !cfg.DecisionAPI.Enabled {
 		return nil

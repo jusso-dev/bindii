@@ -103,18 +103,26 @@ func ListenSocket(ctx context.Context, path, group string) (net.Listener, error)
 	if err := os.Rename(tpath, path); err != nil {
 		return fail(err)
 	}
-	return &socketListener{UnixListener: ul, path: path}, nil
+	own, err := os.Lstat(path)
+	if err != nil {
+		return fail(err)
+	}
+	return &socketListener{UnixListener: ul, path: path, own: own}, nil
 }
 
-// socketListener removes the socket file when closed.
+// socketListener removes the socket file when closed, unless another
+// process has put its own socket there since.
 type socketListener struct {
 	*net.UnixListener
 	path string
+	own  os.FileInfo
 }
 
 func (l *socketListener) Close() error {
 	err := l.UnixListener.Close()
-	_ = os.Remove(l.path)
+	if cur, serr := os.Lstat(l.path); serr == nil && os.SameFile(cur, l.own) {
+		_ = os.Remove(l.path)
+	}
 	return err
 }
 

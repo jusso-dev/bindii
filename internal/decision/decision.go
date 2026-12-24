@@ -212,10 +212,41 @@ type Key struct {
 	Scope  Scope
 	Value  string
 	Action string
+	Source string // what can withdraw the decision, when not the store alone
 }
 
-// KeyOf returns d's deduplication key.
-func KeyOf(d Decision) Key { return Key{d.Scope, d.Value, d.Action} }
+// FeedReasonPrefix starts the reason of every decision a feed's scenario
+// makes, followed by the feed's name.
+const FeedReasonPrefix = "feed scenario "
+
+// KeyOf returns d's deduplication key. Decisions that can be withdrawn on
+// their own have their own key: a feed drops what it no longer lists, and
+// switching deception off releases decoy decisions. Merged with others, they
+// would take a decision away that something else still asks for, or leave
+// one behind that nothing does.
+func KeyOf(d Decision) Key {
+	k := Key{Scope: d.Scope, Value: d.Value, Action: d.Action}
+	switch d.Origin {
+	case OriginDecoy:
+		k.Source = d.Origin
+	case OriginFeed, OriginCollab:
+		k.Source = d.Origin + "|" + d.Scenario
+		if strings.HasPrefix(d.Reason, FeedReasonPrefix) {
+			k.Source += "|" + d.Reason // two feeds can ship a scenario of one name
+		}
+	}
+	return k
+}
+
+// Skip leaves decisions out of a lookup.
+type Skip struct {
+	Action string
+	Origin string
+}
+
+func (k Skip) match(d *Decision) bool {
+	return k.Action != "" && d.Action == k.Action || k.Origin != "" && d.Origin == k.Origin
+}
 
 // Delta is one change in the decision stream.
 type Delta struct {

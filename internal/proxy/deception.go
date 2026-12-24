@@ -469,13 +469,20 @@ func (s *deceptionStage) Process(_ context.Context, rc *RequestContext) (Action,
 	var shadowRec *DecisionRecord
 	// Disabling deception releases decoy and canary decisions; scenario and
 	// other decisions still apply.
-	rec, ok := d.Decisions().Lookup(rc.Client, session, rc.ReceivedAt)
+	// They are left out of the lookup, not ignored after it, or they would
+	// hide weaker decisions that do apply.
+	var skip decision.Skip
+	if !enabled {
+		skip.Origin = decision.OriginDecoy
+	}
+	rec, ok := d.Decisions().Lookup(rc.Client, session, rc.ReceivedAt, skip)
 	if ok && rec.Action == ActionChallenge && !rec.Shadow {
 		if c := d.chal.Load(); c != nil && c.Passed(r, rc.Client) {
 			// A solved challenge satisfies challenge decisions only: look
 			// again without them, so a block or tarpit still applies.
 			rc.Annotations[annotationChallengePassed] = true
-			rec, ok = d.Decisions().LookupWithout(rc.Client, session, rc.ReceivedAt, ActionChallenge)
+			skip.Action = ActionChallenge.String()
+			rec, ok = d.Decisions().Lookup(rc.Client, session, rc.ReceivedAt, skip)
 		}
 	}
 	if ok && rec.Action == ActionLog && !rec.Shadow {
@@ -483,7 +490,7 @@ func (s *deceptionStage) Process(_ context.Context, rc *RequestContext) (Action,
 		rc.Annotations[annotationDecisionID] = rec.ID
 		rc.Annotations[annotationDecisionLog] = rec.Scenario
 	}
-	if ok && rec.Action > ActionLog && (enabled || rec.Origin != "decoy") {
+	if ok && rec.Action > ActionLog {
 		if !rec.Shadow {
 			rc.Annotations[annotationDecisionID] = rec.ID
 			if rec.Always != nil {

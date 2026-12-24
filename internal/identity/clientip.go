@@ -31,7 +31,7 @@ func ClientIP(peer netip.Addr, peerSource string, h http.Header, trusted []netip
 // header through untouched, so trusting Forwarded there would let any
 // client choose its own address.
 func ClientIPFrom(peer netip.Addr, peerSource string, h http.Header, trusted []netip.Prefix, order []string) (netip.Addr, string) {
-	peer = peer.Unmap()
+	peer = plainAddr(peer)
 	if !inPrefixes(peer, trusted) {
 		return peer, peerSource
 	}
@@ -131,11 +131,11 @@ func parseHop(s string) (netip.Addr, bool) {
 		return netip.Addr{}, false
 	}
 	if ap, err := netip.ParseAddrPort(s); err == nil {
-		return ap.Addr().Unmap(), true
+		return plainAddr(ap.Addr()), true
 	}
 	s = strings.TrimSuffix(strings.TrimPrefix(s, "["), "]")
 	if a, err := netip.ParseAddr(s); err == nil {
-		return a.Unmap(), true
+		return plainAddr(a), true
 	}
 	return netip.Addr{}, false
 }

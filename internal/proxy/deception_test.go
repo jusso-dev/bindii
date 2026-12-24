@@ -116,7 +116,7 @@ func TestDecoyInShadowMode(t *testing.T) {
 	srv.reload(&cfg)
 	srv.Engine().Apply(SettingsFromConfig(&cfg))
 	srv.Scoring().Apply(&cfg)
-	rec, ok := srv.Deception().Decisions().Lookup(clientFor("203.0.113.11"), "", time.Now())
+	rec, ok := srv.Deception().Decisions().Lookup(clientFor("203.0.113.11"), "", time.Now(), decision.Skip{})
 	if !ok || !rec.Shadow {
 		t.Fatalf("decoy hit in shadow mode created %+v", rec)
 	}
@@ -332,7 +332,7 @@ func TestEnforcingDecisionOutranksShadow(t *testing.T) {
 	now := time.Now()
 	l.Put(DecisionRecord{Key: scoring.Key{Kind: scoring.KeyIP, Val: "203.0.113.32"}, Action: ActionBlock, Origin: "decoy", Shadow: true, Expires: now.Add(time.Hour)})
 	l.Put(DecisionRecord{Key: scoring.Key{Kind: scoring.KeyCorrelation, Val: "k1"}, Action: ActionTarpit, Origin: "decoy", Expires: now.Add(time.Hour)})
-	rec, ok := l.Lookup(c, "", now)
+	rec, ok := l.Lookup(c, "", now, decision.Skip{})
 	if !ok || rec.Shadow || rec.Action != ActionTarpit {
 		t.Fatalf("got %+v", rec)
 	}
@@ -391,7 +391,7 @@ func TestCorrelationDecisionCapped(t *testing.T) {
 			c.CorrelationKey = d.Value
 		}
 	}
-	rec, ok := srv.Deception().Decisions().Lookup(c, "", time.Now())
+	rec, ok := srv.Deception().Decisions().Lookup(c, "", time.Now(), decision.Skip{})
 	if !ok || rec.Action != ActionTarpit || time.Until(rec.Expires) > time.Hour+time.Minute {
 		t.Fatalf("correlation-only decision not capped: %+v", rec)
 	}

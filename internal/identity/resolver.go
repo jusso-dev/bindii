@@ -70,7 +70,7 @@ func (r *Resolver) Resolve(req *http.Request) Client {
 	}
 	if !peer.IsValid() {
 		if ap, err := netip.ParseAddrPort(req.RemoteAddr); err == nil {
-			peer, peerSrc = ap.Addr().Unmap(), SourceRemoteAddr
+			peer, peerSrc = plainAddr(ap.Addr()), SourceRemoteAddr
 		}
 	}
 	if !tcpPeer.IsValid() {

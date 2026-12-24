@@ -43,6 +43,9 @@ type API struct {
 	tokens  *tokenSigner
 	streams atomic.Int64
 	elim    *logging.ErrorLimiter
+	// running ends on Shutdown.
+	running context.Context
+	stop    context.CancelFunc
 }
 
 // NewAPI returns the API handler set.
@@ -59,9 +62,14 @@ func NewAPI(o APIOptions) *API {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	return &API{o: o, log: o.Log.With("component", "decision-api"), limiter: newAuthLimiter(o.Now),
+	running, stop := context.WithCancel(context.Background())
+	return &API{o: o, running: running, stop: stop, log: o.Log.With("component", "decision-api"), limiter: newAuthLimiter(o.Now),
 		tokens: newTokenSigner(), elim: logging.NewErrorLimiter(10 * time.Second)}
 }
+
+// Shutdown ends every stream, so that the HTTP server can stop. Clients
+// reconnect and resume from their cursor.
+func (a *API) Shutdown() { a.stop() }
 
 // Register adds the API routes to mux.
 func (a *API) Register(mux *http.ServeMux) {
@@ -161,8 +169,13 @@ func (a *API) reject(w http.ResponseWriter, ip string) bool {
 	return true
 }
 
-// token exchanges a bouncer key for a short-lived token (15 minutes).
+// token exchanges a bouncer key for a short-lived token (15 minutes). A
+// token cannot be exchanged for another, or a leaked one would never end.
 func (a *API) token(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer "+tokenPrefix) {
+		writeErr(w, http.StatusForbidden, "a token cannot be exchanged: use the bouncer key")
+		return
+	}
 	a.auth(PermRead, func(w http.ResponseWriter, r *http.Request) {
 		b := actor(r)
 		exp := a.o.Now().Add(15 * time.Minute)
@@ -217,8 +230,7 @@ func (a *API) list(w http.ResponseWriter, r *http.Request) {
 // stream sends deltas as server-sent events. The event id is the cursor,
 // so a client reconnecting with Last-Event-ID resumes where it left off.
 func (a *API) stream(w http.ResponseWriter, r *http.Request) {
-	fl, ok := w.(http.Flusher)
-	if !ok {
+	if _, ok := w.(http.Flusher); !ok {
 		writeErr(w, http.StatusInternalServerError, "streaming unsupported")
 		return
 	}
@@ -263,13 +275,31 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) {
 	h.Set("Cache-Control", "no-store")
 	h.Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
+	// A client that stops reading must not hold its stream for ever, nor
+	// keep the check for a revoked key below from running. The deadline
+	// covers one piece at a time, so a slow client can take a large
+	// snapshot as long as it keeps reading.
+	rcw := http.NewResponseController(w)
+	defer func() { _ = rcw.SetWriteDeadline(time.Time{}) }()
+	// On shutdown, a write that is waiting for the client gives up at once.
+	defer context.AfterFunc(a.running, func() { _ = rcw.SetWriteDeadline(time.Now()) })()
+	write := func(b []byte) error {
+		for len(b) > 0 {
+			n := min(len(b), 64<<10)
+			_ = rcw.SetWriteDeadline(time.Now().Add(2 * a.o.Keepalive)) // unsupported in tests with a recorder
+			if err := a.running.Err(); err != nil {
+				return err // checked after setting the deadline, which may have undone Shutdown's
+			}
+			if _, err := w.Write(b[:n]); err != nil {
+				return err
+			}
+			b = b[n:]
+		}
+		return rcw.Flush()
+	}
 	send := func(event string, d Delta) error {
 		b, _ := json.Marshal(d)
-		if _, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", d.Cursor, event, b); err != nil {
-			return err
-		}
-		fl.Flush()
-		return nil
+		return write(fmt.Appendf(nil, "id: %d\nevent: %s\ndata: %s\n\n", d.Cursor, event, b))
 	}
 	if r.URL.Query().Get("startup") == "true" && sinceStr == "" {
 		if err := send("snapshot", Delta{Cursor: since, New: snapshot}); err != nil {
@@ -288,6 +318,8 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-a.running.Done():
+			return
 		case d, ok := <-ch:
 			if !ok {
 				return
@@ -304,10 +336,9 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) {
 			if cur, ok := a.o.Keys.byName(b.Name); !ok || !cur.CreatedAt.Equal(b.CreatedAt) {
 				return
 			}
-			if _, err := io.WriteString(w, ": keepalive\n\n"); err != nil {
+			if err := write([]byte(": keepalive\n\n")); err != nil {
 				return
 			}
-			fl.Flush()
 		}
 	}
 }
@@ -385,7 +416,9 @@ func (a *API) audit(ctx context.Context, actor, op, detail string) {
 	if a.o.DB == nil {
 		return
 	}
-	if err := Audit(ctx, a.o.DB.SQL(), actor, op, detail); err != nil && a.elim.Allow("audit") {
+	// The change has been made: a client that disconnects now must not
+	// keep it out of the log.
+	if err := Audit(context.WithoutCancel(ctx), a.o.DB.SQL(), actor, op, detail); err != nil && a.elim.Allow("audit") {
 		a.log.Error("writing the audit log failed", "error", err.Error())
 	}
 }
@@ -437,6 +470,11 @@ func (l *authLimiter) fail(ip string) bool {
 			if now.Sub(f.first) > authWindow && now.After(f.locked) {
 				delete(l.m, k)
 			}
+		}
+		if len(l.m) > 9000 {
+			// A flood from many addresses. Forgetting the current lockouts
+			// is acceptable for 256-bit keys; growing without limit is not.
+			clear(l.m)
 		}
 	}
 	f, ok := l.m[ip]

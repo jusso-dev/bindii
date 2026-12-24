@@ -43,6 +43,7 @@ type API struct {
 	streams     atomic.Int64
 	deniedTotal *rateLimit
 	loginFails  *failLimit    // a failed sign-in blocks the address for a second
+	bearerFails *failLimit    // so do wrong bearer tokens, after a few
 	seq         atomic.Uint64 // audit record pairing
 	// done closes open event streams when the server shuts down.
 	done     chan struct{}
@@ -68,7 +69,7 @@ func New(o Options) *API {
 		o.Now = time.Now
 	}
 	a := &API{o: o, log: o.Log.With("component", "admin-api"), deniedTotal: &rateLimit{per: 20, daily: 10000, now: o.Now},
-		loginFails: &failLimit{now: o.Now, until: map[string]time.Time{}}, done: make(chan struct{})}
+		loginFails: newFailLimit(o.Now, 0), bearerFails: newFailLimit(o.Now, 10), done: make(chan struct{})}
 	a.seq.Store(uint64(o.Now().UnixNano())) // #nosec G115 -- monotonic seed, unique across restarts
 	return a
 }
@@ -142,9 +143,9 @@ func (a *API) auth(next http.HandlerFunc) http.HandlerFunc {
 			next(w, r)
 			return
 		}
-		if !a.uiAuthorised(r) {
-			w.Header().Set("WWW-Authenticate", `Bearer realm="bindii-admin"`)
-			writeErr(w, http.StatusUnauthorized, "admin token required")
+		ok, limited := a.admitted(r)
+		if !ok {
+			refuse(w, limited)
 			return
 		}
 		next(w, r)
@@ -156,7 +157,11 @@ func (a *API) auth(next http.HandlerFunc) http.HandlerFunc {
 // unauthenticated caller cannot fill the disk).
 func (a *API) authAudited(op string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if onSocket(r) || a.uiAuthorised(r) && hasBearer(r) {
+		ok, limited := onSocket(r), false
+		if !ok && hasBearer(r) {
+			ok, limited = a.admitted(r)
+		}
+		if ok {
 			next(w, r)
 			return
 		}
@@ -167,9 +172,34 @@ func (a *API) authAudited(op string, next http.HandlerFunc) http.HandlerFunc {
 			_ = a.o.Audit.Write(AuditRecord{Time: a.o.Now().UTC(), Caller: "unauthenticated from " + r.RemoteAddr, Op: op,
 				Result: "refused: admin token required"})
 		}
-		w.Header().Set("WWW-Authenticate", `Bearer realm="bindii-admin"`)
-		writeErr(w, http.StatusUnauthorized, "admin token required")
+		refuse(w, limited)
 	}
+}
+
+// admitted checks the token or dashboard cookie of a TCP request. limited
+// reports that the address has sent too many wrong tokens, in which case
+// this one was not even looked at: answering it would tell a guesser
+// whether it was right.
+func (a *API) admitted(r *http.Request) (ok, limited bool) {
+	host, _, _ := net.SplitHostPort(r.RemoteAddr)
+	if hasBearer(r) && a.bearerFails.blocked(host) {
+		return false, true
+	}
+	ok = a.uiAuthorised(r)
+	if !ok && hasBearer(r) {
+		a.bearerFails.fail(host)
+	}
+	return ok, false
+}
+
+func refuse(w http.ResponseWriter, limited bool) {
+	if limited {
+		w.Header().Set("Retry-After", "1")
+		writeErr(w, http.StatusTooManyRequests, "too many wrong admin tokens; wait a second")
+		return
+	}
+	w.Header().Set("WWW-Authenticate", `Bearer realm="bindii-admin"`)
+	writeErr(w, http.StatusUnauthorized, "admin token required")
 }
 
 func hasBearer(r *http.Request) bool {
@@ -618,39 +648,62 @@ func (l *rateLimit) Allow(client string) bool {
 	return true
 }
 
-// failLimit blocks an address for a second after a failed sign-in, so a
-// short hand-written token cannot be guessed quickly. It remembers at
-// most failLimitMax addresses.
+// failLimit blocks an address for a second after each failed sign-in, once
+// it has had free failures within a minute, so a short hand-written token
+// cannot be guessed quickly. It remembers at most failLimitMax addresses.
 type failLimit struct {
+	free int
+
 	mu    sync.Mutex
 	now   func() time.Time
-	until map[string]time.Time
+	hosts map[string]failState
 }
 
-const failLimitMax = 4096
+type failState struct {
+	n     int // failures since
+	since time.Time
+	until time.Time // blocked until
+}
+
+const (
+	failLimitMax    = 4096
+	failLimitWindow = time.Minute
+)
+
+func newFailLimit(now func() time.Time, free int) *failLimit {
+	return &failLimit{free: free, now: now, hosts: map[string]failState{}}
+}
 
 func (l *failLimit) blocked(host string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
-	return now.Before(l.until[host]) || now.Before(l.until[""])
+	return now.Before(l.hosts[host].until) || now.Before(l.hosts[""].until)
 }
 
 func (l *failLimit) fail(host string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
-	if len(l.until) >= failLimitMax {
-		for k, t := range l.until {
-			if !now.Before(t) {
-				delete(l.until, k)
+	if len(l.hosts) >= failLimitMax {
+		for k, s := range l.hosts {
+			if !now.Before(s.until) {
+				delete(l.hosts, k)
 			}
 		}
-		if len(l.until) >= failLimitMax {
+		if len(l.hosts) >= failLimitMax {
 			// Every remembered address is still blocked: block everyone
 			// briefly rather than grow without bound.
-			l.until = map[string]time.Time{"": now.Add(time.Second)}
+			l.hosts = map[string]failState{"": {until: now.Add(time.Second)}}
 		}
 	}
-	l.until[host] = now.Add(time.Second)
+	s := l.hosts[host]
+	if now.Sub(s.since) > failLimitWindow {
+		s = failState{since: now}
+	}
+	s.n++
+	if s.n > l.free {
+		s.until = now.Add(time.Second)
+	}
+	l.hosts[host] = s
 }

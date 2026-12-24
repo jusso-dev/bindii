@@ -197,38 +197,50 @@ func (c *Client) apply(d Delta) {
 // resync every Resync interval.
 func (c *Client) Run(ctx context.Context) {
 	backoff := time.Second
-	needSnapshot := true
+	needSnapshot, fresh := true, false
+	var loaded time.Time // when the last snapshot was
+	pause := func() bool {
+		ok := sleep(ctx, jitter(backoff))
+		backoff = min(backoff*2, time.Minute)
+		return ok
+	}
 	go c.watchHealth(ctx)
 	for ctx.Err() == nil {
 		if needSnapshot {
 			if err := c.snapshot(ctx); err != nil {
 				c.fail(err)
-				if !sleep(ctx, jitter(backoff)) {
+				if !pause() {
 					return
 				}
-				backoff = min(backoff*2, time.Minute)
 				continue
 			}
-			needSnapshot = false
+			needSnapshot, fresh, loaded = false, true, time.Now()
 		}
-		resync, err := c.stream(ctx)
+		// The deadline runs from the snapshot, not from this connection:
+		// streams that keep being cut must not put the resync off for ever.
+		connected, resync, err := c.stream(ctx, loaded.Add(c.o.Resync))
 		if ctx.Err() != nil {
 			return
 		}
+		if connected {
+			backoff = time.Second
+		}
 		if resync {
 			needSnapshot = true
-			backoff = time.Second
-			continue
-		}
-		if err != nil {
-			c.fail(err)
-			if !sleep(ctx, jitter(backoff)) {
+			// Refused right after a snapshot: another snapshot at once would
+			// be refused too (two servers behind one address, for example).
+			if fresh && !connected && !pause() {
 				return
 			}
-			backoff = min(backoff*2, time.Minute)
 			continue
 		}
-		backoff = time.Second
+		fresh = false
+		if err != nil {
+			c.fail(err)
+			if !pause() {
+				return
+			}
+		}
 	}
 }
 
@@ -319,33 +331,34 @@ func statusErr(resp *http.Response) error {
 	return fmt.Errorf("decision API returned %s: %s", resp.Status, strings.TrimSpace(string(b)))
 }
 
-// stream follows the SSE stream until it ends, the resync interval
-// passes, or the server asks for a resync.
-func (c *Client) stream(ctx context.Context) (resync bool, err error) {
-	sctx, cancel := context.WithTimeout(ctx, c.o.Resync)
+// stream follows the SSE stream until it ends, the deadline for the next
+// resync passes, or the server asks for one. connected reports that the
+// server accepted the stream.
+func (c *Client) stream(ctx context.Context, deadline time.Time) (connected, resync bool, err error) {
+	sctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	c.mu.Lock()
 	cursor := c.cursor
 	c.mu.Unlock()
 	r, err := c.req(sctx, "/v1/decisions/stream", url.Values{})
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	r.Header.Set("Accept", "text/event-stream")
 	r.Header.Set("Last-Event-ID", strconv.FormatInt(cursor, 10))
 	resp, err := c.o.HTTPClient.Do(r)
 	if err != nil {
 		if sctx.Err() != nil && ctx.Err() == nil {
-			return true, nil
+			return false, true, nil
 		}
-		return false, err
+		return false, false, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusGone {
-		return true, nil
+		return false, true, nil
 	}
 	if resp.StatusCode != http.StatusOK {
-		return false, statusErr(resp)
+		return false, false, statusErr(resp)
 	}
 	c.ok()
 	sc := bufio.NewScanner(resp.Body)
@@ -359,10 +372,10 @@ func (c *Client) stream(ctx context.Context) (resync bool, err error) {
 			if data != "" {
 				var d Delta
 				if err := json.Unmarshal([]byte(data), &d); err != nil {
-					return false, fmt.Errorf("decoding delta: %w", err)
+					return true, false, fmt.Errorf("decoding delta: %w", err)
 				}
 				if event == "resync" || d.Resync {
-					return true, nil
+					return true, true, nil
 				}
 				switch event {
 				case "snapshot":
@@ -381,7 +394,11 @@ func (c *Client) stream(ctx context.Context) (resync bool, err error) {
 			}
 			event, data = "", ""
 		case strings.HasPrefix(line, ":"):
-			c.ok() // keepalive
+			c.ok() // keepalive: a quiet moment to save what has changed
+			if dirty > 0 {
+				c.save()
+				dirty = 0
+			}
 		case strings.HasPrefix(line, "event:"):
 			event = strings.TrimSpace(line[6:])
 		case strings.HasPrefix(line, "data:"):
@@ -393,12 +410,12 @@ func (c *Client) stream(ctx context.Context) (resync bool, err error) {
 	}
 	if sctx.Err() != nil && ctx.Err() == nil {
 		// The resync interval passed: fetch a fresh snapshot.
-		return true, nil
+		return true, true, nil
 	}
 	if err := sc.Err(); err != nil {
-		return false, err
+		return true, false, err
 	}
-	return false, errors.New("stream closed by server")
+	return true, false, errors.New("stream closed by server")
 }
 
 type cacheFile struct {

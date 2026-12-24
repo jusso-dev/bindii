@@ -359,3 +359,41 @@ func TestEnforceInShadowSurvivesWiderManualBlock(t *testing.T) {
 		})
 	}
 }
+
+// Turning deception off releases decoy decisions. They must not go on
+// hiding weaker decisions that still apply.
+func TestDisabledDeceptionDoesNotHideOtherDecisions(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "real app") }))
+	defer up.Close()
+	cfg := deceptionConfig(t, up.URL, config.ModeEnforce)
+	cfg.Deception.Enabled = false
+	srv, _ := startServer(t, cfg)
+	base := "http://" + srv.Addrs()[0].String()
+	now := time.Now()
+	add := func(origin, action string) {
+		t.Helper()
+		if _, err := srv.Deception().DecisionStore().Add(context.Background(), decision.Decision{Scope: decision.ScopeIP, Value: "203.0.113.80",
+			Action: action, Origin: origin, CreatedAt: now, ExpiresAt: now.Add(time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add(decision.OriginDecoy, "block")
+	if code, _ := getAs(t, base, "/", "203.0.113.80", nil); code != http.StatusOK {
+		t.Fatalf("decoy decision enforced with deception off: %d", code)
+	}
+	add(decision.OriginScenario, "challenge")
+	if code, _ := getAs(t, base, "/", "203.0.113.80", nil); code != http.StatusForbidden {
+		t.Fatalf("challenge hidden behind a released decoy decision: %d", code)
+	}
+	// Nor may they take in a later detection that asks for the same action.
+	ip := "203.0.113.81"
+	for _, origin := range []string{decision.OriginDecoy, decision.OriginScenario} {
+		if _, err := srv.Deception().DecisionStore().Add(context.Background(), decision.Decision{Scope: decision.ScopeIP, Value: ip,
+			Action: "block", Origin: origin, CreatedAt: now, ExpiresAt: now.Add(time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if code, _ := getAs(t, base, "/", ip, nil); code != http.StatusForbidden {
+		t.Fatalf("scenario block merged into a released decoy block: %d", code)
+	}
+}

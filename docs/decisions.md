@@ -36,10 +36,10 @@ Manual decisions apply to every client (no canary selection) and stay active dur
 The store follows these rules:
 
 - **Persistence:** decisions are kept in SQLite (`state.data_dir/decisions.db`, mode 0600, pure Go, no cgo) and restored on start. The hot path never waits on disk: changes are written in batches in the background, and lookups use an in-memory index. With 100,000 active decisions, a lookup checks every client scope (IP, every CIDR length present, correlation, session, JA4 and ASN) in about 115 ns.
-- **Deduplication:** a new decision with the same scope, value and action extends the existing one rather than adding another. An enforcing decision upgrades a shadow one, and is never downgraded by a later shadow decision.
+- **Deduplication:** a new decision with the same scope, value and action extends the existing one rather than adding another. An enforcing decision upgrades a shadow one, taking its own expiry, and is never downgraded by a later shadow decision. Decisions from feeds and decoys are kept apart, because they can be withdrawn on their own: when a feed drops an entry, or deception is switched off, only its own decision goes.
 - **Expiry:** a sweeper removes expired decisions every second and streams delete deltas.
 - **Priority when several match:** enforcing beats shadow; enforcing actions (challenge, tarpit, block) beat log, so a manual log decision never hides an automatic block; then manual beats automatic; then block > tarpit > challenge; then `enforce_in_shadow`; then the later expiry. Allowlists override all enforcement except `enforce_in_shadow` decisions (see [rollout.md](rollout.md)).
-- **Operator takeover:** a manual decision with the same scope, value and action as an automatic one takes it over. It becomes manual, so it is never evicted and stays enforced during forced shadow.
+- **Operator takeover:** a manual decision with the same scope, value and action as one from a scenario or scoring takes it over. It becomes manual, so it is never evicted and stays enforced during forced shadow.
 - **CIDR limits:** an IPv4-mapped prefix must be at least /96. Automatic CIDR decisions must be at least /16 (IPv4) or /32 (IPv6), and manual ones at least /8 or /16, so one decision cannot block a whole address family.
 - **Cap:** `decision_api.max_decisions` (default 200,000) bounds active decisions. When the store is full:
   - feed decisions with the shortest remaining expiry are evicted first, then collaboration decisions, then other automatic ones;
@@ -106,7 +106,7 @@ decision_api:
 
 | Method | Path | Permission | Purpose |
 | --- | --- | --- | --- |
-| POST | `/v1/auth/token` | read | Exchange a key for a 15 minute token |
+| POST | `/v1/auth/token` | read | Exchange a key for a 15 minute token. A token cannot be exchanged for another |
 | GET | `/v1/decisions?scopes=ip,cidr&origins=...&startup=true` | read | Snapshot of active decisions, with the cursor to stream from |
 | GET | `/v1/decisions?since=<cursor>` | read | Changes after a cursor (`410` with `"resync": true` when the cursor is too old) |
 | GET | `/v1/decisions/stream` | read | Server-sent events: `snapshot` (with `startup=true`), `delta` and `resync` |
@@ -127,11 +127,11 @@ Delta payload:
 Notes on what bouncers receive and how the stream behaves:
 
 - **What is streamed:** bouncers receive only decisions that are enforced now and are not exempt. In shadow mode that means `enforce_in_shadow` decisions only. During forced shadow (an automatic rollback) it means manual decisions only.
-- **Events:** with `startup=true` the first event is `snapshot`, carrying every active decision. When resuming with a cursor, the first event is `cursor`, which carries only the position. After that come `delta` events, and `resync` when the client must fetch a new snapshot.
+- **Events:** with `startup=true` the first event is `snapshot`, carrying every active decision. When resuming with a cursor, the first event is `cursor`, which carries only the position. After that come `delta` events, each listing a decision at most once with its latest state, and `resync` when the client must fetch a new snapshot.
 - **Mode changes:** when the mode changes, decisions that stop being enforced are streamed as deleted, and those that become enforced again are streamed as new. Bouncers therefore follow shadow mode and rollback without any extra logic.
 - **Seeing shadow decisions:** `include_shadow=true` shows shadow decisions to clients that want them.
 - **Cursors:** each SSE event's `id` is the cursor. A client reconnecting with `Last-Event-ID` receives every change it missed, as long as it falls within the last 100,000 changes. Otherwise it gets `410` or a `resync` event and fetches a fresh snapshot.
-- **Restarts:** a cursor carries a boot number, recorded in the database before serving. After a restart, every cursor from the previous run is older than the new run's history, so a reconnecting bouncer always resynchronises. It can never silently skip changes. History is kept in a fixed circular buffer, so writes stay constant-time however long Bindii runs.
+- **Restarts:** a cursor carries a boot number, recorded in the database before serving. A new database starts at a random number, so a cursor from a lost one is not taken for its own. After a restart, every cursor from the previous run is older than the new run's history, so a reconnecting bouncer always resynchronises. It can never silently skip changes. History is kept in a fixed circular buffer, so writes stay constant-time however long Bindii runs.
 
 Add a manual decision:
 
@@ -153,7 +153,7 @@ bindii bouncers delete nginx-edge
 ```
 
 - **Storage:** keys are 256-bit random values with a `bdk_` prefix. Only their SHA-256 hash is stored, which is appropriate for high-entropy keys. Slow password hashing exists to protect guessable secrets, and these are not guessable.
-- **Changes take effect quickly:** keys the CLI adds or revokes take effect in the running daemon within a second, and that includes tokens issued from a revoked key. A token is bound to its key, so deleting a name and adding it again does not revive old tokens. Open streams of a revoked key end at the next keepalive.
+- **Changes take effect quickly:** keys the CLI adds or revokes take effect in the running daemon within a second, and that includes tokens issued from a revoked key. A token is bound to its key, so deleting a name and adding it again does not revive old tokens. Open streams of a revoked key end at the next keepalive. A client that stops reading loses its stream after two.
 - **Failed attempts:** authentication failures are counted per client address. After 10 failures in 5 minutes, unauthenticated attempts from that address are refused for 5 minutes. A valid key still works, so on a loopback-only API one bouncer with a stale key cannot lock out the others. Keys are 256-bit random values, so the lockout limits noise and load, not guessing.
 - **Audit:** manual changes (decision add and delete, key add and delete) are recorded in the audit table of the decision database, with the actor and the remote address.
 

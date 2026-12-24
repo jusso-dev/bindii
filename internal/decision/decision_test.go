@@ -672,15 +672,15 @@ func TestMatchReturnsOutrankedAlwaysDecision(t *testing.T) {
 	}
 	add(ScopeIP, "203.0.113.7", "tarpit", true)
 	cl := identity.Client{IP: netip.MustParseAddr("203.0.113.7")}
-	if best, always, ok := s.Match(cl, "", now, ""); !ok || !best.EnforceInShadow || always != nil {
+	if best, always, ok := s.Match(cl, "", now, Skip{}); !ok || !best.EnforceInShadow || always != nil {
 		t.Fatalf("alone: %+v %+v", best, always)
 	}
 	add(ScopeCIDR, "203.0.113.0/24", "block", false)
-	if best, always, _ := s.Match(cl, "", now, ""); best.Action != "block" || always == nil || always.Action != "tarpit" {
+	if best, always, _ := s.Match(cl, "", now, Skip{}); best.Action != "block" || always == nil || always.Action != "tarpit" {
 		t.Fatalf("outranked: %+v %+v", best, always)
 	}
 	add(ScopeCIDR, "203.0.112.0/23", "block", true)
-	if best, always, _ := s.Match(cl, "", now, ""); best.Action != "block" || !best.EnforceInShadow || always != nil {
+	if best, always, _ := s.Match(cl, "", now, Skip{}); best.Action != "block" || !best.EnforceInShadow || always != nil {
 		t.Fatalf("equal strength: %+v %+v", best, always)
 	}
 }
