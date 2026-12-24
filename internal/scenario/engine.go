@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"hash/maphash"
 	"log/slog"
-	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -229,10 +228,8 @@ type group struct {
 	lastLeak time.Time
 	hits     []hit        // distinct values (counter or leaky); at most MaxHitsPerGroup
 	ring     *counterRing // counters without distinct: fixed-size time buckets
-	step     int
-	stepHits stepHits // events counted towards the current step
-	seqStart time.Time
-	lastStep time.Time
+	seq      []seqLevel   // a sequence's steps
+	latest   int64        // the latest event of a sequence, in nanoseconds
 	lastFire time.Time
 	lastSeen time.Time
 }
@@ -318,22 +315,6 @@ func (r *counterRing) total(now time.Time) int {
 	return n
 }
 
-// oldest returns the start of the earliest bucket in the window that counts
-// an event, or now.
-func (r *counterRing) oldest(now time.Time) time.Time {
-	cur := now.UnixNano() / r.width
-	first := cur
-	for i, c := range r.counts {
-		if c > 0 && r.slots[i] > cur-ringBuckets && r.slots[i] < first {
-			first = r.slots[i]
-		}
-	}
-	if first == cur {
-		return now
-	}
-	return time.Unix(0, first*r.width)
-}
-
 func (r *counterRing) reset() { *r = counterRing{width: r.width} }
 
 func (st *scenState) process(s *Scenario, ev *scoring.Event, in input) (Match, bool) {
@@ -359,8 +340,7 @@ func (st *scenState) process(s *Scenario, ev *scoring.Event, in input) (Match, b
 			gr = st.get(groupVal, now)
 		}
 		gr.lastSeen = now
-		fired = st.sequence(s, gr, in, now)
-		if fired {
+		if gr.sequence(s, in, now) {
 			return st.fire(s, gr, ev, groupVal, now)
 		}
 		return Match{}, false
@@ -497,108 +477,6 @@ func (st *scenState) fire(s *Scenario, g *group, ev *scoring.Event, groupVal str
 	}
 	g.lastFire = now
 	return m, true
-}
-
-// stepHits counts the events of one sequence step over a sliding window.
-type stepHits struct {
-	at []time.Time // at most MaxHitsPerGroup
-	// Steps that need more than MaxHitsPerGroup events use fixed buckets,
-	// and steps without a window only a number.
-	ring  *counterRing
-	n     int
-	first time.Time
-}
-
-// add counts an event and returns the number now in the window and the time
-// of the oldest of them.
-func (h *stepHits) add(now time.Time, need int, window time.Duration) (int, time.Time) {
-	switch {
-	case window <= 0:
-		if h.n++; h.n == 1 {
-			h.first = now
-		}
-		return h.n, h.first
-	case need > MaxHitsPerGroup:
-		if h.ring == nil {
-			h.ring = newCounterRing(window)
-		}
-		h.ring.add(now)
-		return h.ring.total(now), h.ring.oldest(now)
-	}
-	// Events arrive out of order (a slow request completes late), so the
-	// window ends at the latest one, not at this one.
-	latest := now
-	for _, t := range h.at {
-		if t.After(latest) {
-			latest = t
-		}
-	}
-	if latest.Sub(now) > window {
-		return len(h.at), slices.MinFunc(h.at, time.Time.Compare)
-	}
-	h.at = slices.DeleteFunc(h.at, func(t time.Time) bool { return latest.Sub(t) > window })
-	if len(h.at) >= need {
-		h.at = slices.Delete(h.at, 0, 1)
-	}
-	h.at = append(h.at, now)
-	return len(h.at), slices.MinFunc(h.at, time.Time.Compare)
-}
-
-// pending reports whether events are being counted.
-func (h *stepHits) pending(now time.Time, window time.Duration) bool {
-	if window <= 0 {
-		return h.n > 0
-	}
-	if h.ring != nil {
-		return h.ring.total(now) > 0
-	}
-	return slices.ContainsFunc(h.at, func(t time.Time) bool { return now.Sub(t) <= window })
-}
-
-func (g *group) restart() { g.step, g.stepHits = 0, stepHits{} }
-
-// sequence advances a group's progress through the steps and reports the
-// last one's completion. Windows slide: an old event leaves the count, and
-// does not hold the window where it started.
-func (st *scenState) sequence(s *Scenario, g *group, in input, now time.Time) bool {
-	window := time.Duration(s.Window)
-	if g.step >= len(s.steps) || g.step > 0 && window > 0 && now.Sub(g.seqStart) > window {
-		g.restart()
-	}
-	if step := s.steps[g.step]; g.step > 0 && step.MaxGap > 0 && now.Sub(g.lastStep) > step.MaxGap && !g.stepHits.pending(now, step.Window) {
-		g.restart()
-	}
-	step := s.steps[g.step]
-	if ok, err := step.Filter.match(in); err != nil {
-		return false
-	} else if !ok {
-		if g.step > 0 {
-			// More of the step before: max_gap runs from its last event.
-			if again, err := s.steps[g.step-1].Filter.match(in); err == nil && again && now.After(g.lastStep) {
-				g.lastStep = now
-			}
-		}
-		return false
-	}
-	within := step.Window
-	if g.step == 0 && window > 0 && (within <= 0 || within > window) {
-		within = window // the whole sequence has to fit
-	}
-	n, oldest := g.stepHits.add(now, step.Count, within)
-	if g.step == 0 {
-		g.seqStart = oldest
-	}
-	if n < step.Count {
-		return false
-	}
-	g.lastStep = now
-	g.step++
-	g.stepHits = stepHits{}
-	if g.step < len(s.steps) {
-		return false
-	}
-	g.restart()
-	return true
 }
 
 func (st *scenState) match(s *Scenario, ev *scoring.Event, groupVal string, now time.Time) Match {

@@ -135,6 +135,7 @@ type Step struct {
 	Count  int
 	Window time.Duration
 	MaxGap time.Duration
+	exact  bool // see markExact
 }
 
 // Scenario is a compiled scenario.
@@ -357,6 +358,7 @@ func compileNode(file string, n *yaml.Node) (*Scenario, Errors) {
 		s.steps = append(s.steps, Step{Name: st.Name, Filter: cf, Count: count, Window: time.Duration(st.Window), MaxGap: time.Duration(st.MaxGap)})
 	}
 	usesPC := s.filter != nil && s.filter.UsesPayloadChanged
+	markExact(s.steps)
 	for _, st := range s.steps {
 		usesPC = usesPC || (st.Filter != nil && st.Filter.UsesPayloadChanged)
 	}
