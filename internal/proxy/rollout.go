@@ -260,6 +260,15 @@ func (g *RolloutGate) stopWBALocked() {
 // Reload updates reloadable settings. An invalid allowlist file keeps the
 // previous allowlist.
 func (g *RolloutGate) Reload(c *config.Config) {
+	g.mu.Lock()
+	store := g.store
+	g.mu.Unlock()
+	if store != nil && c.Mode == config.ModeShadow {
+		// Before anything else changes, or bouncers would be told to block
+		// clients that only the old allowlist covers. The other way round,
+		// the store learns the mode last.
+		store.SetEnforcement(true, g.Breaker.Tripped())
+	}
 	prev := g.settings.Load().mode
 	rules := rememberFingerprint(c.Allowlist)
 	if err := g.applySettings(c); err == nil {
@@ -277,9 +286,6 @@ func (g *RolloutGate) Reload(c *config.Config) {
 	}
 	g.applyBucketer(c)
 	g.Breaker.Apply(breakerSettings(c))
-	g.mu.Lock()
-	store := g.store
-	g.mu.Unlock()
 	if store != nil {
 		// Decisions on clients the new allowlist covers stop being
 		// enforced, by bouncers too.

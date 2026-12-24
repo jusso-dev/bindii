@@ -13,10 +13,12 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jusso-dev/bindii/internal/config"
+	"github.com/jusso-dev/bindii/internal/decision"
 	"github.com/jusso-dev/bindii/internal/identity"
 	"github.com/jusso-dev/bindii/internal/observe"
 	"github.com/jusso-dev/bindii/internal/rollout"
@@ -739,4 +741,79 @@ func TestBreakerRateIndependentOfFallback(t *testing.T) {
 			t.Errorf("%s: %d requests counted, want 1", mode, got)
 		}
 	}
+}
+
+// Going to shadow mode must not make bouncers block, even for a moment, a
+// client that only the outgoing allowlist covered: through a rule on
+// something bouncers do not know (its ASN), or as an address when a
+// decision is added during the reload.
+func TestReloadToShadowNeverBlocksAtBouncers(t *testing.T) {
+	shadow := testDefaults()
+	shadow.Mode = config.ModeShadow
+	shadow.Allowlist.VerifiedBots.Enabled = false
+	enforce := shadow
+	enforce.Mode = config.ModeEnforce
+	enforce.Allowlist.ASNs = []uint32{64500}
+	enforce.Allowlist.CIDRs = []string{"198.51.100.0/24"}
+	_, g, _ := gateEngine(t, enforce, false)
+	store := decision.NewStore(decision.Options{})
+	g.followStore(store)
+	ip := netip.MustParseAddr("203.0.113.9")
+	addManual(t, store, ip.String(), "block", false)
+
+	var reloading atomic.Bool
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { // a bouncer
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			before := reloading.Load()
+			list, _ := store.Snapshot(decision.Filter{})
+			if before && reloading.Load() && len(list) > 0 {
+				t.Errorf("a bouncer sees %s %s", list[0].Action, list[0].Value)
+				return
+			}
+		}
+	}()
+	go func() { // an operator
+		defer wg.Done()
+		now := time.Now()
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			d, err := store.Add(context.Background(), decision.Decision{Scope: decision.ScopeIP, Value: fmt.Sprintf("198.51.100.%d", i%250+1),
+				Action: "block", Origin: decision.OriginManual, CreatedAt: now, ExpiresAt: now.Add(time.Hour)})
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_, _ = store.Delete(context.Background(), d.ID)
+		}
+	}()
+	for range 300 {
+		// L7 lets the client through and remembers its address.
+		g.Apply(&RequestContext{ReceivedAt: time.Now(), Client: identity.Client{IP: ip, ASN: 64500}}, Action{Kind: ActionBlock, Scenario: "test/s"})
+		for { // until the bouncers know
+			if list, _ := store.Snapshot(decision.Filter{}); len(list) == 0 {
+				break
+			}
+			time.Sleep(100 * time.Microsecond)
+		}
+		reloading.Store(true)
+		g.Reload(&shadow)
+		time.Sleep(100 * time.Microsecond) // what the reload started
+		reloading.Store(false)
+		g.Reload(&enforce)
+	}
+	close(stop)
+	wg.Wait()
 }
