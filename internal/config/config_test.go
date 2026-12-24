@@ -555,3 +555,21 @@ func TestReservedFeedSourceNames(t *testing.T) {
 		}
 	}
 }
+
+func TestUnknownKeySuggestions(t *testing.T) {
+	for y, want := range map[string]string{
+		"servr:\n  listen: ':1'\n":           "servr (line 1): unknown key (did you mean server?)",
+		"server:\n  trustedProxies: []\n":    "unknown key (did you mean trusted_proxies?)",
+		"server:\n  admin-listen: ':1'\n":    "unknown key (did you mean admin_listen?)",
+		"rollback:\n  max_blokc_rate: 0.1\n": "unknown key (did you mean max_block_rate?)",
+		"completely_different: 1\n":          "completely_different (line 1): unknown key",
+		"server:\n  x: 1\n":                  "server.x (line 2): unknown key",
+	} {
+		_, err := Load(writeFile(t, t.TempDir(), "bindii.yaml", y), nil, nil)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: %v\nwant %s", y, err, want)
+		} else if !strings.Contains(want, "mean") && strings.Contains(err.Error(), "did you mean") {
+			t.Errorf("%q: far-fetched suggestion: %v", y, err)
+		}
+	}
+}

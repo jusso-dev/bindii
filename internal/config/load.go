@@ -340,6 +340,8 @@ func checkSchema(n *yaml.Node, t reflect.Type, path string) Errors {
 				msg := "unknown key"
 				if k.Value == "<<" {
 					msg = "YAML merge keys are not supported; repeat the values instead"
+				} else if near := suggestKey(k.Value, fields); near != "" {
+					msg += " (did you mean " + near + "?)"
 				}
 				errs = append(errs, FieldError{Path: p, Line: k.Line, Msg: msg})
 				continue
