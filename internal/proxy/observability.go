@@ -569,7 +569,7 @@ func (o *ObservabilityService) onDecision(d decision.Decision) {
 		v = o.ip(v) // a /32 or /128 network is an address
 	}
 	o.dlog.Log(observe.DecisionEvent{Time: d.CreatedAt, Kind: "decision", Action: d.Action, Outcome: "created", Shadow: d.Shadow,
-		Scenario: d.Scenario, Origin: d.Origin, Reasons: nonEmpty(d.Reason), Duration: d.ExpiresAt.Sub(d.CreatedAt),
+		Scenario: d.Scenario, Origin: d.Origin, Reasons: nonEmpty(d.Reason), Duration: d.ExpiresAt.Sub(d.CreatedAt).Round(time.Millisecond),
 		Scope: string(d.Scope), Value: v, ClientIP: client})
 }
 

@@ -133,3 +133,39 @@ func TestErrorLimiterIsBounded(t *testing.T) {
 		t.Fatalf("old keys not dropped: %d", len(l.last))
 	}
 }
+
+func TestComponentIsWrittenOnce(t *testing.T) {
+	for _, format := range []string{"json", "text"} {
+		var buf bytes.Buffer
+		l := New(&buf, format, slog.LevelInfo)
+		outer := l.With("component", "proxy", "listener", "a")
+		for _, c := range []struct {
+			log  func()
+			want string
+			also []string
+		}{
+			{func() { l.Info("m") }, "", nil},
+			{func() { outer.Info("m") }, "proxy", []string{"listener"}},
+			{func() { outer.With("component", "decision-api").Info("m") }, "decision-api", []string{"listener"}},
+			{func() { outer.With("component", "proxy").With("k", 1).Info("m") }, "proxy", []string{"listener", "k"}},
+			{func() { outer.Info("m", "k", 1, "component", "feeds") }, "feeds", []string{"listener", "k"}},
+			{func() { outer.WithGroup("g").Info("m", "component", "other") }, "proxy", []string{"listener", "other"}},
+		} {
+			buf.Reset()
+			c.log()
+			line := buf.String()
+			n := strings.Count(strings.ReplaceAll(line, "g.component", ""), "component")
+			if strings.Contains(line, `"g":{`) {
+				n--
+			}
+			if want := min(1, len(c.want)); n != want || !strings.Contains(line, c.want) {
+				t.Errorf("%s: %d components, want %d (%q): %s", format, n, want, c.want, line)
+			}
+			for _, a := range c.also {
+				if !strings.Contains(line, a) {
+					t.Errorf("%s: %q lost: %s", format, a, line)
+				}
+			}
+		}
+	}
+}

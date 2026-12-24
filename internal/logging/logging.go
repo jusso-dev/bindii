@@ -103,8 +103,55 @@ func New(w io.Writer, format string, level slog.Leveler) *slog.Logger {
 	} else {
 		h = slog.NewJSONHandler(w, ho)
 	}
-	return slog.New(h)
+	return slog.New(oneComponent{base: h, full: h})
 }
+
+const componentKey = "component"
+
+// oneComponent writes the component attribute once, with its innermost
+// value. Components hand their logger to parts that name themselves, and
+// some parsers reject a JSON object that has a key twice. (One log call that
+// names two components still writes both.)
+type oneComponent struct {
+	base slog.Handler // without the component
+	full slog.Handler // base with it
+	name slog.Attr    // the component, if any
+}
+
+func (h oneComponent) Enabled(ctx context.Context, l slog.Level) bool { return h.base.Enabled(ctx, l) }
+
+func (h oneComponent) Handle(ctx context.Context, r slog.Record) error {
+	named := false
+	r.Attrs(func(a slog.Attr) bool {
+		named = a.Key == componentKey
+		return !named
+	})
+	if named {
+		return h.base.Handle(ctx, r)
+	}
+	return h.full.Handle(ctx, r)
+}
+
+func (h oneComponent) WithAttrs(attrs []slog.Attr) slog.Handler {
+	rest := make([]slog.Attr, 0, len(attrs))
+	for _, a := range attrs {
+		if a.Key == componentKey {
+			h.name = a
+		} else {
+			rest = append(rest, a)
+		}
+	}
+	h.base = h.base.WithAttrs(rest)
+	h.full = h.base
+	if h.name.Key != "" {
+		h.full = h.base.WithAttrs([]slog.Attr{h.name})
+	}
+	return h
+}
+
+// WithGroup ends the special treatment: a component inside a group is
+// another key.
+func (h oneComponent) WithGroup(name string) slog.Handler { return h.full.WithGroup(name) }
 
 // ParseLevel maps a level name to a slog level.
 func ParseLevel(s string) (slog.Level, error) {
@@ -127,7 +174,7 @@ func Component(l *slog.Logger, name string) *slog.Logger {
 	if l == nil {
 		l = slog.Default()
 	}
-	return l.With("component", name)
+	return l.With(componentKey, name)
 }
 
 type ctxKey struct{}

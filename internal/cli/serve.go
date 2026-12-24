@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.opentelemetry.io/otel"
 
 	adminapi "github.com/jusso-dev/bindii/internal/admin"
 	"github.com/jusso-dev/bindii/internal/config"
@@ -61,6 +62,13 @@ func runServe(ctx context.Context, g *globalOptions, info BuildInfo) error {
 	}
 	defer func() { _ = closer.Close() }()
 	slog.SetDefault(logger)
+	// Failed trace exports: by default each one is logged, as information.
+	limit := logging.NewErrorLimiter(time.Minute)
+	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) {
+		if limit.Allow("tracing") {
+			logger.Warn("tracing failed", "component", "observability", "error", err.Error())
+		}
+	}))
 	prov.SetLogger(logger)
 	for _, w := range prov.Current().Warnings {
 		logger.Warn("configuration warning", "component", "config", "warning", w)
