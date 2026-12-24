@@ -394,12 +394,14 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request, next http.Handler
 	// The writer is allocated per request, not pooled, because frameworks
 	// (and handlers) may keep a reference to it after serve returns.
 	rw := &respWriter{w: w}
+	rc.writer = rw
 
 	// Observers see every request, also when the handler panics: the reverse
 	// proxy does when a client goes away during the response, and a client
 	// could otherwise probe without leaving a trace.
 	completed := false
 	defer func() {
+		rc.writer = nil
 		status := rw.finalStatus()
 		if !completed && !rw.wroteHeader && !rw.hijacked {
 			status = http.StatusInternalServerError

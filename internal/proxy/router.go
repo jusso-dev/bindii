@@ -148,7 +148,13 @@ func newReverseProxy(target *url.URL, tr *http.Transport, preserveHost bool, o R
 		// letting ReverseProxy batch ordinary bodies.
 		FlushInterval: -1,
 		Rewrite: func(pr *httputil.ProxyRequest) {
+			// ReverseProxy has dropped parameters that Go cannot parse, such
+			// as ?q=50%. The application gets what the client sent, which is
+			// also what was inspected.
+			pr.Out.URL.RawQuery = pr.In.URL.RawQuery
 			pr.SetURL(target)
+			// The values arrive with the end of the body, in this map.
+			pr.Out.Trailer = pr.In.Trailer
 			if upgradesToHTTP(pr.Out.Header) {
 				// The connection would carry requests past inspection.
 				pr.Out.Header.Del("Upgrade")
@@ -177,6 +183,14 @@ func newReverseProxy(target *url.URL, tr *http.Transport, preserveHost bool, o R
 			}
 			StripForwarded(pr.Out.Header)
 			pr.SetXForwarded()
+		},
+		ModifyResponse: func(res *http.Response) error {
+			if _, ok := res.Header["Content-Type"]; !ok {
+				if rc, ok := FromContext(res.Request.Context()); ok && rc.writer != nil {
+					rc.writer.Header()["Content-Type"] = nil // or the server guesses one
+				}
+			}
+			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			if o.ErrorObserver != nil {

@@ -101,6 +101,9 @@ type RequestContext struct {
 	// decision, operator the strongest manual one, and always the strongest
 	// one marked enforce_in_shadow.
 	live, operator, always Action
+
+	// writer is where the response goes, while it is being served.
+	writer http.ResponseWriter
 	// Route is the matched route template ("host/prefix" from the
 	// configuration), set when the request reaches the router.
 	Route string
