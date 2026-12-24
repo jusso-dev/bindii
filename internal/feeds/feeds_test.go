@@ -1249,4 +1249,18 @@ func TestPromotionWaitsUntilItCanBeSaved(t *testing.T) {
 	if a := sink.last(); a.Version != "1.0.2" || a.Shadow {
 		t.Fatalf("not promoted afterwards: %+v", a)
 	}
+
+	// The same for its expiry, which must take effect all the same.
+	u.settings.ExpiredGrace = time.Hour
+	now = now.Add(1000 * time.Hour)
+	if err := os.Chmod(dir, 0o500); err != nil { // #nosec G302 -- a directory
+		t.Fatal(err)
+	}
+	before = len(sink.acts)
+	for range 5 {
+		u.Tick()
+	}
+	if len(sink.acts) != before || len(sink.deac) != 1 {
+		t.Fatalf("expired: activated %d times, deactivated %d times", len(sink.acts)-before, len(sink.deac))
+	}
 }

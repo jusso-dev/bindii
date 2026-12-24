@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -183,4 +184,42 @@ func TestPostIsNotRepeated(t *testing.T) {
 		}
 		mu.Unlock()
 	}
+}
+
+// The transport can only send a body again if the proxy tells it how.
+func TestProxyOffersTheBodyAgain(t *testing.T) {
+	target, _ := url.Parse("http://app/")
+	rp := newReverseProxy(target, nil, false, RouterOptions{Log: quietLog()})
+	var got []string
+	rp.Transport = roundTripper(func(r *http.Request) (*http.Response, error) {
+		for range 2 {
+			b, _ := io.ReadAll(r.Body)
+			got = append(got, string(b))
+			if r.GetBody == nil {
+				t.Fatal("GetBody is not set")
+			}
+			r.Body, _ = r.GetBody()
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: http.NoBody, Request: r}, nil
+	})
+	e := NewEngine(Settings{Budget: time.Minute, MaxBodyInspect: 1024, ErrorThreshold: 5, Window: time.Minute, Cooldown: time.Minute}, quietLog())
+	e.SetStages([]Stage{bodyStage{}})
+	e.Handler(rp).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "http://app/", strings.NewReader("hello")))
+	if len(got) != 2 || got[0] != "hello" || got[1] != "hello" {
+		t.Fatalf("sent %q", got)
+	}
+}
+
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// bodyStage inspects the body.
+type bodyStage struct{}
+
+func (bodyStage) Name() string    { return "body" }
+func (bodyStage) NeedsBody() bool { return true }
+func (bodyStage) Process(_ context.Context, rc *RequestContext) (Action, error) {
+	_, err := rc.InspectBody()
+	return Action{}, err
 }

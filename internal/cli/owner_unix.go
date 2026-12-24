@@ -36,14 +36,20 @@ func actAsOwner(g *globalOptions, dir string) error {
 		return nil
 	}
 	uid, gid := int(sys.Uid), int(sys.Gid)
-	err = errors.Join(syscall.Setgroups([]int{gid}), syscall.Setgid(gid), syscall.Setuid(uid))
-	if errors.Is(err, syscall.EPERM) {
-		// A container whose root may not change users.
-		g.warn(fmt.Sprintf("cannot act as the owner of %s (user %d); files written now may be unreadable to the daemon", dir, uid))
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("acting as the owner of %s: %w", dir, err)
+	for _, change := range []func() error{
+		func() error { return syscall.Setgroups([]int{gid}) },
+		func() error { return syscall.Setgid(gid) },
+		func() error { return syscall.Setuid(uid) },
+	} {
+		err := change()
+		if errors.Is(err, syscall.EPERM) {
+			// A container whose root may not change users.
+			g.warn(fmt.Sprintf("cannot act as the owner of %s (user %d); files written now may be unreadable to the daemon", dir, uid))
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("acting as the owner of %s: %w", dir, err)
+		}
 	}
 	return nil
 }

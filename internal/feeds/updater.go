@@ -466,13 +466,23 @@ func (u *Updater) maintain(name string) {
 	if err != nil {
 		return
 	}
+	// First of all, so that nothing past its grace period is activated, not
+	// even when the state cannot be saved.
+	if s.ExpiredGrace > 0 && !st.ExpiresAt.IsZero() && u.now().After(st.ExpiresAt.Add(s.ExpiredGrace)) && (st.Phase == PhaseActive || st.Phase == PhaseStaged) {
+		st.Phase, st.Live = PhaseExpired, ""
+		_ = u.store.SaveState(src.Name, st) // so that a restart keeps it off
+	}
 	// Follow changes made on disk by the CLI (rollback, update): the live
 	// activation is brought in line with the persisted state.
 	if live, ok := u.getLive(src.Name); st.Current == "" || st.Phase == PhaseExpired || st.Phase == PhaseEvicted {
 		if ok {
 			u.sink.Deactivate(src.Name)
 			u.clearLive(src.Name)
-			u.log.Warn("feed deactivated", "source", src.Name, "phase", st.Phase)
+			if st.Phase == PhaseExpired {
+				u.log.Error("feed expired beyond its grace period; its decisions are no longer enforced", "source", src.Name, "version", st.Current, "expired_at", st.ExpiresAt)
+			} else {
+				u.log.Warn("feed deactivated", "source", src.Name, "phase", st.Phase)
+			}
 		}
 		return
 	} else if !ok || live.version != st.Current || live.phase != st.Phase || live.trust != trustOf(src, s) || live.enforcing != st.enforcing(trustOf(src, s)) {
@@ -535,16 +545,7 @@ func (u *Updater) maintain(name string) {
 		}
 	}
 	if !st.ExpiresAt.IsZero() && now.After(st.ExpiresAt) {
-		if s.ExpiredGrace > 0 && now.After(st.ExpiresAt.Add(s.ExpiredGrace)) {
-			// Persisted, so the next tick (and a restart) keeps it off.
-			st.Phase, st.Live = PhaseExpired, ""
-			_ = u.store.SaveState(src.Name, st)
-			u.sink.Deactivate(src.Name)
-			u.clearLive(src.Name)
-			u.log.Error("feed expired beyond its grace period; its decisions are no longer enforced", "source", src.Name, "version", st.Current, "expired_at", st.ExpiresAt)
-		} else {
-			u.log.Warn("feed has expired; still enforcing until a new version arrives", "source", src.Name, "version", st.Current, "expired_at", st.ExpiresAt)
-		}
+		u.log.Warn("feed has expired; still enforcing until a new version arrives", "source", src.Name, "version", st.Current, "expired_at", st.ExpiresAt)
 	}
 }
 
