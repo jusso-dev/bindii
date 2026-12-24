@@ -3,7 +3,7 @@ package scoring
 import (
 	"fmt"
 	"math"
-	"sort"
+	"slices"
 	"time"
 )
 
@@ -122,11 +122,12 @@ func MachineCadence(s *Summary, ev *Event) (float64, string) {
 	if len(s.Gaps) < 15 {
 		return 0, ""
 	}
-	gaps := make([]float64, 0, len(s.Gaps))
+	var buf [gapRing]float64 // on the stack: this runs for every key of every request
+	gaps := buf[:0]
 	for _, g := range s.Gaps {
 		gaps = append(gaps, float64(g))
 	}
-	sort.Float64s(gaps)
+	slices.Sort(gaps)
 	median := gaps[len(gaps)/2]
 	mean, sd := meanStd(gaps)
 	cv := 0.0
