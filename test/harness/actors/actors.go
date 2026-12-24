@@ -86,13 +86,6 @@ func (rc *Recorder) Err() error {
 	return rc.err
 }
 
-// Requests returns the recorded requests (empty for a streaming recorder).
-func (rc *Recorder) Requests() []Request {
-	rc.mu.Lock()
-	defer rc.mu.Unlock()
-	return append([]Request(nil), rc.reqs...)
-}
-
 // Env is what an actor needs to run.
 type Env struct {
 	Target string // base URL of Bindii

@@ -10,7 +10,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
@@ -119,6 +118,3 @@ func (c *Common) NewClient(name string, scopes []string, h client.Handler, log *
 func SignalContext() (context.Context, context.CancelFunc) {
 	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 }
-
-// IsNotExist reports a missing file.
-func IsNotExist(err error) bool { return errors.Is(err, fs.ErrNotExist) }

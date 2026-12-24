@@ -80,17 +80,6 @@ func (c *CounterVec) Add(v float64, labelVals ...string) { c.f.get(labelVals).ad
 // Inc increments by one.
 func (c *CounterVec) Inc(labelVals ...string) { c.Add(1, labelVals...) }
 
-// GaugeVec is a gauge with labels.
-type GaugeVec struct{ f *family }
-
-// Gauge registers (or returns) a gauge family.
-func (r *Registry) Gauge(name, help string, labels ...string) *GaugeVec {
-	return &GaugeVec{f: r.family(name, help, "gauge", labels)}
-}
-
-// Set sets the gauge.
-func (g *GaugeVec) Set(v float64, labelVals ...string) { g.f.get(labelVals).set(v) }
-
 // GaugeFunc registers a gauge whose samples are read at scrape time.
 func (r *Registry) GaugeFunc(name, help string, labels []string, fn func() []Sample) {
 	f := r.family(name, help, "gauge", labels)
@@ -149,18 +138,6 @@ func (s *series) add(v float64) {
 			return
 		}
 	}
-}
-
-func (s *series) set(v float64) { s.val.Store(math.Float64bits(v)) }
-
-// Value returns the current value of a series (for tests).
-func (c *CounterVec) Value(labelVals ...string) float64 {
-	return math.Float64frombits(c.f.get(labelVals).val.Load())
-}
-
-// Value returns the current value of a gauge series.
-func (g *GaugeVec) Value(labelVals ...string) float64 {
-	return math.Float64frombits(g.f.get(labelVals).val.Load())
 }
 
 // WritePrometheus writes every family in the Prometheus text format.
@@ -350,9 +327,6 @@ func (h *HistogramVec) Observe(v float64, labelVals ...string) {
 		}
 	}
 }
-
-// Count returns the number of observations in a series (for tests).
-func (h *HistogramVec) Count(labelVals ...string) uint64 { return h.get(labelVals).count.Load() }
 
 func (h *HistogramVec) write(b *strings.Builder) {
 	fmt.Fprintf(b, "# HELP %s %s\n# TYPE %s histogram\n", h.name, escapeHelp(h.help), h.name)

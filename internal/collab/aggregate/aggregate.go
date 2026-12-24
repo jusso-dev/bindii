@@ -1072,9 +1072,6 @@ func (a *Aggregator) ResolveDispute(ip string, upheld bool) {
 	a.recheckPublishedLocked(a.now())
 }
 
-// ClearDispute lifts a dispute without penalty.
-func (a *Aggregator) ClearDispute(ip string) { a.ResolveDispute(ip, false) }
-
 // NodeInfo returns a copy of a node's state.
 func (a *Aggregator) NodeInfo(id string) (Node, bool) {
 	a.mu.Lock()

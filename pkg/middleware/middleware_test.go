@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jusso-dev/bindii/internal/config"
 	"github.com/jusso-dev/bindii/internal/proxy"
 )
 
@@ -253,5 +254,83 @@ func TestEmbeddedReloadKeepsAPIDecoysOut(t *testing.T) {
 	}
 	if has("/mcp") || has("/v1/chat/completions") {
 		t.Fatal("reload brought the API decoys back")
+	}
+}
+
+// An application that embeds Bindii has no CLI: RolloutStatus and
+// RolloutResume are how it sees and ends an automatic rollback.
+func TestEmbeddedRollbackCanBeResumed(t *testing.T) {
+	c := DefaultConfig()
+	c.Mode = "enforce"
+	c.Rollback.MinRequests = 50
+	b, err := New(Options{Config: &c, Logger: quiet(), UpstreamIsLocal: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Close(context.Background()) }()
+	b.Engine().SetStages([]proxy.Stage{proxy.StageFunc{N: "block", F: func(_ context.Context, _ *proxy.RequestContext) (proxy.Action, error) {
+		return proxy.Action{Kind: proxy.ActionBlock}, nil
+	}}})
+	h := b.Handler(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	get := func() int {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", http.NoBody))
+		return rec.Code
+	}
+	if mode, forced, _ := b.RolloutStatus(); mode != "enforce" || forced || b.RolloutResume() {
+		t.Fatalf("before the rollback: %s, forced %v", mode, forced)
+	}
+	if code := get(); code != http.StatusForbidden {
+		t.Fatalf("not enforcing: %d", code)
+	}
+	for range 100 {
+		get()
+	}
+	for {
+		if mode, forced, reason := b.RolloutStatus(); forced {
+			if mode != "enforce" || reason == "" {
+				t.Fatalf("mode %q, reason %q", mode, reason)
+			}
+			break
+		}
+		time.Sleep(10 * time.Millisecond) // the breaker evaluates in the background
+	}
+	if code := get(); code != http.StatusOK {
+		t.Fatalf("still enforcing after the rollback: %d", code)
+	}
+	if !b.RolloutResume() || b.RolloutResume() {
+		t.Fatal("RolloutResume must report whether a rollback was active")
+	}
+	if code := get(); code != http.StatusForbidden {
+		t.Fatalf("not enforcing after the resume: %d", code)
+	}
+}
+
+// Shutdown waits for every request, and the tarpit holds some for minutes.
+func TestDrainLetsShutdownFinish(t *testing.T) {
+	c := DefaultConfig()
+	c.Mode = "enforce"
+	c.Tarpit.MaxDuration = config.Duration(time.Hour)
+	b, err := New(Options{Config: &c, Logger: quiet(), UpstreamIsLocal: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Close(context.Background()) }()
+	b.Engine().SetStages([]proxy.Stage{proxy.StageFunc{N: "tarpit", F: func(_ context.Context, _ *proxy.RequestContext) (proxy.Action, error) {
+		return proxy.Action{Kind: proxy.ActionTarpit}, nil
+	}}})
+	srv := httptest.NewUnstartedServer(b.Handler(http.NotFoundHandler()))
+	srv.Config.RegisterOnShutdown(b.Drain)
+	srv.Start()
+	defer srv.Close()
+	resp, err := http.Get(srv.URL) // returns with the headers; the body drips
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if err := srv.Config.Shutdown(ctx); err != nil {
+		t.Fatalf("shutdown: %v", err)
 	}
 }
