@@ -156,6 +156,7 @@ For an external target, set `observability.decisions_log.format: json` and point
 - Nightly (`.github/workflows/nightly.yml`):
   - the `mixed` profile in shadow mode and again in enforce mode (`--mode enforce`, the same actors, baseline `mixed-enforce.json`), and the `enforce` profile, each against its baseline;
   - stage benchmarks, memory tests and the rate-stepped load test;
+  - every fuzz target for two minutes;
   - a soak run (the mixed profile for three hours by default).
   
   Reports are kept as artefacts for 90 days so results can be compared over time.
