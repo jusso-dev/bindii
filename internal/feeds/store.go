@@ -47,9 +47,12 @@ type SourceState struct {
 	Previous []string `json:"previous,omitempty"` // most recent first
 	// Live is the version that enforces while Current is staged; empty when
 	// none did.
-	Live        string    `json:"live"`
-	Phase       Phase     `json:"phase,omitempty"`
-	StagedAt    time.Time `json:"staged_at,omitzero"`
+	Live     string    `json:"live"`
+	Phase    Phase     `json:"phase,omitempty"`
+	StagedAt time.Time `json:"staged_at,omitzero"`
+	// TrialsSince is when the first of the versions was staged that have
+	// replaced each other on trial, none of which has been judged.
+	TrialsSince time.Time `json:"trials_since,omitzero"`
 	ActivatedAt time.Time `json:"activated_at,omitzero"`
 	// StagedWorst is the worst staged-content rate seen during the
 	// current staging period (checked every tick), and StagedWhy explains
@@ -72,6 +75,15 @@ type SourceState struct {
 	// succeeds), for the feed_update_failed_for alert.
 	FailingSince time.Time `json:"failing_since,omitzero"`
 	AllowBelow   string    `json:"allow_downgrade_to,omitempty"`
+}
+
+// trialMustEnd reports whether a newer version has to wait until the one on
+// trial has been judged. For one staging period newer ones may replace it: they
+// may correct it. If they always could, a feed that publishes more often than
+// that would never enforce anything. A trial that is over and has not led to a
+// promotion does not keep anything waiting: something is wrong with it.
+func (st *SourceState) trialMustEnd(period time.Duration, now time.Time) bool {
+	return st.Phase == PhaseStaged && !st.TrialsSince.IsZero() && !now.Before(st.TrialsSince.Add(period)) && now.Before(st.StagedAt.Add(period))
 }
 
 // enforcing returns the version that should enforce, verified with trust, or

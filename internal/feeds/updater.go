@@ -509,6 +509,12 @@ func (u *Updater) maintain(name string) {
 		u.log.Info("feed version applied from disk", "source", src.Name, "version", st.Current, "phase", st.Phase)
 	}
 	now := u.now()
+	if st.Phase == PhaseStaged && (st.StagedAt.After(now) || st.TrialsSince.After(now)) {
+		// The clock was ahead and has been corrected: the trial would last
+		// until it gets there again.
+		st.StagedAt, st.TrialsSince = now, now
+		_ = u.store.SaveState(src.Name, st)
+	}
 	if st.Phase == PhaseStaged && st.StagedFailed == "" && u.stageOK != nil {
 		// Judge the staged content on every tick, so a spike early in the
 		// staging period is caught even after it leaves the rate window.
@@ -552,7 +558,15 @@ func (u *Updater) maintain(name string) {
 // ErrNotModified means the source has nothing new.
 var ErrNotModified = errors.New("not modified")
 
-// Update checks one source now. force ignores the stored ETag. The
+// errOnTrial means that there is a newer version, which has to wait.
+var errOnTrial = errors.New("the version on trial is judged first")
+
+func (u *Updater) mustWait(st SourceState, s Settings, version string) bool {
+	return CompareVersions(version, st.Current) > 0 && st.trialMustEnd(s.StagingPeriod, u.now())
+}
+
+// Update checks one source now. force ignores the stored ETag, and installs a
+// newer version even when the one on trial should run to its end. The
 // network fetch runs without the state lock; state is re-read under the
 // lock before anything is installed or saved, so a rollback or
 // allow-downgrade made meanwhile (by the CLI or an automatic rollback) is
@@ -581,9 +595,12 @@ func (u *Updater) Update(ctx context.Context, name string, force bool) error {
 	ix := indexInfo{etag: st.ETag, lastMod: st.LastMod, expires: st.IndexExpires}
 	if src.Path != "" {
 		cand, err = u.fromDir(src, s, st)
+		if err == nil && !force && len(cand) > 0 && u.mustWait(st, s, cand[0].Manifest.Version) && u.policy(src, st, cand[0].Manifest) == nil {
+			err = errOnTrial
+		}
 	} else {
 		var b *Bundle
-		b, ix, err = u.fromIndex(ctx, src, s, st)
+		b, ix, err = u.fromIndex(ctx, src, s, st, force)
 		if b != nil {
 			cand = []*Bundle{b}
 		}
@@ -616,6 +633,13 @@ func (u *Updater) Update(ctx context.Context, name string, force bool) error {
 	}
 	if errors.Is(err, ErrNotModified) {
 		return commit()
+	}
+	if errors.Is(err, errOnTrial) {
+		// Nothing of the index is committed, so the next poll sees it again.
+		u.log.Info("a newer feed version waits until the one on trial has been judged", "source", name, "on_trial", cur.Current)
+		cur.LastError, cur.FailingSince = "", time.Time{}
+		u.countUpdate(name, "ok")
+		return u.store.SaveState(name, cur)
 	}
 	if err != nil {
 		failing()
@@ -738,6 +762,9 @@ func (u *Updater) install(src Source, s Settings, st *SourceState, b *Bundle) er
 	now := u.now()
 	st.StagedFailed = ""
 	if staged {
+		if st.Phase != PhaseStaged || st.TrialsSince.IsZero() || st.TrialsSince.After(now) {
+			st.TrialsSince = now
+		}
 		st.Phase, st.StagedAt = PhaseStaged, now
 	} else {
 		st.Phase, st.ActivatedAt = PhaseActive, now
@@ -1004,7 +1031,7 @@ type indexInfo struct {
 // index validators to commit once it is installed. A delta from the local
 // version is preferred; if it cannot be fetched, opened or applied, the
 // full bundle is used.
-func (u *Updater) fromIndex(ctx context.Context, src Source, s Settings, st SourceState) (*Bundle, indexInfo, error) {
+func (u *Updater) fromIndex(ctx context.Context, src Source, s Settings, st SourceState, force bool) (*Bundle, indexInfo, error) {
 	base, err := url.Parse(src.URL)
 	if err != nil || base.Scheme != "https" {
 		return nil, indexInfo{}, fmt.Errorf("feed %s: index URL must be https", src.Name)
@@ -1027,6 +1054,9 @@ func (u *Updater) fromIndex(ctx context.Context, src Source, s Settings, st Sour
 	info.expires = ix.ExpiresAt
 	if ix.Latest == st.Current && st.Phase != PhaseEvicted {
 		return nil, info, ErrNotModified
+	}
+	if !force && u.mustWait(st, s, ix.Latest) {
+		return nil, info, errOnTrial
 	}
 	fetch := func(r Ref) (*Bundle, error) {
 		target, err := resolveRef(base, r.URL)

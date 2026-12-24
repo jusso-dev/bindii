@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -1262,5 +1263,169 @@ func TestPromotionWaitsUntilItCanBeSaved(t *testing.T) {
 	}
 	if len(sink.acts) != before || len(sink.deac) != 1 {
 		t.Fatalf("expired: activated %d times, deactivated %d times", len(sink.acts)-before, len(sink.deac))
+	}
+}
+
+var feedServerOf = map[string]*feedServer{}
+
+// frequentFeed is an updater with trials of an hour, a clock, and a function
+// that publishes 1.0.n.
+func frequentFeed(t *testing.T) (u *Updater, sink *recSink, now *time.Time, publish func(n int) string) {
+	t.Helper()
+	k := newKey(t)
+	fs := &feedServer{files: map[string][]byte{}}
+	srv := httptest.NewTLSServer(fs)
+	t.Cleanup(srv.Close)
+	u, sink = newUpdater(t, srv, k, true)
+	feedServerOf[u.sources["community"].URL] = fs
+	at := base.Add(time.Hour)
+	u.now = func() time.Time { return at }
+	return u, sink, &at, func(n int) string {
+		v := fmt.Sprintf("1.0.%d", n)
+		m := manifest("community", v)
+		m.ExpiresAt = at.Add(24 * time.Hour)
+		fs.publish(t, k, v, bundle(t, k, m, v1Files), nil)
+		return v
+	}
+}
+
+func poll(t *testing.T, u *Updater) SourceState {
+	t.Helper()
+	if err := u.Update(context.Background(), "community", false); err != nil {
+		t.Fatal(err)
+	}
+	st, err := u.store.LoadState("community")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+func (r *recSink) enforced() (versions []string) {
+	for _, a := range r.acts {
+		if !a.Shadow {
+			versions = append(versions, a.Version)
+		}
+	}
+	return versions
+}
+
+// A feed that publishes more often than its versions are on trial must still
+// get to enforce.
+func TestFrequentVersionsArePromoted(t *testing.T) {
+	u, sink, now, publish := frequentFeed(t)
+	for n := 1; n <= 24; n++ { // for twelve hours
+		publish(n)
+		for range 2 {
+			if st := poll(t, u); !st.LastCheck.Equal(*now) || st.LastError != "" {
+				t.Fatalf("polls stopped: %+v", st)
+			}
+			*now = now.Add(15 * time.Minute)
+			u.Tick()
+		}
+	}
+	if got := sink.enforced(); len(got) < 5 {
+		t.Fatalf("only %v of 24 versions were enforced in twelve hours", got)
+	}
+	// An operator does not have to wait.
+	v := publish(25)
+	if err := u.Update(context.Background(), "community", true); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := u.store.LoadState("community"); st.Current != v {
+		t.Fatalf("the operator's update did not install %s: %+v", v, st)
+	}
+}
+
+// A correction that is published while a bad version is on trial must keep
+// it from ever enforcing.
+func TestCorrectionReplacesTheVersionOnTrial(t *testing.T) {
+	u, sink, now, publish := frequentFeed(t)
+	bad := publish(1)
+	poll(t, u)
+	*now = now.Add(15 * time.Minute)
+	good := publish(2)
+	poll(t, u)
+	for range 20 {
+		*now = now.Add(15 * time.Minute)
+		u.Tick()
+		poll(t, u)
+	}
+	if got := sink.enforced(); len(got) != 1 || got[0] != good {
+		t.Fatalf("enforced %v, want only %s and never %s", got, good, bad)
+	}
+}
+
+// A clock that was ahead when a trial began must not keep it going until the
+// time comes round again, nor let newer versions replace it until then, also
+// when the daemon is restarted in between.
+func TestTrialSurvivesAClockCorrection(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		u, sink, now, publish := frequentFeed(t)
+		*now = now.Add(20 * time.Hour)
+		publish(1)
+		poll(t, u)
+		*now = now.Add(-20 * time.Hour)
+		if restart {
+			u.Restore()
+		}
+		for n := 2; n < 20; n++ { // for nine hours
+			publish(n)
+			poll(t, u)
+			*now = now.Add(30 * time.Minute)
+			u.Tick()
+		}
+		if got := sink.enforced(); len(got) < 3 {
+			t.Errorf("restart %v: only %v enforced", restart, got)
+		}
+	}
+}
+
+// A version on trial that is damaged on disk can never be promoted. The
+// feed must recover with the next one.
+func TestDamagedTrialDoesNotBlockTheFeed(t *testing.T) {
+	u, sink, now, publish := frequentFeed(t)
+	v := publish(1)
+	poll(t, u)
+	if err := os.RemoveAll(filepath.Join(u.store.Root, "community", "versions", v)); err != nil {
+		t.Fatal(err)
+	}
+	*now = now.Add(50 * time.Minute)
+	for n := 2; n < 14; n++ {
+		*now = now.Add(15 * time.Minute)
+		u.Tick()
+		if n == 2 {
+			publish(n)
+		}
+		poll(t, u)
+	}
+	if got := sink.enforced(); len(got) != 1 || got[0] != "1.0.2" {
+		t.Fatalf("enforced %v, want 1.0.2", got)
+	}
+}
+
+// Waiting must not cost a download on every poll.
+func TestWaitingVersionIsNotDownloaded(t *testing.T) {
+	u, _, now, publish := frequentFeed(t)
+	publish(1)
+	poll(t, u)
+	*now = now.Add(45 * time.Minute)
+	u.Tick()
+	publish(2)
+	poll(t, u) // replaces it
+	*now = now.Add(20 * time.Minute)
+	u.Tick()
+	v := publish(3)
+	fs := feedServerOf[u.sources["community"].URL]
+	n := len(fs.gets)
+	for range 3 {
+		if st := poll(t, u); st.Current != "1.0.2" || !st.LastCheck.Equal(*now) {
+			t.Fatalf("%+v", st)
+		}
+	}
+	for _, g := range fs.gets[n:] {
+		if strings.Contains(g, "bundle") {
+			t.Fatalf("%s was downloaded while it waits: %v", v, fs.gets[n:])
+		}
 	}
 }

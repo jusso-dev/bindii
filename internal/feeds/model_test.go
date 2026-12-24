@@ -85,14 +85,15 @@ func TestFeedStatesAgainstRules(t *testing.T) {
 				} else {
 					daemon.Apply(settings, []Source{src})
 				}
-				err := u.Update(context.Background(), "community", true)
-				if err == nil {
+				force := r.IntN(3) != 0 // an operator, or a poll
+				err := u.Update(context.Background(), "community", force)
+				if got, _ := u.store.LoadState("community"); err == nil && got.Current == version {
 					signer[version] = key.pub.ID
 					if !settings.Staged {
 						started[version], mayStart = true, true
 					}
 				}
-				op = fmt.Sprintf("%s installs %s signed by %s, staged %v: %v", who, version, key.pub.ID[:4], settings.Staged, err)
+				op = fmt.Sprintf("%s installs %s signed by %s, staged %v, forced %v: %v", who, version, key.pub.ID[:4], settings.Staged, force, err)
 			case k < 11:
 				d := []time.Duration{10 * time.Minute, 40 * time.Minute, 2 * time.Hour, 9 * time.Hour}[r.IntN(4)]
 				now = now.Add(d)
