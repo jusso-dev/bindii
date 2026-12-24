@@ -431,10 +431,8 @@ func (s *Store) add(_ context.Context, d Decision) (Decision, bool, error) {
 		}
 		return c, false, nil
 	}
-	if len(s.byID) >= s.max {
-		if !s.evictLocked(tierOf(d)) {
-			return Decision{}, false, ErrFull
-		}
+	if len(s.byID) >= s.max && s.sweepLocked() == 0 && !s.evictLocked(tierOf(d)) {
+		return Decision{}, false, ErrFull
 	}
 	d.ID = s.nextID
 	s.nextID++
@@ -755,9 +753,13 @@ func (s *Store) expireLocked(e *entry) {
 // Sweep removes expired decisions and records delete deltas. It returns
 // the number removed.
 func (s *Store) Sweep() int {
-	now := s.now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.sweepLocked()
+}
+
+func (s *Store) sweepLocked() int {
+	now := s.now()
 	n := 0
 	for t := range s.tiers {
 		h := &s.tiers[t]
@@ -994,7 +996,9 @@ func (s *Store) changesLocked(since int64, f Filter, limit int) (Delta, error) {
 		if len(f.Scopes) > 0 && !containsScope(f.Scopes, c.d.Scope) {
 			continue
 		}
-		if c.deleted || !s.matchLocked(c.d, f) {
+		// A change that only hides the decision from bouncers does not delete
+		// it for a client that asked for shadow decisions too.
+		if c.deleted && (!c.hidden || !f.IncludeShadow) || !s.matchLocked(c.d, f) {
 			// Visibility is evaluated now, not as of the change: a replayed
 			// change for a decision that is no longer visible (since made
 			// shadow or exempt, for example) is reported deleted, never as
