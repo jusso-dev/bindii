@@ -4,6 +4,10 @@
 //	b, _ := middleware.New(middleware.Options{UpstreamIsLocal: true})
 //	e := echo.New()
 //	e.Use(echoadapter.New(b))
+//
+// Use it before other middleware. A handler's error is turned into its
+// response inside Bindii, which records the status, so middleware around
+// Bindii sees no error.
 package echoadapter
 
 import (
