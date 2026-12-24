@@ -190,8 +190,8 @@ func (rc *RequestContext) InspectBody() ([]byte, error) {
 		return nil, rc.bodyErr
 	}
 	rc.bodyPrefix = buf.Bytes()
-	orig := r.Body
-	r.Body = &replayBody{Reader: io.MultiReader(bytes.NewReader(rc.bodyPrefix), orig), closer: orig}
+	src := newBodySource(rc.bodyPrefix, r.Body)
+	r.Body, r.GetBody = src.current, src.again
 	return rc.bodyPrefix, rc.bodyErr
 }
 
@@ -205,10 +205,3 @@ var ErrClientBody = errors.New("reading client request body")
 type rcHolder struct {
 	rc atomic.Pointer[RequestContext]
 }
-
-type replayBody struct {
-	io.Reader
-	closer io.Closer
-}
-
-func (b *replayBody) Close() error { return b.closer.Close() }

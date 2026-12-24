@@ -1,0 +1,120 @@
+package proxy
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+)
+
+type closeCounter struct {
+	io.Reader
+	closed int
+}
+
+func (c *closeCounter) Close() error { c.closed++; return nil }
+
+// A body can be sent again until something after the inspected prefix has
+// been read, and a reader that has been replaced reads nothing more.
+func TestBodyCanBeSentAgain(t *testing.T) {
+	rest := &closeCounter{Reader: strings.NewReader("rest")}
+	s := newBodySource([]byte("prefix-"), rest)
+	first := s.current
+	buf := make([]byte, 3)
+	if n, err := first.Read(buf); n != 3 || err != nil {
+		t.Fatal(n, err)
+	}
+	_ = first.Close() // as the transport does before it asks again
+	if rest.closed != 0 {
+		t.Fatal("the client's body was closed before it was used")
+	}
+	second, err := s.again()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := first.Read(buf); n != 0 || !errors.Is(err, http.ErrBodyReadAfterClose) {
+		t.Fatalf("the first reader still reads: %d %v", n, err)
+	}
+	if b, err := io.ReadAll(second); string(b) != "prefix-rest" || err != nil {
+		t.Fatalf("%q %v", b, err)
+	}
+	if _, err := s.again(); !errors.Is(err, errBodyUsed) {
+		t.Fatalf("a body that is gone can be sent again: %v", err)
+	}
+	_ = first.Close() // the proxy closes the one it was given at the end
+	if rest.closed == 0 {
+		t.Fatal("the client's body in use was not closed")
+	}
+
+	// Nothing after the prefix: it can be sent as often as needed.
+	s = newBodySource([]byte("all"), io.NopCloser(strings.NewReader("")))
+	for range 3 {
+		r, err := s.again()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b, err := io.ReadAll(r); string(b) != "all" || err != nil {
+			t.Fatalf("%q %v", b, err)
+		}
+	}
+}
+
+type roundTrips []func(*http.Request) (*http.Response, error)
+
+func (r *roundTrips) RoundTrip(req *http.Request) (*http.Response, error) {
+	f := (*r)[0]
+	*r = (*r)[1:]
+	return f(req)
+}
+
+// Another client's cancellation must not fail a request, unless sending it
+// again might do something twice.
+func TestRetryAfterAnotherClientsCancellation(t *testing.T) {
+	var got []string
+	read := func(r *http.Request) {
+		var b []byte
+		if r.Body != nil {
+			b, _ = io.ReadAll(r.Body)
+			_ = r.Body.Close()
+		}
+		got = append(got, string(b))
+	}
+	canceled := func(r *http.Request) (*http.Response, error) { read(r); return nil, context.Canceled }
+	broken := func(r *http.Request) (*http.Response, error) { read(r); return nil, io.ErrUnexpectedEOF }
+	fine := func(r *http.Request) (*http.Response, error) { read(r); return &http.Response{StatusCode: 200}, nil }
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, c := range []struct {
+		name, method, prefix, rest string
+		ctx                        context.Context
+		steps                      roundTrips
+		ok                         bool
+		sent                       int
+	}{
+		{"get", "GET", "", "", context.Background(), roundTrips{canceled, canceled, fine}, true, 3},
+		{"put", "PUT", "body", "", context.Background(), roundTrips{canceled, fine}, true, 2},
+		{"put too large to keep", "PUT", "body", "more", context.Background(), roundTrips{canceled}, false, 1},
+		{"post", "POST", "body", "", context.Background(), roundTrips{canceled}, false, 1},
+		{"its own client is gone", "GET", "", "", gone, roundTrips{canceled}, false, 1},
+		{"the upstream failed", "GET", "", "", context.Background(), roundTrips{broken}, false, 1},
+		{"for ever", "GET", "", "", context.Background(), roundTrips{canceled, canceled, canceled}, false, 3},
+	} {
+		got = nil
+		r, _ := http.NewRequestWithContext(c.ctx, c.method, "http://a/", http.NoBody)
+		if c.prefix != "" {
+			src := newBodySource([]byte(c.prefix), io.NopCloser(strings.NewReader(c.rest)))
+			r.Body, r.GetBody = src.current, src.again
+		}
+		resp, err := retryTransport{&c.steps}.RoundTrip(r)
+		if (err == nil) != c.ok || (resp != nil) != c.ok || len(got) != c.sent {
+			t.Errorf("%s: %v, sent %d times", c.name, err, len(got))
+		}
+		for _, b := range got {
+			if b != c.prefix+c.rest {
+				t.Errorf("%s: sent %q", c.name, b)
+			}
+		}
+	}
+}

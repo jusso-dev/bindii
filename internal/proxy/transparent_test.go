@@ -116,6 +116,9 @@ func TestProxyIsTransparent(t *testing.T) {
 			if err != nil {
 				t.Fatalf("reading the body: %v", err)
 			}
+			if len(body) == 0 && resp.Header.Get("Content-Length") == "0" {
+				resp.Header.Del("Content-Length") // or an empty chunked body
+			}
 			if resp.StatusCode == http.StatusNotModified {
 				resp.Header.Del("Content-Type") // there is no content
 			}

@@ -142,7 +142,7 @@ func newReverseProxy(target *url.URL, tr *http.Transport, preserveHost bool, o R
 	trusted := o.TrustedProxies
 	log := o.Log
 	return &httputil.ReverseProxy{
-		Transport:  tr,
+		Transport:  retryTransport{tr},
 		BufferPool: copyBuffers,
 		// Flush immediately for streaming responses (SSE, chunked) while
 		// letting ReverseProxy batch ordinary bodies.
