@@ -63,7 +63,7 @@ func ClientIPFrom(peer netip.Addr, peerSource string, h http.Header, trusted []n
 func walk(hops []string, trusted []netip.Prefix) (netip.Addr, bool) {
 	var last netip.Addr
 	for i := len(hops) - 1; i >= 0 && len(hops)-i <= maxForwardedHops; i-- {
-		ip, ok := parseHop(hops[i])
+		ip, ok := ParseHop(hops[i])
 		if !ok {
 			return last, last.IsValid()
 		}
@@ -105,7 +105,13 @@ func parseForwarded(values []string) []string {
 	return out
 }
 
+// splitQuoted splits s at sep outside double quotes. A quote left open is
+// not one: a client can send it to swallow what the proxy appends after it,
+// so then every separator counts.
 func splitQuoted(s string, sep byte) []string {
+	if strings.Count(s, `"`)%2 != 0 {
+		return strings.Split(s, string(sep))
+	}
 	var out []string
 	inQ := false
 	start := 0
@@ -123,9 +129,9 @@ func splitQuoted(s string, sep byte) []string {
 	return append(out, s[start:])
 }
 
-// parseHop parses an address with optional port, brackets for IPv6, or an
+// ParseHop parses an address with optional port, brackets for IPv6, or an
 // RFC 7239 obfuscated identifier (rejected).
-func parseHop(s string) (netip.Addr, bool) {
+func ParseHop(s string) (netip.Addr, bool) {
 	s = strings.TrimSpace(s)
 	if s == "" || len(s) > 64 {
 		return netip.Addr{}, false

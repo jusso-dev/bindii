@@ -22,7 +22,11 @@ const EnvPrefix = "BINDII_"
 // ReservedEnv lists BINDII_ variables that are not configuration keys and
 // are therefore skipped by the environment overlay.
 var ReservedEnv = map[string]bool{
-	"BINDII_CONFIG": true, // path to the configuration file, read by the CLI
+	"BINDII_CONFIG":       true, // path to the configuration file, read by the CLI
+	"BINDII_ADMIN_TOKEN":  true, // read by the CLI
+	"BINDII_API_URL":      true, // read by the bouncers, as are the next two
+	"BINDII_API_KEY":      true,
+	"BINDII_API_KEY_FILE": true,
 }
 
 // maxConfigBytes bounds the size of a configuration file.
@@ -65,6 +69,7 @@ type Snapshot struct {
 	Source   string    // file path, empty when no file was used
 	LoadedAt time.Time // when the snapshot was built
 	Warnings []string  // non-fatal findings, for example group-writable files
+	empty    bool      // the file holds no settings
 }
 
 // Config returns the configuration. Callers must not modify it.
@@ -88,6 +93,8 @@ func Load(path string, env []string, flags map[string]string) (*Snapshot, error)
 			return nil, Errors{{Msg: err.Error()}}
 		} else if doc != nil {
 			root = doc
+		} else {
+			snap.empty = true
 		}
 	}
 

@@ -192,7 +192,7 @@ The nftables backend works like this:
 
 Where nftables is unavailable, it falls back to ipset plus iptables/ip6tables:
 
-- it uses the ipsets `bindii-v4`, `bindii-v4-nets`, `bindii-v6` and `bindii-v6-nets`, with timeouts. A snapshot rebuilds each set in a temporary set and swaps it in atomically;
+- it uses the ipsets `bindii-v4`, `bindii-v4-nets`, `bindii-v6` and `bindii-v6-nets`, with timeouts, for up to 1,048,576 entries each. ipset accepts timeouts of about 24 days at most, so longer decisions are renewed by the regular resync. A snapshot rebuilds each set in a temporary set and swaps it in atomically;
 - it adds a `BINDII` chain and one jump rule in `INPUT` and `FORWARD`. Missing rules are added and the chain is never flushed, so a restart leaves no gap;
 - uninstall removes exactly those.
 
@@ -207,7 +207,7 @@ bindii-bouncer-http --key-file /etc/bindii/http.key --listen 127.0.0.1:8081 \
 
 `GET /check` returns 200 (allow) or 403 (deny) for the client address:
 
-- **Client address:** it reads `X-Forwarded-For`, but only from `--trusted-proxies`. The header is read right to left, skipping trusted proxies, so entries a client supplies itself are ignored. `X-Real-IP` is not read by default, because Traefik ForwardAuth passes client headers through unchanged. Enable it with `--headers X-Real-IP,X-Forwarded-For` only when every proxy in front overwrites it, as the Nginx and Caddy examples below do.
+- **Client address:** it reads `X-Forwarded-For`, but only from `--trusted-proxies`. The header is read right to left, skipping trusted proxies, so entries a client supplies itself are ignored. An address may carry a port. If a trusted proxy's header cannot be read, the bouncer logs an error and allows the request, or denies it with `--fail-closed`. `X-Real-IP` is not read by default, because Traefik ForwardAuth passes client headers through unchanged. Enable it with `--headers X-Real-IP,X-Forwarded-For` only when every proxy in front overwrites it, as the Nginx and Caddy examples below do.
 - **Actions:** by default only `block` decisions deny; use `--actions block,tarpit` to deny more.
 - **Health:** `GET /healthz` reports health. With `--fail-closed` it returns 503 when Bindii has been unreachable.
 
@@ -266,6 +266,7 @@ Syncing works like this:
 - **Reconciliation:** the remote state is read and reconciled on every push, so manual drift is repaired. A full reconcile also runs at least every 10 minutes.
 - **Errors and rate limits:** these back off exponentially, up to 15 minutes.
 - **Limits:** when there are more addresses than the target accepts, the most recent decisions win.
+- **Restarts:** the target is left alone until the first snapshot (or the decision cache) has been read, so a restart while Bindii is unreachable does not empty it.
 
 Credentials come only from environment variables or 0600 files and are never logged.
 

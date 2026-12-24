@@ -76,7 +76,7 @@ func run(args []string) int {
 			hdrs = append(hdrs, h)
 		}
 	}
-	h := &bouncer.CheckHandler{Matcher: m, Client: cl, Trusted: nets, Headers: hdrs, FailClosed: *failClosed}
+	h := &bouncer.CheckHandler{Matcher: m, Client: cl, Trusted: nets, Headers: hdrs, FailClosed: *failClosed, Log: log}
 	ctx, stop := bouncer.SignalContext()
 	defer stop()
 	go cl.Run(ctx)

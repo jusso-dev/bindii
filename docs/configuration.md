@@ -27,7 +27,7 @@ Configuration files may later hold references to secrets. Bindii refuses to star
 
 ## Hot reload
 
-Bindii watches the configuration file's directory (so editor renames and Kubernetes ConfigMap swaps are seen), waits 500 ms for changes to settle, then parses and validates. A valid file is swapped in atomically. An invalid file is logged (rate-limited) and the last good configuration stays active. Sending `SIGHUP` triggers the same reload.
+Bindii watches the configuration file's directory (so editor renames and Kubernetes ConfigMap swaps are seen), waits 500 ms for changes to settle, then parses and validates. A valid file is swapped in atomically. An invalid file, or one that has become empty, is logged (rate-limited) and the last good configuration stays active. Sending `SIGHUP` triggers the same reload.
 
 Not every key can change while running. Keys that are applied on reload today:
 

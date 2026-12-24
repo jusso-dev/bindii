@@ -466,3 +466,21 @@ func TestStackFingerprintStableAcrossRequestTypes(t *testing.T) {
 		t.Fatal("version not included")
 	}
 }
+
+// A client must not swallow what the proxy appends by leaving a quote open.
+func TestForwardedOpenQuoteCannotHideProxy(t *testing.T) {
+	trusted := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
+	h := http.Header{"Forwarded": {`for=192.0.2.10;x=", for=203.0.113.66`}}
+	ip, src := ClientIPFrom(netip.MustParseAddr("10.0.0.1"), SourceRemoteAddr, h, trusted, []string{HeaderForwarded})
+	if ip.String() == "192.0.2.10" {
+		t.Fatalf("client chose its own address: %s (%s); the proxy reported 203.0.113.66", ip, src)
+	}
+}
+
+func TestTrustedLinkLocalProxy(t *testing.T) {
+	trusted := []netip.Prefix{netip.MustParsePrefix("fe80::/10")}
+	h := http.Header{"X-Forwarded-For": {"203.0.113.5"}}
+	if ip, _ := ClientIP(netip.MustParseAddr("fe80::1%eth0"), SourceRemoteAddr, h, trusted); ip.String() != "203.0.113.5" {
+		t.Fatalf("trusted proxy not recognised: client resolved to %s", ip)
+	}
+}

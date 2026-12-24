@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/netip"
 	"os/exec"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -136,8 +137,14 @@ type Firewall struct {
 	// any prefix covered by a wider one removed, each with the latest
 	// expiry among the decisions it stands for.
 	applied map[netip.Prefix]time.Time
-	timer   *time.Timer
+	// stale is set when an update failed: what is in the kernel is unknown,
+	// so the next one replaces everything instead of adding to it.
+	stale bool
+	timer *time.Timer
 }
+
+// firewallRetry is how soon a failed update is tried again.
+const firewallRetry = 10 * time.Second
 
 type held struct {
 	prefixes []netip.Prefix // the decision's network minus its exceptions
@@ -225,6 +232,10 @@ func (f *Firewall) elems(m map[netip.Prefix]time.Time) []Element {
 // reconcileLocked moves the kernel from applied to the desired state.
 func (f *Firewall) reconcileLocked(ctx context.Context) {
 	want := f.desired()
+	if f.stale {
+		f.replaceLocked(ctx, want)
+		return
+	}
 	now := f.Now()
 	var rm []Element
 	addM := map[netip.Prefix]time.Time{}
@@ -242,18 +253,26 @@ func (f *Firewall) reconcileLocked(ctx context.Context) {
 	add := f.elems(addM)
 	if len(rm) > 0 || len(add) > 0 {
 		if err := f.Backend.Update(ctx, rm, add); err != nil {
-			// The tracked state is unknown now: rebuild the sets in full.
 			f.Log.Warn("incremental firewall update failed; reloading the sets", "error", err.Error())
-			if err := f.Backend.Replace(ctx, f.elems(want)); err != nil {
-				f.Log.Error("reloading blocked addresses failed; retrying on the next change or resync", "error", err.Error())
-				f.applied = map[netip.Prefix]time.Time{}
-				f.armLocked(want)
-				return
-			}
+			f.replaceLocked(ctx, want)
+			return
 		}
 	}
 	f.applied = want
 	f.armLocked(want)
+}
+
+// replaceLocked reloads the sets in full, and retries soon if that fails.
+func (f *Firewall) replaceLocked(ctx context.Context, want map[netip.Prefix]time.Time) bool {
+	if err := f.Backend.Replace(ctx, f.elems(want)); err != nil {
+		f.Log.Error("loading blocked addresses failed; retrying", "error", err.Error(), "retry_in", firewallRetry.String())
+		f.stale, f.applied = true, map[netip.Prefix]time.Time{}
+		f.scheduleLocked(firewallRetry)
+		return false
+	}
+	f.stale, f.applied = false, want
+	f.armLocked(want)
+	return true
 }
 
 // armLocked schedules a reconcile when the earliest applied element
@@ -266,16 +285,25 @@ func (f *Firewall) armLocked(applied map[netip.Prefix]time.Time) {
 			next = exp
 		}
 	}
-	if f.timer != nil {
-		f.timer.Stop()
-		f.timer = nil
-	}
 	if next.IsZero() {
+		f.scheduleLocked(0)
 		return
 	}
 	// Reconcile just before the earliest element expires, so a narrower
 	// prefix hidden behind it is in the kernel before the cover times out.
-	f.timer = time.AfterFunc(max(next.Sub(f.Now())-2*time.Second, time.Second), func() {
+	f.scheduleLocked(max(next.Sub(f.Now())-2*time.Second, time.Second))
+}
+
+// scheduleLocked replaces the timer for the next reconcile; 0 clears it.
+func (f *Firewall) scheduleLocked(in time.Duration) {
+	if f.timer != nil {
+		f.timer.Stop()
+		f.timer = nil
+	}
+	if in <= 0 {
+		return
+	}
+	f.timer = time.AfterFunc(in, func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		f.mu.Lock()
@@ -325,13 +353,9 @@ func (f *Firewall) Snapshot(ds []client.Decision) {
 		}
 	}
 	want := f.desired()
-	if err := f.Backend.Replace(ctx, f.elems(want)); err != nil {
-		f.Log.Error("loading blocked addresses failed", "error", err.Error())
-		f.applied = map[netip.Prefix]time.Time{}
+	if !f.replaceLocked(ctx, want) {
 		return
 	}
-	f.applied = want
-	f.armLocked(want)
 	f.Log.Info("firewall loaded", "backend", f.Backend.Name(), "elements", len(want))
 }
 
@@ -527,15 +551,42 @@ func ipsetFor(e Element) string {
 	return IpsetV6Net
 }
 
+const (
+	// ipsetMaxElem is the size limit of each set; ipset's default of 65536
+	// is below the decision store's.
+	ipsetMaxElem = 1 << 20
+	// ipsetMaxTimeout is the longest timeout ipset accepts, in seconds
+	// (about 24 days). Resyncs renew longer decisions.
+	ipsetMaxTimeout = 2147483
+)
+
+type ipsetDef struct{ name, typ, family string }
+
+var ipsets = []ipsetDef{
+	{IpsetV4, "hash:ip", "inet"}, {IpsetV4Net, "hash:net", "inet"},
+	{IpsetV6, "hash:ip", "inet6"}, {IpsetV6Net, "hash:net", "inet6"},
+}
+
+func (d ipsetDef) create(name string) string {
+	return fmt.Sprintf("create %s %s family %s timeout 0 maxelem %d -exist", name, d.typ, d.family, ipsetMaxElem)
+}
+
+func ipsetAdd(set string, e Element) string {
+	return fmt.Sprintf("add %s %s timeout %d", set, e.String(), min(int64(e.Timeout/time.Second), ipsetMaxTimeout))
+}
+
 // Setup implements Backend.
 func (i *Ipset) Setup(ctx context.Context) error {
-	var b strings.Builder
-	fmt.Fprintf(&b, "create %s hash:ip family inet timeout 0 -exist\n", IpsetV4)
-	fmt.Fprintf(&b, "create %s hash:net family inet timeout 0 -exist\n", IpsetV4Net)
-	fmt.Fprintf(&b, "create %s hash:ip family inet6 timeout 0 -exist\n", IpsetV6)
-	fmt.Fprintf(&b, "create %s hash:net family inet6 timeout 0 -exist\n", IpsetV6Net)
-	if _, err := i.Run.Run(ctx, b.String(), "ipset", "restore", "-exist"); err != nil {
-		return err
+	for _, set := range ipsets {
+		if _, err := i.Run.Run(ctx, set.create(set.name)+"\n", "ipset", "restore", "-exist"); err != nil {
+			// -exist does not cover a set made with other parameters (by an
+			// earlier version). It still blocks, so keep it: the first
+			// snapshot swaps in one made with these.
+			names, lerr := i.Run.Run(ctx, "", "ipset", "list", "-n")
+			if lerr != nil || !slices.Contains(strings.Fields(names), set.name) {
+				return err
+			}
+		}
 	}
 	for _, fam := range []struct{ bin, v, n string }{{"iptables", IpsetV4, IpsetV4Net}, {"ip6tables", IpsetV6, IpsetV6Net}} {
 		// Own chain with drops for both sets. Missing rules are appended;
@@ -578,7 +629,7 @@ func (i *Ipset) restore(ctx context.Context, lines []string) error {
 func (i *Ipset) Update(ctx context.Context, rm, add []Element) error {
 	lines := make([]string, 0, len(rm)+len(add))
 	for _, e := range add {
-		lines = append(lines, fmt.Sprintf("add %s %s timeout %d", ipsetFor(e), e.String(), int64(e.Timeout/time.Second)))
+		lines = append(lines, ipsetAdd(ipsetFor(e), e))
 	}
 	for _, e := range rm {
 		lines = append(lines, fmt.Sprintf("del %s %s", ipsetFor(e), e.String()))
@@ -589,12 +640,14 @@ func (i *Ipset) Update(ctx context.Context, rm, add []Element) error {
 // Replace implements Backend: each set is rebuilt in a temporary set and
 // swapped in atomically, then the temporary set is destroyed.
 func (i *Ipset) Replace(ctx context.Context, elems []Element) error {
-	for _, set := range []struct{ name, typ, fam string }{{IpsetV4, "hash:ip", "inet"}, {IpsetV4Net, "hash:net", "inet"}, {IpsetV6, "hash:ip", "inet6"}, {IpsetV6Net, "hash:net", "inet6"}} {
+	for _, set := range ipsets {
 		tmp := set.name + "-tmp"
-		lines := []string{fmt.Sprintf("create %s %s family %s timeout 0 -exist", tmp, set.typ, set.fam), "flush " + tmp}
+		// Left over from an interrupted reload, perhaps by another version.
+		_, _ = i.Run.Run(ctx, "", "ipset", "destroy", tmp)
+		lines := []string{set.create(tmp), "flush " + tmp}
 		for _, e := range elems {
 			if ipsetFor(e) == set.name {
-				lines = append(lines, fmt.Sprintf("add %s %s timeout %d", tmp, e.String(), int64(e.Timeout/time.Second)))
+				lines = append(lines, ipsetAdd(tmp, e))
 			}
 		}
 		if err := i.restore(ctx, lines); err != nil {

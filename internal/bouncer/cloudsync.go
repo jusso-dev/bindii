@@ -38,6 +38,7 @@ type CloudSync struct {
 
 	mu      sync.Mutex
 	byID    map[int64]client.Decision
+	loaded  bool // a snapshot has arrived, so byID says what to block
 	dirty   chan struct{}
 	lastErr error
 }
@@ -65,6 +66,7 @@ func (s *CloudSync) Snapshot(ds []client.Decision) {
 	for _, d := range ds {
 		s.byID[d.ID] = d
 	}
+	s.loaded = true
 	s.mu.Unlock()
 	s.mark()
 }
@@ -92,7 +94,14 @@ func (s *CloudSync) Desired() []string {
 		ds = append(ds, d)
 	}
 	s.mu.Unlock()
-	sort.Slice(ds, func(i, j int) bool { return ds[i].CreatedAt.After(ds[j].CreatedAt) })
+	sort.Slice(ds, func(i, j int) bool {
+		if !ds[i].CreatedAt.Equal(ds[j].CreatedAt) {
+			return ds[i].CreatedAt.After(ds[j].CreatedAt)
+		}
+		// A feed's decisions share a time. Without a fixed order the ones
+		// kept at the limit would change with every sync.
+		return ds[i].ID > ds[j].ID
+	})
 	seen := map[netip.Prefix]bool{}
 	var out []string
 	for _, d := range ds {
@@ -121,7 +130,9 @@ func (s *CloudSync) Desired() []string {
 }
 
 // Run reconciles on changes (batched to Interval) and at least every ten
-// minutes, backing off exponentially on errors (rate limits included).
+// minutes, backing off exponentially on errors (rate limits included). It
+// waits for the first snapshot: until then there is nothing to compare the
+// remote list with, and syncing would empty it.
 func (s *CloudSync) Run(ctx context.Context) {
 	backoff := s.Interval
 	next := time.NewTimer(0)
@@ -141,7 +152,10 @@ func (s *CloudSync) Run(ctx context.Context) {
 			continue
 		case <-next.C:
 		}
-		if !pending {
+		s.mu.Lock()
+		loaded := s.loaded
+		s.mu.Unlock()
+		if !pending || !loaded {
 			next.Reset(s.Interval)
 			continue
 		}

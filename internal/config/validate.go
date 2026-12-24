@@ -2,9 +2,11 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"net"
 	"net/netip"
 	"net/url"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -16,6 +18,7 @@ func Validate(c *Config) Errors {
 	add := func(path, format string, args ...any) {
 		errs = append(errs, FieldError{Path: path, Msg: fmt.Sprintf(format, args...)})
 	}
+	checkFinite(reflect.ValueOf(c).Elem(), "", add)
 
 	if err := checkHostPort(c.Server.Listen); err != nil {
 		add("server.listen", "%v", err)
@@ -159,6 +162,37 @@ func ParsePrefixOrAddr(s string) (netip.Prefix, error) {
 	}
 	a = a.Unmap()
 	return netip.PrefixFrom(a, a.BitLen()), nil
+}
+
+// checkFinite rejects .nan and .inf in every number. A comparison with NaN
+// is always false, so range checks pass it and limits never apply.
+func checkFinite(v reflect.Value, path string, add func(path, format string, args ...any)) {
+	switch v.Kind() {
+	case reflect.Float64:
+		if f := v.Float(); math.IsNaN(f) || math.IsInf(f, 0) {
+			add(path, "must be a finite number")
+		}
+	case reflect.Pointer:
+		if !v.IsNil() {
+			checkFinite(v.Elem(), path, add)
+		}
+	case reflect.Struct:
+		for i := range v.NumField() {
+			name, _, _ := strings.Cut(v.Type().Field(i).Tag.Get("yaml"), ",")
+			if name == "" || name == "-" {
+				continue
+			}
+			checkFinite(v.Field(i), strings.TrimPrefix(path+"."+name, "."), add)
+		}
+	case reflect.Slice:
+		for i := range v.Len() {
+			checkFinite(v.Index(i), fmt.Sprintf("%s[%d]", path, i), add)
+		}
+	case reflect.Map:
+		for _, k := range v.MapKeys() {
+			checkFinite(v.MapIndex(k), fmt.Sprintf("%s.%v", path, k), add)
+		}
+	}
 }
 
 // DirectoryOrigin returns the origin (https://host[:port]) of a Web Bot Auth
@@ -678,6 +712,8 @@ func validateFeeds(c *Config, add func(path, format string, args ...any)) {
 			add(p+".name", "must be 1 to 64 lower-case letters, digits, '.', '_' or '-'")
 		} else if seen[s.Name] {
 			add(p+".name", "duplicate source %q", s.Name)
+		} else if s.Name == "scenarios" || s.Name == "scenarios-staged" {
+			add(p+".name", "%q is reserved: the scenarios of all feeds are kept under it", s.Name)
 		}
 		seen[s.Name] = true
 		if (s.URL == "") == (s.Path == "") {

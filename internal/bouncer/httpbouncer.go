@@ -1,12 +1,15 @@
 package bouncer
 
 import (
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
 	"strings"
 	"sync/atomic"
+	"time"
 
+	"github.com/jusso-dev/bindii/internal/identity"
 	"github.com/jusso-dev/bindii/pkg/client"
 )
 
@@ -22,8 +25,10 @@ type CheckHandler struct {
 	// FailClosed denies every request while the Decision API has been
 	// unreachable for longer than three resync intervals.
 	FailClosed bool
+	Log        *slog.Logger
 
 	checks, denied atomic.Uint64
+	warned         atomic.Int64 // when an unusable header was last logged
 }
 
 // DefaultHeaders are the client address headers read by default. Only
@@ -45,7 +50,8 @@ func (h *CheckHandler) trusted(a netip.Addr) bool {
 
 // ClientIP returns the client address. Headers are only honoured when the
 // request comes from a trusted proxy; X-Forwarded-For is read right to
-// left, skipping trusted proxies.
+// left, skipping trusted proxies. It returns false when a trusted proxy
+// sent a header that does not say who the client is.
 func (h *CheckHandler) ClientIP(r *http.Request) (netip.Addr, bool) {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
@@ -55,10 +61,11 @@ func (h *CheckHandler) ClientIP(r *http.Request) (netip.Addr, bool) {
 	if err != nil {
 		return netip.Addr{}, false
 	}
-	peer = peer.Unmap()
+	peer = peer.Unmap().WithZone("")
 	if !h.trusted(peer) {
 		return peer, true
 	}
+	unusable := false
 	for _, name := range h.Headers {
 		vals := r.Header.Values(name)
 		if len(vals) == 0 {
@@ -66,18 +73,32 @@ func (h *CheckHandler) ClientIP(r *http.Request) (netip.Addr, bool) {
 		}
 		parts := strings.Split(strings.Join(vals, ","), ",")
 		for i := len(parts) - 1; i >= 0; i-- {
-			a, err := netip.ParseAddr(strings.TrimSpace(parts[i]))
-			if err != nil {
+			// Some proxies write the port too (Azure Application Gateway,
+			// IIS ARR).
+			a, ok := identity.ParseHop(parts[i])
+			if !ok {
+				unusable = true
 				break
 			}
-			a = a.Unmap()
 			if i > 0 && h.trusted(a) {
 				continue
 			}
 			return a, true
 		}
 	}
-	return peer, true
+	return peer, !unusable
+}
+
+// unknownClient handles a check for a client the proxy did not name in a
+// usable way. Nothing can be enforced on such requests, which must not go
+// unnoticed.
+func (h *CheckHandler) unknownClient(r *http.Request) {
+	now := time.Now().UnixNano()
+	last := h.warned.Load()
+	if h.Log == nil || now-last < int64(time.Minute) || !h.warned.CompareAndSwap(last, now) {
+		return
+	}
+	h.Log.Error("the proxy's client address header cannot be read; its requests are not checked", "remote", r.RemoteAddr, "headers", h.Headers)
 }
 
 // ServeHTTP implements the check endpoint.
@@ -103,7 +124,10 @@ func (h *CheckHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip, ok := h.ClientIP(r)
-	if ok && h.Matcher.Blocked(ip) {
+	if !ok {
+		h.unknownClient(r)
+	}
+	if !ok && h.FailClosed || ok && h.Matcher.Blocked(ip) {
 		h.denied.Add(1)
 		w.WriteHeader(http.StatusForbidden)
 		return

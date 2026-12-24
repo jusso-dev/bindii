@@ -509,3 +509,49 @@ func TestWebBotAuthNeedsAuthorities(t *testing.T) {
 		}
 	}
 }
+
+// A save that fails half way leaves an empty file, which must not switch
+// the running configuration to the defaults.
+func TestReloadRefusesEmptyFile(t *testing.T) {
+	p := writeFile(t, t.TempDir(), "bindii.yaml", "mode: enforce\nupstream:\n  url: http://10.0.0.9:8080\nserver:\n  trusted_proxies: [10.0.0.0/8]\n")
+	r, err := NewReloadable(p, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(p, 0); err != nil {
+		t.Fatal(err)
+	}
+	err = r.Reload()
+	if c := r.Current().Config(); c.Mode != ModeEnforce {
+		t.Fatalf("empty file replaced the running configuration (err=%v): mode=%s upstream=%s trusted_proxies=%v", err, c.Mode, c.Upstream.URL, c.Server.TrustedProxies)
+	}
+}
+
+func TestNonFiniteNumbersRejected(t *testing.T) {
+	for _, y := range []string{
+		"rollback:\n  max_block_rate: .nan\n",
+		"rollback:\n  max_block_rate_multiplier: .nan\n",
+		"rollback:\n  max_block_rate_multiplier: .inf\n",
+		"scoring:\n  thresholds:\n    challenge: .nan\n    tarpit: .nan\n    block: .nan\n",
+	} {
+		if _, err := Load(writeFile(t, t.TempDir(), "bindii.yaml", y), nil, nil); err == nil {
+			t.Errorf("accepted:\n%s", y)
+		}
+	}
+}
+
+func TestToolVariablesAreNotSettings(t *testing.T) {
+	if _, err := Load(writeFile(t, t.TempDir(), "bindii.yaml", "mode: shadow\n"), []string{"BINDII_ADMIN_TOKEN=x", "BINDII_API_URL=x", "BINDII_API_KEY=x", "BINDII_API_KEY_FILE=x"}, nil); err != nil {
+		t.Fatalf("the CLI token variable breaks loading: %v", err)
+	}
+}
+
+// The directory a feed of this name would use holds every feed's scenarios.
+func TestReservedFeedSourceNames(t *testing.T) {
+	for _, name := range []string{"scenarios", "scenarios-staged"} {
+		y := "feeds:\n  sources:\n    - name: " + name + "\n      path: /tmp/in\n      trusted_keys: []\n"
+		if _, err := Load(writeFile(t, t.TempDir(), "bindii.yaml", y), nil, nil); err == nil || !strings.Contains(err.Error(), "is reserved") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

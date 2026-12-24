@@ -135,6 +135,11 @@ func (r *Reloadable) Reload() error {
 	r.reloadMu.Lock()
 	defer r.reloadMu.Unlock()
 	snap, err := Load(r.path, r.env, r.flags)
+	if err == nil && snap.empty && !r.Current().empty {
+		// Most likely a save that has not finished, or failed half way (a
+		// full disk). The defaults would switch enforcement off.
+		err = fmt.Errorf("%s is empty", r.path)
+	}
 	if err != nil {
 		if r.limiter.Allow("reload") {
 			r.logger().Error("configuration reload failed, keeping last good configuration", "error", err.Error())
