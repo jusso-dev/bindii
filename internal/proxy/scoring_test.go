@@ -108,6 +108,10 @@ func TestScoringThroughProxyShadowAndEnforce(t *testing.T) {
 	for _, mode := range []string{config.ModeShadow, config.ModeEnforce} {
 		t.Run(mode, func(t *testing.T) {
 			cfg := scoringConfig(t, up.URL, mode)
+			// Scoring alone: a bundled scenario would tarpit the client after
+			// a few requests, and the score would then rest on how fast the
+			// tarpit answers (machine cadence), not on the attack.
+			cfg.Scenarios.Bundled = false
 			srv, _ := startServer(t, cfg)
 			rec := &scoreRecorder{}
 			srv.Engine().AddObserver(rec)
@@ -124,6 +128,9 @@ func TestScoringThroughProxyShadowAndEnforce(t *testing.T) {
 			case config.ModeEnforce:
 				if !applied.Kind.Enforcing() || codes[len(codes)-1] == http.StatusBadRequest {
 					t.Fatalf("enforce mode did not act: applied %+v code %d", applied, codes[len(codes)-1])
+				}
+				if applied.Scenario != "bindii/behaviour-score" {
+					t.Fatalf("scoring did not decide the action: %+v", applied)
 				}
 			}
 			st := srv.Scoring().Engine.Stats()
