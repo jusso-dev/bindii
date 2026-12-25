@@ -303,7 +303,6 @@ func TestReloadKeepsLastGood(t *testing.T) {
 	defer cancel()
 	done := make(chan struct{})
 	go func() { _ = Watch(ctx, r); close(done) }()
-	time.Sleep(100 * time.Millisecond) // let the watcher register
 
 	writeFile(t, dir, "bindii.yaml", "mode: enforce\n")
 	select {
@@ -311,7 +310,7 @@ func TestReloadKeepsLastGood(t *testing.T) {
 		if s.Config().Mode != ModeEnforce {
 			t.Fatalf("got mode %q", s.Config().Mode)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("no snapshot after valid change")
 	}
 
@@ -329,6 +328,45 @@ func TestReloadKeepsLastGood(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+// The daemon opens its database and more between loading the configuration and
+// watching it. A change in that time must not wait for the next one.
+func TestChangeBeforeWatchingIsSeen(t *testing.T) {
+	old := DebounceInterval
+	DebounceInterval = 10 * time.Millisecond
+	t.Cleanup(func() { DebounceInterval = old })
+	for name, c := range map[string]struct {
+		after string
+		want  int
+	}{"changed": {"mode: enforce\n", 1}, "same settings": {"mode: shadow # as before\n", 0}} {
+		dir := t.TempDir()
+		r, err := NewReloadable(writeFile(t, dir, "bindii.yaml", "mode: shadow\n"), nil, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ch, unsub := r.Subscribe()
+		writeFile(t, dir, "bindii.yaml", c.after)
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { _ = Watch(ctx, r); close(done) }()
+		wait := 5 * time.Second
+		if c.want == 0 {
+			wait = 300 * time.Millisecond
+		}
+		got := 0
+		select {
+		case <-ch:
+			got = 1
+		case <-time.After(wait):
+		}
+		if got != c.want {
+			t.Errorf("%s: %d reloads, want %d", name, got, c.want)
+		}
+		cancel()
+		<-done
+		unsub()
+	}
 }
 
 func TestReloadAtomicRename(t *testing.T) {

@@ -155,6 +155,13 @@ func (r *Reloadable) Reload() error {
 	return nil
 }
 
+// differs reports whether the file holds other settings than the current ones,
+// or can no longer be loaded.
+func (r *Reloadable) differs() bool {
+	snap, err := Load(r.path, r.env, r.flags)
+	return err != nil || len(ChangedKeys(r.Current().Config(), snap.Config())) > 0
+}
+
 func (r *Reloadable) publish(s *Snapshot) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -196,6 +203,19 @@ func Watch(ctx context.Context, r *Reloadable) error {
 
 	var timer *time.Timer
 	var fire <-chan time.Time
+	settle := func() {
+		if timer == nil {
+			timer = time.NewTimer(DebounceInterval)
+		} else {
+			timer.Reset(DebounceInterval)
+		}
+		fire = timer.C
+	}
+	// The file may have changed since it was loaded, which can be long ago:
+	// the daemon opens its database first.
+	if r.differs() {
+		settle()
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -213,24 +233,16 @@ func Watch(ctx context.Context, r *Reloadable) error {
 			if name != target && name != "..data" {
 				continue
 			}
-			if timer == nil {
-				timer = time.NewTimer(DebounceInterval)
-			} else {
-				if !timer.Stop() {
-					select {
-					case <-timer.C:
-					default:
-					}
-				}
-				timer.Reset(DebounceInterval)
-			}
-			fire = timer.C
+			settle()
 		case err, ok := <-w.Errors:
 			if !ok {
 				return errors.New("watcher closed")
 			}
 			if r.limiter.Allow("watch") {
 				r.logger().Error("configuration watcher error", "error", err.Error())
+			}
+			if errors.Is(err, fsnotify.ErrEventOverflow) && r.differs() {
+				settle() // the change of this file may be among the lost events
 			}
 		case <-fire:
 			fire = nil
