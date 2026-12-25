@@ -4,11 +4,17 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -97,6 +103,15 @@ func TestRetryAfterAnotherClientsCancellation(t *testing.T) {
 	}
 	canceled := func(r *http.Request) (*http.Response, error) { read(r); return nil, context.Canceled }
 	broken := func(r *http.Request) (*http.Response, error) { read(r); return nil, io.ErrUnexpectedEOF }
+	closed := func(reused bool, err error) func(*http.Request) (*http.Response, error) {
+		return func(r *http.Request) (*http.Response, error) {
+			read(r)
+			if tr := httptrace.ContextClientTrace(r.Context()); tr != nil && tr.GotConn != nil {
+				tr.GotConn(httptrace.GotConnInfo{Reused: reused})
+			}
+			return nil, err
+		}
+	}
 	fine := func(r *http.Request) (*http.Response, error) { read(r); return &http.Response{StatusCode: 200}, nil }
 	gone, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -113,6 +128,12 @@ func TestRetryAfterAnotherClientsCancellation(t *testing.T) {
 		{"post", "POST", "body", "", context.Background(), roundTrips{canceled}, false, 1},
 		{"its own client is gone", "GET", "", "", gone, roundTrips{canceled}, false, 1},
 		{"the upstream failed", "GET", "", "", context.Background(), roundTrips{broken}, false, 1},
+		{"put on a connection that closes", "PUT", "body", "", context.Background(), roundTrips{closed(true, io.EOF), fine}, true, 2},
+		{"delete on one that is reset", "DELETE", "", "", context.Background(), roundTrips{closed(true, syscall.ECONNRESET), fine}, true, 2},
+		{"put on one that is closed already", "PUT", "body", "", context.Background(), roundTrips{closed(true, net.ErrClosed), fine}, true, 2},
+		{"put that breaks a new connection", "PUT", "body", "", context.Background(), roundTrips{closed(false, io.EOF)}, false, 1},
+		{"put that takes too long", "PUT", "body", "", context.Background(), roundTrips{closed(true, os.ErrDeadlineExceeded)}, false, 1},
+		{"post on a connection that closes", "POST", "body", "", context.Background(), roundTrips{closed(true, io.EOF)}, false, 1},
 		{"twice", "GET", "", "", context.Background(), roundTrips{canceled, canceled}, false, 2},
 	} {
 		got = nil
@@ -121,7 +142,7 @@ func TestRetryAfterAnotherClientsCancellation(t *testing.T) {
 			src := newBodySource([]byte(c.prefix), io.NopCloser(strings.NewReader(c.rest)))
 			r.Body, r.GetBody = src.current, src.again
 		}
-		resp, err := retryTransport{&c.steps}.RoundTrip(r)
+		resp, err := retryTransport{&c.steps, func() http.RoundTripper { return &c.steps }, quietLog()}.RoundTrip(r)
 		if (err == nil) != c.ok || (resp != nil) != c.ok || len(got) != c.sent {
 			t.Errorf("%s: %v, sent %d times", c.name, err, len(got))
 		}
@@ -189,7 +210,7 @@ func TestPostIsNotRepeated(t *testing.T) {
 // The transport can only send a body again if the proxy tells it how.
 func TestProxyOffersTheBodyAgain(t *testing.T) {
 	target, _ := url.Parse("http://app/")
-	rp := newReverseProxy(target, nil, false, RouterOptions{Log: quietLog()})
+	rp := newReverseProxy(target, &http.Transport{}, false, RouterOptions{Log: quietLog()})
 	var got []string
 	rp.Transport = roundTripper(func(r *http.Request) (*http.Response, error) {
 		for range 2 {
@@ -222,4 +243,79 @@ func (bodyStage) NeedsBody() bool { return true }
 func (bodyStage) Process(_ context.Context, rc *RequestContext) (Action, error) {
 	_, err := rc.InspectBody()
 	return Action{}, err
+}
+
+type failingBody struct{ err error }
+
+func (f failingBody) Read([]byte) (int, error) { return 0, f.err }
+func (failingBody) Close() error               { return nil }
+
+// A client that breaks off its upload looks like an upstream that does. The
+// request must not be sent again without the rest of its body.
+func TestClientBreakingOffIsNotRetried(t *testing.T) {
+	src := newBodySource([]byte("begin"), failingBody{syscall.ECONNRESET})
+	sent := 0
+	next := roundTripper(func(r *http.Request) (*http.Response, error) {
+		sent++
+		if tr := httptrace.ContextClientTrace(r.Context()); tr != nil {
+			tr.GotConn(httptrace.GotConnInfo{Reused: true})
+		}
+		_, err := io.ReadAll(r.Body)
+		return nil, err
+	})
+	r, _ := http.NewRequest(http.MethodPut, "http://a/", http.NoBody)
+	r.Body, r.GetBody = src.current, src.again
+	_, err := retryTransport{next, func() http.RoundTripper { return next }, quietLog()}.RoundTrip(r)
+	if !errors.Is(err, syscall.ECONNRESET) || sent != 1 {
+		t.Fatalf("%v, sent %d times", err, sent)
+	}
+}
+
+// Upstreams close idle connections, some without announcing it. A PUT or
+// DELETE that arrives just then must not fail, nor be sent more than twice.
+func TestUpstreamClosingAConnectionFailsNoIdempotentRequest(t *testing.T) {
+	var requests atomic.Int64
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		requests.Add(1)
+		if r.URL.Path == "/crash" {
+			panic(http.ErrAbortHandler)
+		}
+		c, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+		go func() { // about when the next request comes
+			for start, d := time.Now(), time.Duration(rand.IntN(400))*time.Microsecond; time.Since(start) < d; {
+			}
+			_ = c.Close()
+		}()
+	}))
+	defer up.Close()
+	cfg := deceptionConfig(t, up.URL, config.ModeShadow)
+	cfg.Deception.Enabled = false
+	srv, _ := startServer(t, cfg)
+	send := func(method, path string) int {
+		req, _ := http.NewRequest(method, "http://"+srv.Addrs()[0].String()+path, strings.NewReader(map[string]string{"PUT": "body"}[method]))
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	for i := range 400 {
+		method := []string{"PUT", "DELETE"}[i%2]
+		if code := send(method, "/x"); code != http.StatusOK {
+			t.Fatalf("%s %d: status %d", method, i, code)
+		}
+	}
+	// One that the application cannot answer stays the client's problem.
+	requests.Store(0)
+	if code := send("PUT", "/crash"); code != http.StatusBadGateway || requests.Load() > 2 {
+		t.Fatalf("status %d after %d attempts", code, requests.Load())
+	}
 }

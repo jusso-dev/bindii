@@ -1429,3 +1429,60 @@ func TestWaitingVersionIsNotDownloaded(t *testing.T) {
 		}
 	}
 }
+
+// The version that enforces and the one on trial expire on their own.
+func TestExpiryBesideATrial(t *testing.T) {
+	setup := func(t *testing.T, liveFor, trialFor time.Duration) (*Updater, *recSink, *time.Time) {
+		u, sink, now, _ := frequentFeed(t)
+		u.settings.ExpiredGrace, u.settings.StagingPeriod = time.Hour, 1000*time.Hour
+		fs, k := feedServerOf[u.sources["community"].URL], newKey(t)
+		src := u.sources["community"]
+		src.Trusted = []PublicKey{k.pub}
+		u.sources["community"] = src
+		for i, d := range []time.Duration{liveFor, trialFor} {
+			u.settings.Staged = i == 1
+			m := manifest("community", fmt.Sprintf("1.0.%d", i+1))
+			m.ExpiresAt = now.Add(d)
+			fs.publish(t, k, m.Version, bundle(t, k, m, v1Files), nil)
+			poll(t, u)
+		}
+		return u, sink, now
+	}
+	state := func(u *Updater) SourceState { st, _ := u.store.LoadState("community"); return st }
+
+	t.Run("live", func(t *testing.T) {
+		u, sink, now := setup(t, 10*time.Hour, 100*time.Hour)
+		// As a state file from before live_expires_at was recorded.
+		st := state(u)
+		st.LiveExpiresAt = time.Time{}
+		if err := u.store.SaveState("community", st); err != nil {
+			t.Fatal(err)
+		}
+		u.Restore()
+		*now = now.Add(12 * time.Hour)
+		u.Tick()
+		if st := state(u); st.Phase != PhaseStaged || st.Live != "" || len(sink.deac) == 0 || !sink.last().Shadow {
+			t.Fatalf("%+v, last activation %+v", st, sink.last())
+		}
+	})
+	t.Run("trial", func(t *testing.T) {
+		u, sink, now := setup(t, 100*time.Hour, 10*time.Hour)
+		*now = now.Add(12 * time.Hour)
+		u.Tick()
+		if st := state(u); st.Phase != PhaseActive || st.Current != "1.0.1" || st.Live != "" || len(st.Previous) != 0 {
+			t.Fatalf("%+v", st)
+		}
+		if a := sink.last(); a.Version != "1.0.1" || a.Shadow {
+			t.Fatalf("the live version was switched off: %+v", a)
+		}
+	})
+	t.Run("during downtime", func(t *testing.T) {
+		u, sink, now := setup(t, 10*time.Hour, 10*time.Hour)
+		*now = now.Add(12 * time.Hour)
+		n := len(sink.acts)
+		u.Restore()
+		if len(sink.acts) != n || state(u).Phase != PhaseExpired {
+			t.Fatalf("a start activated %+v; %+v", sink.acts[n:], state(u))
+		}
+	})
+}

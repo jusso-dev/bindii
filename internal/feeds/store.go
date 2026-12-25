@@ -47,9 +47,11 @@ type SourceState struct {
 	Previous []string `json:"previous,omitempty"` // most recent first
 	// Live is the version that enforces while Current is staged; empty when
 	// none did.
-	Live     string    `json:"live"`
-	Phase    Phase     `json:"phase,omitempty"`
-	StagedAt time.Time `json:"staged_at,omitzero"`
+	Live string `json:"live"`
+	// LiveExpiresAt is when Live expires; ExpiresAt is about Current.
+	LiveExpiresAt time.Time `json:"live_expires_at,omitzero"`
+	Phase         Phase     `json:"phase,omitempty"`
+	StagedAt      time.Time `json:"staged_at,omitzero"`
 	// TrialsSince is when the first of the versions was staged that have
 	// replaced each other on trial, none of which has been judged.
 	TrialsSince time.Time `json:"trials_since,omitzero"`

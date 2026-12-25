@@ -63,6 +63,7 @@ func TestFeedStatesAgainstRules(t *testing.T) {
 		revoked := map[string]bool{}
 		signer := map[string]string{} // version -> key ID
 		tampered := map[string]bool{}
+		expires := map[string]time.Time{}
 		started := map[string]bool{} // versions that may enforce: installed directly, promoted, or chosen by an operator
 		var trace []string
 		statePath := filepath.Join(root, "community", "state.json")
@@ -77,6 +78,7 @@ func TestFeedStatesAgainstRules(t *testing.T) {
 				key := keys[r.IntN(2)]
 				m := manifest("community", version)
 				m.CreatedAt, m.ExpiresAt = now.Add(-time.Minute), now.Add(time.Duration(1+r.IntN(20))*time.Hour)
+				expires[version] = m.ExpiresAt
 				fs.publish(t, key, version, bundle(t, key, m, v1Files), nil)
 				settings.Staged = r.IntN(3) != 0
 				u, who := daemon, "daemon"
@@ -183,6 +185,8 @@ func TestFeedStatesAgainstRules(t *testing.T) {
 				switch {
 				case revoked[signer[v]]:
 					fail("%s enforces although its key is revoked", v)
+				case now.After(expires[v].Add(settings.ExpiredGrace)):
+					fail("%s enforces past its expiry and the grace period", v)
 				case tampered[v]:
 					fail("%s enforces although it was changed", v)
 				case st.Rejected[v] != "" && !started[v]:

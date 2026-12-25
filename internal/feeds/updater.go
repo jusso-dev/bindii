@@ -349,6 +349,11 @@ func (u *Updater) Restore() {
 			unlock()
 			continue // changed meanwhile (CLI): maintain applies it
 		}
+		if u.expire(src, s, &st); st.Phase == PhaseExpired || st.Current != b.Manifest.Version {
+			unlock()
+			u.sink.Deactivate(src.Name)
+			continue // maintain activates what is left
+		}
 		enforcing := u.activateLive(src, s, &st, verified{}, false)
 		if err := u.activateQuiet(src, s, b, st.Phase == PhaseStaged); err != nil {
 			u.log.Error("restoring feed failed", "source", src.Name, "error", err.Error())
@@ -365,6 +370,32 @@ func (u *Updater) Restore() {
 		u.setLive(src.Name, st, enforcing, trustOf(src, s))
 		unlock()
 	}
+}
+
+// expire takes what is past its grace period out of the state: the version
+// that enforces, the one on trial beside it, or both.
+func (u *Updater) expire(src Source, s Settings, st *SourceState) {
+	past := func(t time.Time) bool {
+		return s.ExpiredGrace > 0 && !t.IsZero() && u.now().After(t.Add(s.ExpiredGrace))
+	}
+	if st.Phase != PhaseActive && st.Phase != PhaseStaged || !past(st.ExpiresAt) && (st.Live == "" || !past(st.LiveExpiresAt)) {
+		return
+	}
+	if st.Phase == PhaseStaged && st.Live != "" && past(st.LiveExpiresAt) {
+		u.log.Error("the live feed version expired beyond its grace period; its decisions are no longer enforced", "source", src.Name, "version", st.Live, "expired_at", st.LiveExpiresAt)
+		st.Live = ""
+	}
+	switch {
+	case !past(st.ExpiresAt):
+	case st.Phase == PhaseStaged && st.Live != "":
+		u.log.Warn("the feed version on trial expired; the live one goes on", "source", src.Name, "version", st.Current, "live", st.Live)
+		st.Previous = slices.DeleteFunc(st.Previous, func(v string) bool { return v == st.Live })
+		st.Current, st.Phase, st.ExpiresAt, st.Live = st.Live, PhaseActive, st.LiveExpiresAt, ""
+		_ = u.store.Switch(src.Name, st.Current)
+	default:
+		st.Phase, st.Live = PhaseExpired, ""
+	}
+	_ = u.store.SaveState(src.Name, *st) // so that a restart keeps it off
 }
 
 // activateLive makes sure that, beside a staged version, the one that st says
@@ -394,6 +425,7 @@ func (u *Updater) activateLive(src Source, s Settings, st *SourceState, was veri
 		_ = u.store.SaveState(src.Name, *st)
 		return verified{}
 	}
+	st.LiveExpiresAt = b.Manifest.ExpiresAt // older state files do not have it
 	if err := u.activateFull(src, s, b, false, false, was.version != "" && was.version != st.Live); err != nil {
 		u.log.Error("activating the live feed version failed", "source", src.Name, "version", st.Live, "error", err.Error())
 		return was
@@ -468,10 +500,7 @@ func (u *Updater) maintain(name string) {
 	}
 	// First of all, so that nothing past its grace period is activated, not
 	// even when the state cannot be saved.
-	if s.ExpiredGrace > 0 && !st.ExpiresAt.IsZero() && u.now().After(st.ExpiresAt.Add(s.ExpiredGrace)) && (st.Phase == PhaseActive || st.Phase == PhaseStaged) {
-		st.Phase, st.Live = PhaseExpired, ""
-		_ = u.store.SaveState(src.Name, st) // so that a restart keeps it off
-	}
+	u.expire(src, s, &st)
 	// Follow changes made on disk by the CLI (rollback, update): the live
 	// activation is brought in line with the persisted state.
 	if live, ok := u.getLive(src.Name); st.Current == "" || st.Phase == PhaseExpired || st.Phase == PhaseEvicted {
@@ -737,6 +766,12 @@ func (u *Updater) install(src Source, s Settings, st *SourceState, b *Bundle) er
 	next := SourceState{Current: b.Manifest.Version, Phase: PhaseActive}
 	if staged {
 		next.Phase, next.Live = PhaseStaged, st.enforcing("").version
+		switch st.Phase {
+		case PhaseActive:
+			next.LiveExpiresAt = st.ExpiresAt
+		case PhaseStaged:
+			next.LiveExpiresAt = st.LiveExpiresAt
+		}
 	}
 	// What enforces beside it is what this process has activated. If the state
 	// says otherwise, the CLI has changed it, and maintain follows.
@@ -753,7 +788,7 @@ func (u *Updater) install(src Source, s Settings, st *SourceState, b *Bundle) er
 			st.Previous = st.Previous[:keepVersions-1]
 		}
 	}
-	st.Current, st.Live = b.Manifest.Version, next.Live
+	st.Current, st.Live, st.LiveExpiresAt = b.Manifest.Version, next.Live, next.LiveExpiresAt
 	st.ExpiresAt = b.Manifest.ExpiresAt
 	if CompareVersions(b.Manifest.Version, st.Highest) > 0 {
 		st.Highest = b.Manifest.Version
