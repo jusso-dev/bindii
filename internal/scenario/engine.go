@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"hash/maphash"
 	"log/slog"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -108,8 +109,8 @@ func (e *Engine) SetScenarios(list []*Scenario) {
 		next[s.Name] = newScenState(s, e.opts.MaxKeysPerScenario)
 	}
 	e.states = next
+	e.set.Store(&scenarioSet{list: cp}) // under the lock: a scenario never runs on another definition's state
 	e.mu.Unlock()
-	e.set.Store(&scenarioSet{list: cp})
 }
 
 // Scenarios returns the active scenarios.
@@ -137,8 +138,7 @@ func (e *Engine) Stats() Stats {
 // scenario rotates per event so skipping is spread fairly.
 func (e *Engine) Process(ev *scoring.Event, score float64) []Match {
 	n := e.events.Add(1)
-	set := e.set.Load()
-	if len(set.list) == 0 {
+	if len(e.set.Load().list) == 0 {
 		return nil
 	}
 	deadline := time.Now().Add(e.opts.Budget)
@@ -146,13 +146,14 @@ func (e *Engine) Process(ev *scoring.Event, score float64) []Match {
 	var out []Match
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	set := e.set.Load()
 	changed := e.sigs.changed(ev, &base)
 	// Scenarios differ only in PayloadChanged (it depends on the groupby
 	// field), so at most two inputs are built per event, not one each.
 	same := newInput(&base)
 	var differs input
 	k := len(set.list)
-	off := int(n % uint64(k))
+	off := int(n % uint64(max(k, 1)))
 	for i := 0; i < k; i++ {
 		s := set.list[(off+i)%k]
 		if s.Disabled {
@@ -304,15 +305,27 @@ func (r *counterRing) add(t time.Time) {
 	r.counts[i]++
 }
 
-func (r *counterRing) total(now time.Time) int {
-	cur := now.UnixNano() / r.width
-	n := 0
+// most returns the largest count of a window that holds t. For the latest
+// event that is the window it ends; later events may follow a late one.
+func (r *counterRing) most(t time.Time) int {
+	slot := t.UnixNano() / r.width
+	latest := slot
 	for i := range r.slots {
-		if r.slots[i] > cur-ringBuckets && r.slots[i] <= cur {
-			n += int(r.counts[i])
+		if r.counts[i] > 0 {
+			latest = max(latest, r.slots[i])
 		}
 	}
-	return n
+	best := 0
+	for end := slot; end <= min(latest, slot+ringBuckets-1); end++ {
+		n := 0
+		for i := range r.slots {
+			if r.slots[i] > end-ringBuckets && r.slots[i] <= end {
+				n += int(r.counts[i])
+			}
+		}
+		best = max(best, n)
+	}
+	return best
 }
 
 func (r *counterRing) reset() { *r = counterRing{width: r.width} }
@@ -395,6 +408,7 @@ func (st *scenState) process(s *Scenario, ev *scoring.Event, in input) (Match, b
 		count := 0
 		if s.distinct != nil {
 			g.hits = expire(g.hits, now.Add(-time.Duration(s.Window)))
+			count = mostWithin(g.hits, hit{at: now, h: dh}, time.Duration(s.Window))
 			if i := indexHash(g.hits, dh); i >= 0 {
 				if now.After(g.hits[i].at) {
 					g.hits[i].at = now // refresh a repeated value
@@ -402,13 +416,12 @@ func (st *scenState) process(s *Scenario, ev *scoring.Event, in input) (Match, b
 			} else {
 				g.hits = appendCapped(g.hits, hit{at: now, h: dh}, limit)
 			}
-			count = len(g.hits)
 		} else {
 			if g.ring == nil {
 				g.ring = newCounterRing(time.Duration(s.Window))
 			}
 			g.ring.add(now)
-			count = g.ring.total(now)
+			count = g.ring.most(now)
 		}
 		if count >= s.Threshold && (s.MinDistinct == 0 || count >= s.MinDistinct) {
 			fired = true
@@ -439,6 +452,40 @@ func expire(hs []hit, cutoff time.Time) []hit {
 		}
 	}
 	return out
+}
+
+// mostWithin returns the largest number of distinct values that one window
+// holds together with x.
+func mostWithin(hs []hit, x hit, window time.Duration) int {
+	n, ordered := 1, true
+	for _, h := range hs {
+		if h.h != x.h {
+			n++
+			ordered = ordered && !h.at.After(x.at)
+		}
+	}
+	if ordered {
+		return n // the window ends with x, and expire has dropped what is older
+	}
+	var buf [MaxHitsPerGroup + 1]int64
+	at := append(buf[:0], 0) // when the others were, seen from x
+	for _, h := range hs {
+		if h.h != x.h {
+			at = append(at, int64(h.at.Sub(x.at)))
+		}
+	}
+	slices.Sort(at)
+	best, end := 0, 0
+	for i, from := range at {
+		if from > 0 {
+			break
+		}
+		for end < len(at) && at[end]-from <= int64(window) {
+			end++
+		}
+		best = max(best, end-i)
+	}
+	return best
 }
 
 // appendCapped appends, dropping the oldest entry when the cap is reached.

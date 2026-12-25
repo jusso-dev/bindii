@@ -156,6 +156,7 @@ jobs:
           run 5000 ./internal/bouncer TestBouncersAgainstModel
           run 1000 ./internal/feeds TestFeedStatesAgainstRules
           run 20000 ./internal/scenario TestSequencesAgainstExhaustiveSearch
+          run 20000 ./internal/scenario TestCountersAgainstModel
           run 3000 ./internal/proxy TestProxyIsTransparent
           run 1000 ./internal/proxy TestValidConfigStarts
           run 1 ./internal/proxy TestHostileClientsHarmNobodyElse -race
