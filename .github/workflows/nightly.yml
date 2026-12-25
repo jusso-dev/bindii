@@ -152,6 +152,7 @@ jobs:
             echo "::endgroup::"
           }
           run 5000 ./internal/decision TestStoreAgainstModel
+          run 3000 ./internal/scoring TestStoreAgainstModel
           run 5000 ./internal/bouncer TestBouncersAgainstModel
           run 1000 ./internal/feeds TestFeedStatesAgainstRules
           run 20000 ./internal/scenario TestSequencesAgainstExhaustiveSearch

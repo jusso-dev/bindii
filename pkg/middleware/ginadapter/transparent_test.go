@@ -86,6 +86,10 @@ func TestGinIsTransparent(t *testing.T) {
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	get := func(srv *httptest.Server, method, path string) string {
 		req, _ := http.NewRequest(method, srv.URL+path, strings.NewReader("body"))
+		// A handler that writes more than it declared makes the server close
+		// the connection unannounced. This, which is not sent, lets the client
+		// repeat a POST that was about to use it.
+		req.Header["Idempotency-Key"] = nil
 		resp, err := client.Do(req)
 		if err != nil {
 			return err.Error()

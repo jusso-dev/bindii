@@ -51,3 +51,47 @@ func TestSmallStoreHoldsOneClient(t *testing.T) {
 		}
 	}
 }
+
+// A request is recorded when it completes, as of its arrival. Requests that
+// are kept open for minutes must not get round the limit on the session keys
+// of one address: each could push another client's history out of the store.
+func TestSlowRequestsDoNotChurnSessions(t *testing.T) {
+	s := NewStore(StoreOptions{MaxEntries: 1000, Shards: 1, MaxSessionsPerIP: 4})
+	start := t0.Truncate(time.Minute)
+	record := func(arrived time.Duration, tok string) {
+		ev := Event{Time: start.Add(arrived), Client: client("192.0.2.1", ""), Path: "/", SessionKey: tok}
+		s.Observe(&ev, []Key{{KeyIP, "192.0.2.1"}, {KeySession, tok}})
+	}
+	for i := range 200 {
+		record(3*time.Minute, "a quick request")
+		record(time.Duration(i%3)*time.Minute, fmt.Sprint("slow request ", i))
+	}
+	if n := s.Stats().ByKind[KeySession]; n > 5 {
+		t.Fatalf("one address has %d session keys, with a limit of 4", n)
+	}
+}
+
+// The hash of a payload is public, so a client can try payloads until it has
+// many whose hashes look alike. They must count as different all the same.
+func TestChosenPayloadsAreCounted(t *testing.T) {
+	s := NewStore(StoreOptions{MaxEntries: 100})
+	k := Key{KeyIP, "192.0.2.1"}
+	const want = 100
+	for i, n := 0, 0; n < want; i++ {
+		word := []byte("q=")
+		for x := i; x > 0 || len(word) == 2; x /= 26 {
+			word = append(word, byte('a'+x%26))
+		}
+		ev := Event{Time: t0, Client: client(k.Val, ""), Method: "GET"}
+		ev.SetText("/search", string(word), nil)
+		if ev.PayloadHash%sketchBits != 7 {
+			continue
+		}
+		n++
+		s.Observe(&ev, []Key{k})
+	}
+	got, _ := s.GetAt(k, t0)
+	if got.DistinctSigs < want*8/10 {
+		t.Fatalf("%d different payloads counted as %d", want, got.DistinctSigs)
+	}
+}

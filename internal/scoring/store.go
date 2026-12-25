@@ -2,6 +2,7 @@ package scoring
 
 import (
 	"container/list"
+	"encoding/binary"
 	"hash/maphash"
 	"math"
 	"sort"
@@ -379,7 +380,12 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed) {
 	gen := shortGen(now)
 	ph := maphash.String(seed, ev.Method+" "+ev.Path)
 	w.paths.add(ph, gen)
-	w.sigs.add(ev.PayloadHash^ph, gen)
+	// Hashed with the seed: anyone can compute PayloadHash, and could choose
+	// payloads that a sketch would take for one.
+	var pb [16]byte
+	binary.LittleEndian.PutUint64(pb[:8], ev.PayloadHash)
+	binary.LittleEndian.PutUint64(pb[8:], ph)
+	w.sigs.add(maphash.Bytes(seed, pb[:]), gen)
 	for _, k := range ev.QueryKeys {
 		w.queryKeys.add(maphash.String(seed, k), gen)
 	}
@@ -389,7 +395,9 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed) {
 	}
 	if ev.SessionKey != "" {
 		h := maphash.String(seed, ev.SessionKey)
-		w.allSess.add(h, gen)
+		// Counted from when it is recorded: a request that was kept open for
+		// minutes creates a session window now.
+		w.allSess.add(h, max(gen, w.allSess.gen))
 		if ev.SessionEstablished {
 			w.sessions.add(h, gen)
 		}
@@ -654,7 +662,7 @@ func (s *MemStore) Observe(ev *Event, keys []Key) {
 		w := &el.Value.(*entry).w
 		w.observe(ev, now, s.seed)
 		if k.Kind == KeyIP {
-			ipSessions = w.allSess.count(shortGen(now))
+			ipSessions = w.allSess.count(w.allSess.gen) // this event's session is in it, if it has one
 		}
 		sh.mu.Unlock()
 	}
