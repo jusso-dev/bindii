@@ -108,7 +108,7 @@ Sampling is decision-aware:
 - Every request is recorded.
 - A trace is exported if it was head-sampled, or if the request produced a decision (an enforcing action or a decoy). Decision traces are therefore always kept, even at a 1% sample ratio.
 - A trace is head-sampled if it arrived from one of `server.trusted_proxies` with the W3C sampled flag set. Otherwise it is sampled at `sample_ratio`, deciding on Bindii's own random span id when the client supplied the trace id. A client's own sampled flag and its choice of trace id are both ignored, because any client could otherwise force all of its requests to be exported.
-- Child spans of a trace are buffered until the request span ends, bounded at 10,000 traces of up to 64 spans each. They are dropped after 70 minutes if the request never ends. That is longer than a tarpit can hold a connection, so slow decisions keep their stage spans.
+- Child spans of a request are buffered until its own span ends, also when other requests share its trace, bounded at 10,000 requests of up to 64 spans each. They are dropped after 70 minutes if the request never ends. That is longer than a tarpit can hold a connection, so slow decisions keep their stage spans.
 
 An incoming W3C `traceparent` is continued and passed on to the upstream with Bindii's own span id, so the application's spans join the trace. With `propagate_upstream: true`, Bindii also starts a `traceparent` for requests that arrive without one. The sampled flag sent upstream is Bindii's head decision, not "sampled" for every request, so an upstream that follows its parent samples at the same rate. Decision traces kept only because of their decision may therefore lack the upstream's spans.
 

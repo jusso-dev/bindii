@@ -6,6 +6,7 @@ package observe
 
 import (
 	"fmt"
+	"hash/fnv"
 	"io"
 	"math"
 	"net/http"
@@ -226,12 +227,20 @@ func escapeHelp(s string) string {
 	return strings.NewReplacer("\\", `\\`, "\n", `\n`).Replace(s)
 }
 
+// maxLabel is the longest label value written, in bytes.
+const maxLabel = 128
+
 // escapeLabel bounds a label value and escapes it as the Prometheus text
 // format requires (backslash, double quote and newline); other control
-// characters are dropped and invalid UTF-8 replaced.
+// characters are dropped and invalid UTF-8 replaced. A value that is cut ends
+// with a hash of all of it: two that became the same would be one series
+// twice, for which Prometheus refuses everything Bindii reports.
 func escapeLabel(s string) string {
-	if len(s) > 128 {
-		s = s[:128]
+	if len(s) > maxLabel {
+		h := fnv.New32a()
+		_, _ = io.WriteString(h, s)
+		end := fmt.Sprintf("~%08x", h.Sum32())
+		s = s[:maxLabel-len(end)] + end
 	}
 	s = strings.ToValidUTF8(s, "\ufffd")
 	var b strings.Builder

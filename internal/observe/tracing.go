@@ -168,14 +168,16 @@ func (d *ratioDecider) sampledSpan(sid trace.SpanID) bool {
 	return d.sampled(id)
 }
 
-// tailFilter buffers the spans of a trace until its local root ends,
+// tailFilter buffers the spans of a request until its local root ends,
 // then exports them all if the trace was head-sampled or the root carries
 // AttrDecision, and drops them otherwise. Buffers are bounded.
 type tailFilter struct {
-	next    sdktrace.SpanProcessor
-	decide  *ratioDecider
-	mu      sync.Mutex
-	pending map[trace.TraceID]*pendingTrace
+	next   sdktrace.SpanProcessor
+	decide *ratioDecider
+	mu     sync.Mutex
+	// pending is keyed by the local root's span: requests of one page load
+	// share a trace, and each decides about its own spans.
+	pending map[trace.SpanID]*pendingTrace
 	swept   time.Time
 	shed    atomic.Uint64 // child spans dropped because the buffer was full
 }
@@ -197,14 +199,17 @@ const (
 )
 
 func newTailFilter(next sdktrace.SpanProcessor, d *ratioDecider) *tailFilter {
-	return &tailFilter{next: next, decide: d, pending: map[trace.TraceID]*pendingTrace{}}
+	return &tailFilter{next: next, decide: d, pending: map[trace.SpanID]*pendingTrace{}}
 }
 
 func (f *tailFilter) OnStart(ctx context.Context, s sdktrace.ReadWriteSpan) { f.next.OnStart(ctx, s) }
 
 func (f *tailFilter) OnEnd(s sdktrace.ReadOnlySpan) {
-	id := s.SpanContext().TraceID()
+	id := s.SpanContext().SpanID()
 	root := !s.Parent().IsValid() || s.Parent().IsRemote()
+	if !root {
+		id = s.Parent().SpanID() // every other span is a stage, directly below the root
+	}
 	now := time.Now()
 	f.mu.Lock()
 	if now.Sub(f.swept) > 10*time.Second {

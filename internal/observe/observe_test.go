@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -20,6 +21,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/jusso-dev/bindii/internal/config"
 )
@@ -496,6 +498,61 @@ func itoa(i int) string {
 		i /= 10
 	}
 	return string(b)
+}
+
+// The requests of one page load share a trace. Which spans a request exports
+// is decided by its own outcome, not by that of the one which ends first.
+func TestTracingRequestsOfOneTraceAreApart(t *testing.T) {
+	exp := tracetest.NewInMemoryExporter()
+	tr, err := NewTracing(context.Background(), TracingOptions{SampleRatio: 0, SpanExporter: exp, Version: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	begin := func(stage string) trace.Span {
+		r := httptest.NewRequest(http.MethodGet, "/x", nil)
+		r.Header.Set("traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00")
+		ctx, span := tr.StartRequest(context.Background(), r, "*/", false, false)
+		_, end := tr.StartStage(ctx, stage)
+		end(nil)
+		return span
+	}
+	blocked, ordinary := begin("of the blocked request"), begin("of the ordinary one")
+	ordinary.End()
+	blocked.SetAttributes(boolAttr(AttrDecision))
+	blocked.End()
+	_ = tr.Provider.ForceFlush(context.Background())
+	var names []string
+	for _, s := range exp.GetSpans() {
+		names = append(names, s.Name)
+	}
+	slices.Sort(names)
+	if want := []string{"bindii GET */", "stage of the blocked request"}; !slices.Equal(names, want) {
+		t.Fatalf("exported %q, want %q", names, want)
+	}
+}
+
+// Prometheus refuses a whole scrape when one series is in it twice.
+func TestLongLabelsStayApart(t *testing.T) {
+	r := NewRegistry()
+	name := strings.Repeat("a", 128)
+	r.Counter("t_total", "test", "scenario").Inc(name)
+	r.Counter("t_total", "test", "scenario").Inc(name + "@staged")
+	r.GaugeFunc("t_gauge", "test", []string{"scenario"}, func() []Sample {
+		return []Sample{{Labels: []string{name + "@staged"}}, {Labels: []string{name + "@other"}}}
+	})
+	var b bytes.Buffer
+	_ = r.WritePrometheus(&b)
+	seen := map[string]bool{}
+	for line := range strings.Lines(b.String()) {
+		series, _, _ := strings.Cut(line, " ")
+		if series != "#" && seen[series] {
+			t.Errorf("twice: %s", series)
+		}
+		seen[series] = true
+	}
+	if !seen[`t_total{scenario="`+name+`"}`] || len(seen) != 5 {
+		t.Errorf("series: %v", seen)
+	}
 }
 
 func TestTracingTailSampling(t *testing.T) {
