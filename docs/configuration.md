@@ -58,7 +58,7 @@ YAML anchors and aliases work. Merge keys (`<<:`) are not supported by the stric
 | --- | --- | --- |
 | `server.listen` | `:8080` | Proxy listener, `host:port` |
 | `server.admin_listen` | `127.0.0.1:9876` | Admin and metrics listener. Non-loopback requires `admin.allow_remote: true` and `admin.tls` |
-| `server.shutdown_timeout` | `15s` | Drain deadline on `SIGINT`/`SIGTERM`. Exit code 1 if exceeded |
+| `server.shutdown_timeout` | `15s` | Drain deadline on `SIGINT`/`SIGTERM`. Exit code 1 if exceeded. Bindii then still saves its state, which takes up to 15 seconds when disks or receivers are slow, so let the service manager wait that much longer before it kills the process |
 | `server.trusted_proxies` | `[]` | CIDRs or addresses allowed to set forwarding headers |
 | `server.proxy_protocol` | `false` | Accept PROXY protocol v1/v2 from trusted proxies |
 | `admin.allow_remote` | `false` | Opt-in for a non-loopback admin listener |

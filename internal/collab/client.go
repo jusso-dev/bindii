@@ -122,6 +122,13 @@ type queued struct {
 	First  time.Time `json:"first"` // first observation (report delay)
 }
 
+// merge adds more observations of the same thing. The service refuses a
+// higher count than maxCount, and the whole batch with it.
+func (q *queued) merge(s Signal) {
+	q.Signal.Count = min(q.Signal.Count+s.Count, maxCount)
+	q.Signal.Score = max(q.Signal.Score, s.Score)
+}
+
 // LoadKey reads an existing node key.
 func LoadKey(path string) (ed25519.PrivateKey, error) {
 	b, err := os.ReadFile(path) // #nosec G304 -- operator supplied path
@@ -270,10 +277,7 @@ func (c *Client) Report(ob Observation) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if q, ok := c.queue[k]; ok {
-		q.Signal.Count = min(q.Signal.Count+1, maxCount) // more would be refused, and the batch with it
-		if s.Score > q.Signal.Score {
-			q.Signal.Score = s.Score
-		}
+		q.merge(s)
 		return
 	}
 	if len(c.queue) >= c.o.MaxQueue && !c.evictLocked(s.Evidence.Strength()) {
@@ -643,7 +647,7 @@ func (c *Client) load() {
 		}
 		k := signalKey(q.Signal)
 		if cur, ok := c.queue[k]; ok {
-			cur.Signal.Count += q.Signal.Count
+			cur.merge(q.Signal)
 			continue
 		}
 		c.queue[k] = &q

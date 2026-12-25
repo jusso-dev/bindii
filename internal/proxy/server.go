@@ -537,45 +537,59 @@ func (s *Server) Stop(ctx context.Context) error {
 	if r := s.router.Load(); r != nil {
 		r.CloseIdle()
 	}
+	// What follows saves state, also when draining has used up ctx.
+	sctx, cancel := saveContext(ctx)
+	defer cancel()
 	if s.scen != nil {
-		if err := s.scen.Close(ctx); err != nil {
+		if err := s.scen.Close(sctx); err != nil {
 			errs = append(errs, err)
 		}
 	}
-	if err := s.decep.Close(ctx); err != nil {
+	if err := s.decep.Close(sctx); err != nil {
 		errs = append(errs, err)
 	}
-	if err := s.gate.Close(ctx); err != nil {
+	if err := s.gate.Close(sctx); err != nil {
 		errs = append(errs, err)
 	}
 	if s.keysStop != nil {
 		s.keysStop()
 	}
-	if err := s.collab.Close(ctx); err != nil {
+	if err := s.collab.Close(sctx); err != nil {
 		errs = append(errs, err)
 	}
-	if err := s.obs.Close(ctx); err != nil {
+	if err := s.feeds.Close(sctx); err != nil {
 		errs = append(errs, err)
 	}
-	if err := s.feeds.Close(ctx); err != nil {
-		errs = append(errs, err)
-	}
-	// When draining has used up ctx, there must still be time to save the
-	// last decisions.
-	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
+	// The last decisions get their time whatever the others took, and are
+	// saved before anything that waits for a server elsewhere.
 	if s.db != nil {
+		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), saveTime)
+		defer cancel()
 		if err := s.db.Close(dctx); err != nil {
 			errs = append(errs, err)
 		}
 	}
-	if err := s.score.Close(ctx); err != nil {
+	if err := s.obs.Close(sctx); err != nil {
 		errs = append(errs, err)
 	}
-	if err := s.ident.Close(ctx); err != nil {
+	if err := s.score.Close(sctx); err != nil {
+		errs = append(errs, err)
+	}
+	if err := s.ident.Close(sctx); err != nil {
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
+}
+
+// saveTime is what saving state may take once a drain has overrun.
+const saveTime = 5 * time.Second
+
+// saveContext returns ctx, or one with saveTime left if ctx has less.
+func saveContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if by, ok := ctx.Deadline(); ctx.Err() == nil && (!ok || time.Until(by) >= saveTime) {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(context.WithoutCancel(ctx), saveTime)
 }
 
 func (s *Server) closeAll() {

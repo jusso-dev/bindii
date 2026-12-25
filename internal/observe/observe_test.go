@@ -336,6 +336,41 @@ func TestWebhookFormatsRetriesDedupAndResolve(t *testing.T) {
 	}
 }
 
+// A receiver that takes a request and never answers must not hold up the
+// shutdown for the delivery timeout: what is saved after it would be lost when
+// the service manager loses patience. One that does answer still gets the alert.
+func TestWebhookCloseDoesNotWaitForDeadReceiver(t *testing.T) {
+	t.Parallel()
+	got, answer := make(chan string, 2), make(chan struct{})
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		got <- r.URL.Path
+		if r.URL.Path == "/dead" {
+			<-r.Context().Done()
+			return
+		}
+		<-answer
+	}))
+	defer srv.Close()
+	hooks := NewWebhooks(WebhookOptions{HTTPClient: srv.Client(), Timeout: 10 * time.Minute}, []WebhookTarget{
+		{Name: "dead", URL: srv.URL + "/dead"}, {Name: "slow", URL: srv.URL + "/slow"}})
+	hooks.Send(Notification{Rule: "r", Severity: "high", Status: "firing"})
+	<-got
+	<-got
+	closed := make(chan struct{})
+	go func() { hooks.Close(); close(closed) }()
+	<-hooks.stop
+	close(answer)
+	select {
+	case <-closed:
+	case <-time.After(time.Minute):
+		t.Fatal("Close waits for a receiver that does not answer")
+	}
+	if sent, failed := hooks.Stats(); sent != 1 || failed != 1 {
+		t.Fatalf("sent %d, failed %d; want 1 and 1", sent, failed)
+	}
+}
+
 func TestWebhookSafety(t *testing.T) {
 	if err := config.WebhookAllowed("http://hooks.example.com/x", nil); err == nil {
 		t.Fatal("plain http accepted")

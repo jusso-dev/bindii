@@ -79,6 +79,9 @@ type Webhooks struct {
 	failed  atomic.Uint64
 	wg      sync.WaitGroup
 	stop    chan struct{}
+	// life ends the deliveries that Close no longer waits for.
+	life context.Context
+	end  context.CancelFunc
 	// queues holds one queue and worker per webhook name, so a slow or
 	// dead endpoint (sleeping through retries) never delays the others.
 	qmu    sync.Mutex
@@ -102,6 +105,7 @@ func NewWebhooks(o WebhookOptions, targets []WebhookTarget) *Webhooks {
 		o.Log = func(string, ...any) {}
 	}
 	w := &Webhooks{o: o, stop: make(chan struct{}), queues: map[string]chan delivery{}}
+	w.life, w.end = context.WithCancel(context.Background())
 	w.SetTargets(targets)
 	w.SetHosts(o.AllowedHosts, o.PrivateHosts)
 	w.client = o.HTTPClient
@@ -254,7 +258,7 @@ func (w *Webhooks) deliver(d delivery) {
 	body, ctype := Payload(d.t.Format, d.n)
 	backoff := time.Second
 	for attempt := 1; attempt <= w.o.Retries; attempt++ {
-		ctx, cancel := context.WithTimeout(context.Background(), w.o.Timeout)
+		ctx, cancel := context.WithTimeout(w.life, w.o.Timeout)
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.t.URL, bytes.NewReader(body))
 		if err != nil {
 			cancel()
@@ -291,6 +295,8 @@ func (w *Webhooks) deliver(d delivery) {
 		}
 		select {
 		case <-w.stop:
+			w.failed.Add(1)
+			w.o.Log("alert not delivered before the shutdown", "webhook", d.t.Name, "rule", d.n.Rule, "error", why)
 			return
 		case <-time.After(backoff):
 		}
@@ -315,14 +321,20 @@ func redactURLError(err error, raw string) string {
 	return msg
 }
 
-// Close stops delivery.
+// closeTime is how long Close waits for deliveries under way.
+const closeTime = 2 * time.Second
+
+// Close stops delivery. An attempt under way may finish, but a receiver that
+// does not answer cannot hold up the shutdown for its full timeout.
 func (w *Webhooks) Close() {
 	select {
 	case <-w.stop:
 	default:
 		close(w.stop)
 	}
+	defer time.AfterFunc(closeTime, w.end).Stop()
 	w.wg.Wait()
+	w.end()
 }
 
 // Payload renders n for a webhook format.

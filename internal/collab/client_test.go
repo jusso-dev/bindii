@@ -477,3 +477,35 @@ func TestDamagedQueueIsLogged(t *testing.T) {
 		t.Fatalf("a damaged queue: %v, logged %q", err, logged.String())
 	}
 }
+
+// Signals that differ only in their paths become one when paths are no longer
+// shared. The service refuses a batch in which one signal counts too much, so
+// the sum must stay within the limit, or nothing is ever uploaded again.
+func TestQueueMergedWithoutPathsStaysValid(t *testing.T) {
+	c, _ := newTestClient(t, "https://collab.example.org/v1", nil)
+	for i, path := range []string{"/a", "/b"} {
+		o := observation()
+		o.Path, o.Score = path, float64(80+i)
+		c.Report(o)
+	}
+	for _, q := range c.queue {
+		q.Signal.Count = maxCount
+	}
+	c.save()
+	o := c.o
+	o.Privacy.TruncatePaths = false
+	c2, err := NewClient(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := c2.Preview(true).Signals
+	if len(got) != 1 {
+		t.Fatalf("%d signals, want 1", len(got))
+	}
+	if err := got[0].Validate(); err != nil {
+		t.Errorf("the merged signal would be refused: %v", err)
+	}
+	if got[0].Score != 81 {
+		t.Errorf("score %v, want the highest, 81", got[0].Score)
+	}
+}
