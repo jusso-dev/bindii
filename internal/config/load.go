@@ -176,6 +176,8 @@ func parseDocument(data []byte) (*yaml.Node, error) {
 	var extra yaml.Node
 	if err := dec.Decode(&extra); err == nil {
 		return nil, errors.New("configuration must contain a single YAML document")
+	} else if !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("configuration must contain a single YAML document, and what follows it cannot be read: %w", err)
 	}
 	if len(doc.Content) == 0 {
 		return nil, nil
@@ -290,6 +292,9 @@ func setPath(root *yaml.Node, path, value string) error {
 	}
 	cur := root
 	for i, seg := range segs {
+		if isNull(cur) {
+			makeEmpty(cur)
+		}
 		if cur.Kind != yaml.MappingNode {
 			return fmt.Errorf("%s is not a mapping", strings.Join(segs[:i], "."))
 		}
@@ -338,6 +343,12 @@ var (
 	unmarshalerType = reflect.TypeOf((*yaml.Unmarshaler)(nil)).Elem()
 )
 
+// isNull reports a key without a value.
+func isNull(n *yaml.Node) bool { return n.Kind == yaml.ScalarNode && n.Tag == "!!null" }
+
+// makeEmpty turns a missing value into a mapping without entries.
+func makeEmpty(n *yaml.Node) { n.Kind, n.Tag, n.Value = yaml.MappingNode, "!!map", "" }
+
 // checkSchema walks the node tree against the Go type and reports unknown
 // keys and type mismatches with their YAML paths. Offending mapping entries
 // are removed from the tree so the rest can be decoded.
@@ -352,6 +363,9 @@ func checkSchema(n *yaml.Node, t reflect.Type, path string) Errors {
 	}
 	switch t.Kind() {
 	case reflect.Struct:
+		if isNull(n) {
+			makeEmpty(n) // "scoring:" with every setting commented out
+		}
 		if n.Kind != yaml.MappingNode {
 			return Errors{{Path: path, Line: n.Line, Msg: "expected a mapping"}}
 		}
@@ -386,17 +400,21 @@ func checkSchema(n *yaml.Node, t reflect.Type, path string) Errors {
 		}
 		n.Content = kept
 	case reflect.Slice:
-		if n.Kind == yaml.ScalarNode && n.Tag == "!!null" {
+		if isNull(n) {
 			return nil
 		}
 		if n.Kind != yaml.SequenceNode {
 			return Errors{{Path: path, Line: n.Line, Msg: "expected a list"}}
 		}
 		for i, item := range n.Content {
+			if isNull(item) && t.Elem().Kind() == reflect.Struct {
+				errs = append(errs, FieldError{Path: path + "[" + strconv.Itoa(i) + "]", Line: item.Line, Msg: "expected a mapping"})
+				continue
+			}
 			errs = append(errs, checkSchema(item, t.Elem(), path+"["+strconv.Itoa(i)+"]")...)
 		}
 	case reflect.Map:
-		if n.Kind == yaml.ScalarNode && n.Tag == "!!null" {
+		if isNull(n) {
 			return nil
 		}
 		if n.Kind != yaml.MappingNode {
@@ -406,6 +424,9 @@ func checkSchema(n *yaml.Node, t reflect.Type, path string) Errors {
 			errs = append(errs, checkSchema(n.Content[i+1], t.Elem(), joinPath(path, n.Content[i].Value))...)
 		}
 	case reflect.Pointer:
+		if isNull(n) {
+			return nil
+		}
 		return checkSchema(n, t.Elem(), path)
 	default:
 		if n.Kind != yaml.ScalarNode {
