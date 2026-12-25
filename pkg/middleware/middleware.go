@@ -95,12 +95,17 @@ func New(opts Options) (*Bindii, error) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	b.cancel = cancel
+	started := false
+	defer func() {
+		if !started {
+			_ = b.Close(ctx) // end what was started before the error
+		}
+	}()
 	var rel *config.Reloadable
 	switch {
 	case opts.ConfigPath != "":
 		r, err := config.NewReloadable(opts.ConfigPath, os.Environ(), nil, log)
 		if err != nil {
-			cancel()
 			return nil, err
 		}
 		rel = r
@@ -112,7 +117,6 @@ func New(opts Options) (*Bindii, error) {
 		}
 		snap, err := config.FromConfig(c)
 		if err != nil {
-			cancel()
 			return nil, err
 		}
 		b.prov = config.NewStatic(snap)
@@ -121,7 +125,6 @@ func New(opts Options) (*Bindii, error) {
 	b.engine = proxy.NewEngine(proxy.SettingsFromConfig(b.prov.Current().Config()), log)
 	ident, err := proxy.NewIdentityServiceWith(b.prov.Current().Config(), log, proxy.IdentityOptions{Secret: opts.CorrelationSecret, NoCreate: true})
 	if err != nil {
-		cancel()
 		return nil, err
 	}
 	b.ident = ident
@@ -138,7 +141,6 @@ func New(opts Options) (*Bindii, error) {
 	// embedding application is likely to serve them itself.
 	decep, err := proxy.NewDeceptionService(b.prov.Current().Config(), b.engine, b.scen, false, ident.Secret, log)
 	if err != nil {
-		cancel()
 		return nil, err
 	}
 	b.decep = decep
@@ -150,7 +152,6 @@ func New(opts Options) (*Bindii, error) {
 	// may not own a writable state directory.
 	gate, err := proxy.NewRolloutGate(b.prov.Current().Config(), b.engine, proxy.GateOptions{Secret: ident.Secret}, log)
 	if err != nil {
-		cancel()
 		return nil, err
 	}
 	b.gate = gate
@@ -190,6 +191,7 @@ func New(opts Options) (*Bindii, error) {
 			}
 		}()
 	}
+	started = true
 	return b, nil
 }
 
@@ -258,7 +260,19 @@ func (b *Bindii) Close(ctx context.Context) error {
 	if b.scen != nil {
 		errs = append(errs, b.scen.Close(ctx))
 	}
-	return errors.Join(append(errs, b.decep.Close(ctx), b.gate.Close(ctx), b.score.Close(ctx), b.ident.Close(ctx))...)
+	if b.decep != nil {
+		errs = append(errs, b.decep.Close(ctx))
+	}
+	if b.gate != nil {
+		errs = append(errs, b.gate.Close(ctx))
+	}
+	if b.score != nil {
+		errs = append(errs, b.score.Close(ctx))
+	}
+	if b.ident != nil {
+		errs = append(errs, b.ident.Close(ctx))
+	}
+	return errors.Join(errs...)
 }
 
 // embeddedDecoyFilter drops /mcp and /v1/chat/completions when the decoy

@@ -3,9 +3,12 @@ package middleware
 import (
 	"context"
 	"log/slog"
+	"path/filepath"
 	"runtime"
 	"testing"
 	"time"
+
+	"github.com/jusso-dev/bindii/internal/config"
 )
 
 // An application often gives its server and Bindii one deadline. When the
@@ -13,13 +16,28 @@ import (
 func TestCloseAfterTheDeadlineLeavesNothingRunning(t *testing.T) {
 	expired, cancel := context.WithCancel(context.Background())
 	cancel()
-	run := func() {
+	leavesNothingRunning(t, func() {
 		b, err := New(Options{Logger: slog.New(slog.DiscardHandler), UpstreamIsLocal: true})
 		if err != nil {
 			t.Fatal(err)
 		}
 		_ = b.Close(expired)
-	}
+	})
+}
+
+// Nor may an instance that could not be made: the application may try again.
+func TestFailedStartLeavesNothingRunning(t *testing.T) {
+	leavesNothingRunning(t, func() {
+		c := config.Defaults()
+		c.Allowlist.CIDRFiles = []string{filepath.Join(t.TempDir(), "missing.txt")}
+		if _, err := New(Options{Config: &c, Logger: slog.New(slog.DiscardHandler)}); err == nil {
+			t.Fatal("started without its allowlist")
+		}
+	})
+}
+
+func leavesNothingRunning(t *testing.T, run func()) {
+	t.Helper()
 	run() // what is started once stays
 	before := runtime.NumGoroutine()
 	for range 10 {
