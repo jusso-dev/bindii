@@ -7,9 +7,11 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"maps"
 	"net/netip"
 	"os"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -38,6 +40,9 @@ type Allowlist struct {
 type prefixSet struct {
 	set  map[netip.Prefix]struct{}
 	bits [2][]int // distinct lengths for IPv4 and IPv6, longest first
+	// ordered holds the set by address, once it is complete, to find the
+	// networks inside another without looking at all of them.
+	ordered []netip.Prefix
 }
 
 func (s *prefixSet) add(p netip.Prefix) {
@@ -58,6 +63,43 @@ func (s *prefixSet) add(p netip.Prefix) {
 		}
 	}
 	s.bits[fam] = append(s.bits[fam], p.Bits())
+}
+
+// seal makes a complete set ready for match and overlapping.
+func (s *prefixSet) seal() {
+	for _, b := range s.bits {
+		sortDesc(b)
+	}
+	s.ordered = slices.SortedFunc(maps.Keys(s.set), func(a, b netip.Prefix) int { return a.Addr().Compare(b.Addr()) })
+}
+
+// overlapping returns the networks that contain p, and those inside it.
+func (s *prefixSet) overlapping(p netip.Prefix) (out []netip.Prefix) {
+	p = p.Masked()
+	fam := 0
+	if p.Addr().Is6() {
+		fam = 1
+	}
+	for _, b := range s.bits[fam] {
+		if b > p.Bits() {
+			continue
+		}
+		if q, err := p.Addr().Prefix(b); err == nil {
+			if _, ok := s.set[q]; ok {
+				out = append(out, q)
+			}
+		}
+	}
+	first, _ := slices.BinarySearchFunc(s.ordered, p.Addr(), func(q netip.Prefix, a netip.Addr) int { return q.Addr().Compare(a) })
+	for _, q := range s.ordered[first:] {
+		if !p.Contains(q.Addr()) {
+			break
+		}
+		if q.Bits() > p.Bits() {
+			out = append(out, q)
+		}
+	}
+	return out
 }
 
 func (s *prefixSet) match(ip netip.Addr) (netip.Prefix, bool) {
@@ -133,9 +175,7 @@ func NewAllowlist(s AllowlistSpec) (*Allowlist, error) {
 			return nil, err
 		}
 	}
-	for _, p := range a.nets.bits {
-		sortDesc(p)
-	}
+	a.nets.seal()
 	a.paths = append(a.paths, s.Paths...)
 	for _, u := range s.UserAgents {
 		e := UAEntry{}
@@ -237,13 +277,7 @@ func (a *Allowlist) Overlapping(p netip.Prefix) []netip.Prefix {
 	if a == nil {
 		return nil
 	}
-	var out []netip.Prefix
-	for q := range a.nets.set {
-		if q.Overlaps(p) {
-			out = append(out, q)
-		}
-	}
-	return out
+	return a.nets.overlapping(p)
 }
 
 // Reason explains why a request is allowlisted.
