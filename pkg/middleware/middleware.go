@@ -240,22 +240,25 @@ func (b *Bindii) Handler(next http.Handler) http.Handler {
 //	srv.RegisterOnShutdown(b.Drain)
 func (b *Bindii) Drain() { b.decep.Svc.Tarpit.Drain() }
 
-// Close stops configuration watching and enrichment refresh. Call it after
-// the wrapped server has stopped handling requests.
+// Close stops everything Bindii runs in the background. Call it after the
+// wrapped server has stopped handling requests. If ctx ends first, Close
+// returns its error, and what is still running ends by itself.
 func (b *Bindii) Close(ctx context.Context) error {
 	b.once.Do(b.cancel)
 	done := make(chan struct{})
 	go func() { b.wg.Wait(); close(done) }()
+	var errs []error
 	select {
 	case <-done:
 	case <-ctx.Done():
-		return ctx.Err()
+		errs = append(errs, ctx.Err())
 	}
-	var scenErr error
+	// Each of these ends what it runs also when ctx is done, and then only
+	// does not wait for it.
 	if b.scen != nil {
-		scenErr = b.scen.Close(ctx)
+		errs = append(errs, b.scen.Close(ctx))
 	}
-	return errors.Join(scenErr, b.decep.Close(ctx), b.gate.Close(ctx), b.score.Close(ctx), b.ident.Close(ctx))
+	return errors.Join(append(errs, b.decep.Close(ctx), b.gate.Close(ctx), b.score.Close(ctx), b.ident.Close(ctx))...)
 }
 
 // embeddedDecoyFilter drops /mcp and /v1/chat/completions when the decoy
