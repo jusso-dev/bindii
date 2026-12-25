@@ -160,7 +160,7 @@ func live(set map[int64]time.Time, now time.Time) bool {
 
 // Blocked reports whether ip is covered by an active decision.
 func (m *Matcher) Blocked(ip netip.Addr) bool {
-	ip = ip.Unmap()
+	ip = ip.Unmap().WithZone("")
 	now := time.Now()
 	m.mu.RLock()
 	defer m.mu.RUnlock()
