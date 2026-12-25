@@ -270,7 +270,6 @@ type Filter struct {
 	Scopes        []Scope
 	Origins       []string
 	IncludeShadow bool
-	Since         time.Time // created or extended at or after
 	Limit         int
 }
 

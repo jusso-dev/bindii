@@ -879,9 +879,6 @@ func (s *Store) List(_ context.Context, f Filter) ([]Decision, error) {
 		if !e.d.ExpiresAt.After(now) || !s.matchLocked(e.d, f) {
 			continue
 		}
-		if !f.Since.IsZero() && e.d.CreatedAt.Before(f.Since) {
-			continue
-		}
 		out = append(out, e.d)
 	}
 	s.mu.RUnlock()
