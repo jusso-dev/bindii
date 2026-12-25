@@ -701,7 +701,8 @@ func (a *Aggregator) Publish() []Entry {
 }
 
 // tally turns votes (node -> evidence) into quorum weight. Nodes in the
-// same network count once, at the strongest weight. Nodes without an
+// same network count once, at the strongest weight of its established ones,
+// or, if it has none, of the others. Nodes without an
 // established track record share a single seat, whatever networks they
 // are in, so any number of new keys cannot add up to a quorum.
 func (a *Aggregator) tally(votes map[string]collab.Evidence) (reporters int, weight float64, honeypot bool) {
@@ -729,7 +730,9 @@ func (a *Aggregator) tally(votes map[string]collab.Evidence) (reporters int, wei
 		est := a.established(n)
 		honeypot = honeypot || hpHit
 		net := netKey(n)
-		if cur, ok := byNet[net]; !ok || w > cur.w || (w == cur.w && est) {
+		// An established node keeps the seat, whatever evidence a new one next
+		// to it claims to have.
+		if cur, ok := byNet[net]; !ok || est && !cur.est || est == cur.est && w > cur.w {
 			byNet[net] = seat{w, est}
 		}
 	}
