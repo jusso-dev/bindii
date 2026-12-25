@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"fmt"
 	"html/template"
 	"math/bits"
 	"net/http"
@@ -170,7 +171,15 @@ func safeReturn(s string) string {
 	if u, err := url.Parse(s); err != nil || u.IsAbs() || u.Host != "" {
 		return "/"
 	}
-	return s
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c <= ' ' || c >= 0x7f {
+			fmt.Fprintf(&b, "%%%02X", c)
+		} else {
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
 }
 
 // ServeChallenge writes the challenge page (status 403 for non-GET
@@ -216,8 +225,11 @@ func (c *Challenger) HandleSolution(w http.ResponseWriter, r *http.Request, cl i
 	}
 	http.SetCookie(w, c.passCookie(cl, secure))
 	w.Header().Set("Cache-Control", "no-store")
-	// safeReturn only permits same-site relative paths.
-	http.Redirect(w, r, safeReturn(r.PostForm.Get("return")), http.StatusSeeOther) // #nosec G710 -- validated by safeReturn
+	// Not http.Redirect, which would clean the path: /img/https://host/a.png
+	// is another page without its double slash. safeReturn only permits
+	// addresses on this site.
+	w.Header().Set("Location", safeReturn(r.PostForm.Get("return")))
+	w.WriteHeader(http.StatusSeeOther)
 }
 
 // challengeScript solves the proof of work with SubtleCrypto. It is

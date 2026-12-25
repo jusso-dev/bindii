@@ -239,11 +239,13 @@ func (b *Breaker) RecordStaged(scenario string) {
 	bk.mu.Unlock()
 }
 
-// StagedClean reports whether staged content attributed to names stayed
-// within the rollback thresholds since since: the rate is what live
-// enforcement would have been with the staged matches enforced on top
-// (live would-be plus staged, over all requests), judged with the same
-// thresholds as a post-update spike.
+// StagedClean reports whether staged content attributed to names stays
+// within the rollback thresholds: the rate is what live enforcement would
+// have been with the staged matches enforced on top (live would-be plus
+// staged, over all requests). It is judged as the live breaker would have
+// judged it: since since by the thresholds of a post-update spike, and over
+// the last window by the ordinary ones, or a spike late in a long trial would
+// disappear in the average.
 func (b *Breaker) StagedClean(names []string, since time.Time) (bool, string) {
 	set := make(map[string]bool, len(names))
 	for _, n := range names {
@@ -256,10 +258,32 @@ func (b *Breaker) StagedClean(names []string, since time.Time) (bool, string) {
 	if !s.Enabled {
 		return true, ""
 	}
-	total, would, _ := b.sum(since, now, nil)
-	var staged uint64
-	start := since.UnixNano() / int64(bucketWidth)
-	end := now.UnixNano() / int64(bucketWidth)
+	r := b.rates(now, time.Time{}, s)
+	last := now.Add(-s.Window + bucketWidth)
+	if last.Before(since) {
+		last = since
+	}
+	for _, span := range []struct {
+		from   time.Time
+		factor float64
+	}{{since, 0.5}, {last, 1}} {
+		total, would, _ := b.sum(span.from, now, nil)
+		staged := b.sumStaged(span.from, now, set)
+		if total < uint64(max(s.MinRequests, 1)) || staged == 0 {
+			continue
+		}
+		if bad, why := abnormal(float64(would+staged)/float64(total), r, s, span.factor); bad {
+			return false, fmt.Sprintf("staged content would have caused %d enforcements (%s)", staged, why)
+		}
+	}
+	return true, ""
+}
+
+// sumStaged adds up the staged matches of names in the buckets covering
+// [from, to].
+func (b *Breaker) sumStaged(from, to time.Time, names map[string]bool) (staged uint64) {
+	start := from.UnixNano() / int64(bucketWidth)
+	end := to.UnixNano() / int64(bucketWidth)
 	if end-start >= int64(ringSize) {
 		start = end - int64(ringSize) + 1
 	}
@@ -270,21 +294,13 @@ func (b *Breaker) StagedClean(names []string, since time.Time) (bool, string) {
 		}
 		bk.mu.Lock()
 		for n, c := range bk.staged {
-			if set[n] {
+			if names[n] {
 				staged += c
 			}
 		}
 		bk.mu.Unlock()
 	}
-	if total < uint64(max(s.MinRequests, 1)) || staged == 0 {
-		return true, ""
-	}
-	rate := float64(would+staged) / float64(total)
-	r := b.rates(now, time.Time{}, s)
-	if bad, why := abnormal(rate, r, s, 0.5); bad {
-		return false, fmt.Sprintf("staged content would have caused %d enforcements (%s)", staged, why)
-	}
-	return true, ""
+	return staged
 }
 
 // NoteUpdate records that scenarios (or a feed) changed, so a spike they

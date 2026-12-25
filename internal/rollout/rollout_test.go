@@ -924,3 +924,37 @@ func TestPathPrefixCannotBeLeft(t *testing.T) {
 		}
 	}
 }
+
+// Staged content is judged as the live breaker would have judged it: by each
+// window, not only by the average since the trial began, in which a spike
+// towards the end disappears.
+func TestStagedSpikeLateInTheTrial(t *testing.T) {
+	for name, c := range map[string]struct {
+		perBucket int // staged matches among 100 requests, in the last window
+		clean     bool
+	}{"a spike": {20, false}, "below the thresholds": {1, true}} {
+		clock := &fakeClock{t: time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)}
+		b := breakerFor(clock)
+		since := clock.now()
+		trial := func(d time.Duration, staged int) (clean bool) {
+			clean = true
+			for end := clock.now().Add(d); clock.now().Before(end); clock.add(bucketWidth) {
+				for i := range 100 {
+					b.Record(false, "")
+					if i < staged {
+						b.RecordStaged("feed/new@staged")
+					}
+				}
+				ok, _ := b.StagedClean([]string{"feed/new@staged"}, since)
+				clean = clean && ok
+			}
+			return clean
+		}
+		if !trial(12*time.Hour, 0) {
+			t.Fatalf("%s: judged guilty before it did anything", name)
+		}
+		if got := trial(b.Window(), c.perBucket); got != c.clean {
+			t.Errorf("%s: clean = %v, want %v", name, got, c.clean)
+		}
+	}
+}

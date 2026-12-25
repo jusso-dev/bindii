@@ -191,6 +191,42 @@ func TestChallengeFlow(t *testing.T) {
 	}
 }
 
+// After the challenge the visitor gets the page they asked for, at exactly the
+// address they asked for it, and never one on another site.
+func TestChallengeReturnsToTheSameAddress(t *testing.T) {
+	cfg := testDefaults()
+	cfg.Challenge.Difficulty = 1
+	ch := NewChallenger([]byte("0123456789abcdef0123456789abcdef"), &cfg)
+	c := identity.Client{IP: netip.MustParseAddr("203.0.113.9")}
+	for ret, want := range map[string]string{
+		"/account?next=%2Fa%2F..%2Fb&x=1":         "/account?next=%2Fa%2F..%2Fb&x=1",
+		"/img/w=200/https://images.example/a.png": "/img/w=200/https://images.example/a.png",
+		"/files/a%2Fb/":                           "/files/a%2Fb/",
+		"/docs//index.html":                       "/docs//index.html",
+		"/?":                                      "/?",
+		"//evil.example/":                         "/",
+		"/\\evil.example/":                        "/",
+		"/\t/evil.example/":                       "/",
+		"https://evil.example/":                   "/",
+		"":                                        "/",
+		"/x\r\nSet-Cookie: a=b":                   "/",
+		"/caf\u00e9":                              "/caf%C3%A9",
+	} {
+		nonce, counter := ch.nonce(c, 1), 0
+		for !ch.verify(c, nonce, strconv.Itoa(counter)) {
+			counter++
+		}
+		form := url.Values{"nonce": {nonce}, "counter": {strconv.Itoa(counter)}, "return": {ret}}
+		r := httptest.NewRequest(http.MethodPost, challengePath, strings.NewReader(form.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w := httptest.NewRecorder()
+		ch.HandleSolution(w, r, c, true)
+		if got := w.Header().Get("Location"); w.Code != http.StatusSeeOther || got != want {
+			t.Errorf("return %q: %d to %q, want %q", ret, w.Code, got, want)
+		}
+	}
+}
+
 func TestChallengeThroughProxy(t *testing.T) {
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "real app") }))
 	defer up.Close()
