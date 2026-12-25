@@ -551,6 +551,37 @@ func TestAllowlistedShadowDecisionCounted(t *testing.T) {
 	}
 }
 
+// A new version of a feed that lists the clients that are blocked already adds
+// nothing to the enforcement rate, so it must not be rejected for it.
+func TestStagedFeedIsJudgedByWhatItAdds(t *testing.T) {
+	for name, c := range map[string]struct {
+		live  bool // detected without the staged version too
+		clean bool
+	}{"clients that are blocked already": {true, true}, "other clients": {false, false}} {
+		cfg := testDefaults()
+		cfg.Mode = config.ModeEnforce
+		cfg.Rollback.MinRequests, cfg.Rollback.MaxBlockRate = 100, 0.05
+		_, g, _ := gateEngine(t, cfg, false)
+		since := time.Now()
+		for i := range 1000 {
+			rc := &RequestContext{ReceivedAt: time.Now(), Annotations: map[string]any{}, Client: identity.Client{IP: netip.MustParseAddr("192.0.2.5")}}
+			a := Action{}
+			if i%25 == 0 { // 4%: too much for a new version, not for the live breaker
+				a = Action{Kind: ActionBlock, Scenario: "feed/x@staged", Shadow: true, Staged: true}
+				if c.live && i%50 == 0 {
+					rc.live = Action{Kind: ActionTarpit, Scenario: "bindii/behaviour-score"}
+				} else if c.live {
+					a = Action{}
+				}
+			}
+			g.Apply(rc, a)
+		}
+		if clean, why := g.Breaker.StagedClean([]string{"feed/x@staged"}, since); clean != c.clean {
+			t.Errorf("%s: clean = %v, want %v (%s)", name, clean, c.clean, why)
+		}
+	}
+}
+
 // Clients remembered under a rule must be forgotten when it is removed,
 // even if the reload that removed it failed at first.
 func TestExemptionsForgottenAfterFailedReload(t *testing.T) {

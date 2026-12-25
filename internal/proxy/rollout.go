@@ -457,12 +457,14 @@ func (g *RolloutGate) Apply(rc *RequestContext, a Action) Action {
 	counts := func(a Action, outcome string) bool {
 		return !a.EnforceInShadow && !a.Manual && !a.Staged && outcome != OutcomeAllowlisted && (!a.Shadow || g.RecordShadow())
 	}
-	if !counts(asked, askedOutcome) && rc.live.Kind.Enforcing() && counts(rc.live, askedOutcome) {
-		g.Breaker.Record(true, rc.live.Scenario)
-	} else {
-		g.Breaker.Record(counts(asked, askedOutcome), asked.Scenario)
+	would, scenario := counts(asked, askedOutcome), asked.Scenario
+	if !would && rc.live.Kind.Enforcing() && counts(rc.live, askedOutcome) {
+		would, scenario = true, rc.live.Scenario
 	}
-	if asked.Staged && askedOutcome != OutcomeAllowlisted {
+	g.Breaker.Record(would, scenario)
+	// The staging judge adds these to the live rate, so a request that is
+	// in that already does not count again.
+	if asked.Staged && askedOutcome != OutcomeAllowlisted && !would {
 		g.Breaker.RecordStaged(asked.Scenario)
 	}
 	// The report records every detection, whatever the outcome. Manual
