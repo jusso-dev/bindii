@@ -2,6 +2,12 @@ version: 2
 
 project_name: bindii
 
+# The adapters are modules with tags of their own, such as
+# pkg/middleware/ginadapter/v0.1.0. Without this, the release notes of the
+# next version would start at one of those.
+git:
+  ignore_tags: ["pkg/*"]
+
 builds:
   - id: bindii
     main: ./cmd/bindii
