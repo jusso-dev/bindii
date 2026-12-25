@@ -10,3 +10,13 @@ func TestSeeds(t *testing.T) {
 		}
 	}
 }
+
+// TestSeedsRefusesTypos: a range that is only half understood would run other
+// seeds than asked for, and pass.
+func TestSeedsRefusesTypos(t *testing.T) {
+	for _, s := range []string{"0", "-5", "x", "500x", "1.3e+06:1000", "9123:", "9123:x", "9123:1x", "9123:0", "-1:5", ":5", "1:2:3", " 5", "9223372036854775807:1"} {
+		if first, end, ok := parse(s); ok {
+			t.Errorf("%q accepted: %d to %d", s, first, end)
+		}
+	}
+}

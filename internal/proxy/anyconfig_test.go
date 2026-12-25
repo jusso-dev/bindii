@@ -104,6 +104,11 @@ func setAny(r *rand.Rand, v reflect.Value) {
 		for i := range v.NumField() {
 			if v.Field(i).CanSet() && r.IntN(4) != 0 {
 				setAny(r, v.Field(i))
+				// Validation opens no files, so one that is missing is not
+				// its fault: see leaves.
+				if name, _, _ := strings.Cut(v.Type().Field(i).Tag.Get("yaml"), ","); strings.HasSuffix(name, "_file") {
+					v.Field(i).SetZero()
+				}
 			}
 		}
 	}

@@ -3,8 +3,10 @@
 package modeltest
 
 import (
-	"fmt"
+	"math"
 	"os"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -21,12 +23,23 @@ func Seeds(t testing.TB, def int) (first, end int) {
 	if s == "" {
 		return 0, def
 	}
-	n := 0
-	if _, err := fmt.Sscanf(s, "%d:%d", &first, &n); err == nil && first >= 0 && n > 0 {
-		return first, first + n
-	}
-	if _, err := fmt.Sscanf(s, "%d", &n); err != nil || n <= 0 {
+	first, end, ok := parse(s)
+	if !ok {
 		t.Fatalf("%s=%q: want a number of seeds, or first:number", Env, s)
 	}
-	return 0, n
+	return first, end
+}
+
+// parse reads "number" or "first:number", and nothing that only starts so.
+func parse(s string) (first, end int, ok bool) {
+	from, count, ranged := strings.Cut(s, ":")
+	if !ranged {
+		from, count = "0", s
+	}
+	first, err1 := strconv.Atoi(from)
+	n, err2 := strconv.Atoi(count)
+	if err1 != nil || err2 != nil || first < 0 || n <= 0 || first > math.MaxInt-n {
+		return 0, 0, false
+	}
+	return first, first + n, true
 }
