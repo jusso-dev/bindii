@@ -353,10 +353,22 @@ func TestTarpitAtMaxConnectionsMemoryAndLatency(t *testing.T) {
 			w.WriteHeader(http.StatusTooManyRequests)
 		}
 	})
-	srv := httptest.NewServer(mux)
+	srv := httptest.NewUnstartedServer(mux)
+	var accepted atomic.Int64
+	srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			accepted.Add(1)
+		}
+	}
+	srv.Start()
 	defer srv.Close()
 	var conns []net.Conn
 	for i := 0; i < max+20; i++ {
+		// A busy machine accepts more slowly than this opens connections,
+		// and macOS resets those beyond 128 waiting.
+		for int64(i)-accepted.Load() >= 64 {
+			time.Sleep(time.Millisecond)
+		}
 		c, err := net.Dial("tcp", srv.Listener.Addr().String())
 		if err != nil {
 			t.Fatal(err)
