@@ -218,6 +218,22 @@ The issue sets a target of at least 90% recall on the `mixed` profile, with fals
 - `machine_cadence`: regular, fast reads of a normal listing endpoint (one request every 150 ms with no errors and no probing) are not detected. The behavioural `machine_cadence` detector contributes 15 points, below the challenge threshold of 40 on its own. The `bindii/agentic-machine-cadence` scenario only fires above a sustained 5 requests per second and is log-only. This is deliberate: fast, well-behaved API clients look the same, and Bindii prefers missing a scraper that never probes over challenging real integrations. Operators who want to stop fast scrapers can raise the scenario's action, or add a rate rule for the endpoint.
 - `slow_low`: one malformed write every eight seconds or so stays well under any rate and gives the scoring windows too little evidence. Its errors never reach the share or count that the error-feedback and probing detectors need inside their windows, and no scenario covers a single low-rate client. None were caught in the recorded runs. Longer windows would catch it at the cost of holding more state per client; operators can widen the probe-mutate-retry scenario's window for sensitive endpoints.
 
+### What reaching 90% would cost
+
+Catching either type would reach the target (50 of 55). On 25 December 2026 this was tried on the `mixed` profile with extra rules, and with legitimate clients added that resemble the two types: import jobs whose rows are all refused because of a bug, people who fill in a form wrongly two to four times, developers who try requests against an API by hand every 30 seconds, and catalogue syncs that page through a listing at machine speed.
+
+| Extra rule (action `challenge`) | `slow_low` | `machine_cadence` | Legitimate clients flagged |
+| --- | --- | --- | --- |
+| 4 distinct refused JSON payloads in 10 minutes | 5 / 5 | 0 / 5 | 10 of 10 import jobs, 10 of 10 developers |
+| 6, 8 or 10 distinct payloads, or 4 to 10 that differ from the one before | 0 / 5 | 0 / 5 | none |
+| 20 refused JSON writes in 10 minutes | 5 / 5 | 0 / 5 | 10 of 10 import jobs. Replayed separately: every bulk import with 1% or 5% of its rows refused, and developers who try every 20 seconds |
+| 30 or 40 refused JSON writes in 10 minutes | 0 / 5 | 0 / 5 | none |
+| `agentic-machine-cadence` with an action | 0 / 5 | 5 / 5 | 5 of 5 catalogue syncs, and 5 of 5 shared networks of the standard profile |
+
+The first rule reached 90.9% and flagged 0.43% of benign requests, against a limit of 0.1%. No rule tried separates these attackers from clients with an honest reason to do the same, so none is in the defaults. On a site that has no such clients, the first or third can be added as a custom scenario ([scenarios.md](scenarios.md)).
+
+The same trial shows a limit of the recorded results. "No false positives" holds for the kinds of clients in the profile. The import jobs are not among them, and the bundled `agentic-probe-mutate-retry` flags all 10: a client whose every write is refused, each with a different payload, is what it looks for. Healthy imports with a few refused rows, the people and the developers were left alone by the bundled rules. Run in shadow mode first, and allowlist your own import jobs.
+
 ## Latency, throughput and memory
 
 ### Targets
