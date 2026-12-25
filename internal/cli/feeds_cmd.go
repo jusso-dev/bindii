@@ -24,6 +24,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/jusso-dev/bindii/internal/admin"
+	"github.com/jusso-dev/bindii/internal/atomicfile"
 	"github.com/jusso-dev/bindii/internal/bouncer"
 	"github.com/jusso-dev/bindii/internal/config"
 	"github.com/jusso-dev/bindii/internal/feeds"
@@ -205,7 +206,7 @@ the signed result can be listed.`,
 			if err := feeds.Pack(&buf, raw, files); err != nil {
 				return &ExitError{Code: ExitFailure, Err: err}
 			}
-			if err := os.WriteFile(out, buf.Bytes(), 0o644); err != nil { // #nosec G306 -- bundles are public
+			if err := atomicfile.Publish(out, buf.Bytes()); err != nil {
 				return &ExitError{Code: ExitFailure, Err: err}
 			}
 			sum := sha256.Sum256(buf.Bytes())
@@ -261,7 +262,7 @@ func newFeedsSignCmd(g *globalOptions) *cobra.Command {
 			if err := feeds.Pack(&buf, raw, b.Files); err != nil {
 				return &ExitError{Code: ExitFailure, Err: err}
 			}
-			if err := os.WriteFile(args[0], buf.Bytes(), 0o644); err != nil { // #nosec G306 -- bundles are public
+			if err := atomicfile.Publish(args[0], buf.Bytes()); err != nil {
 				return &ExitError{Code: ExitFailure, Err: err}
 			}
 			_ = g.emit(cmd, map[string]string{"bundle": args[0], "key_id": b.Manifest.Signature.KeyID}, "signed %s with key %s\n", args[0], b.Manifest.Signature.KeyID)
@@ -394,7 +395,7 @@ directory can be served from any HTTPS location. Deltas are given as
 			if out == "" {
 				out = "index.json"
 			}
-			if err := os.WriteFile(out, append(b, '\n'), 0o644); err != nil { // #nosec G306 -- public index
+			if err := atomicfile.Publish(out, append(b, '\n')); err != nil {
 				return &ExitError{Code: ExitFailure, Err: err}
 			}
 			_ = g.emit(cmd, map[string]any{"index": out, "feed": feed, "version": m.Version, "deltas": len(ix.Deltas)},
