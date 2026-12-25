@@ -176,7 +176,7 @@ type distinctTracker struct {
 }
 
 type ipSet struct {
-	seen      map[uint64]int64 // hashed IP -> last seen unix nanos
+	seen      map[uint64]int64 // hashed IP (or IPv6 /64) -> last seen unix nanos
 	lastUsed  int64
 	lastPrune int64
 }
@@ -218,6 +218,9 @@ func (t *distinctTracker) stickyCommon(inputs string, common bool) bool {
 
 func (t *distinctTracker) observe(key string, ip netip.Addr, now time.Time, window time.Duration) int {
 	b := ip.As16()
+	if ip.Unmap().Is6() {
+		clear(b[8:]) // every IPv6 host has a /64 of addresses of its own
+	}
 	h := maphash.Bytes(t.seed, b[:])
 	nowN := now.UnixNano()
 	cutoff := nowN - int64(window)
@@ -249,22 +252,24 @@ func (t *distinctTracker) observe(key string, ip netip.Addr, now time.Time, wind
 }
 
 // evict frees space in a batch so the cost is amortised across many new
-// keys: idle keys go first, then arbitrary keys (Go map iteration order is
-// randomised) until one sixteenth of capacity is free.
+// keys, until one sixteenth of capacity is free: idle keys go first, then
+// those seen from the fewest addresses. A client can invent any number of
+// fingerprints, but has few addresses to send them from, so it cannot push
+// out what is known about popular ones.
 func (t *distinctTracker) evict(cutoff int64) {
 	target := t.maxKeys - max(t.maxKeys/16, 1)
-	for k, s := range t.keys {
-		if len(t.keys) <= target {
-			return
-		}
-		if s.lastUsed < cutoff {
-			delete(t.keys, k)
+	drop := func(which func(*ipSet) bool) {
+		for k, s := range t.keys {
+			if len(t.keys) <= target {
+				return
+			}
+			if which(s) {
+				delete(t.keys, k)
+			}
 		}
 	}
-	for k := range t.keys {
-		if len(t.keys) <= target {
-			return
-		}
-		delete(t.keys, k)
+	drop(func(s *ipSet) bool { return s.lastUsed < cutoff })
+	for _, most := range []int{1, 8, maxIPsPerKey} {
+		drop(func(s *ipSet) bool { return len(s.seen) <= most })
 	}
 }

@@ -666,3 +666,34 @@ func TestMethodTheUpstreamDoesNotKnowIsClear(t *testing.T) {
 		t.Errorf("still pending: %+v", res)
 	}
 }
+
+// Every IPv6 host has a /64 of addresses of its own. They share the limit for
+// one client, or a single one could fill the tarpit and free all others.
+func TestTarpitLimitOfOneIPv6Host(t *testing.T) {
+	tp := NewTarpit(TarpitOptions{MaxConnections: 100, MaxPerIP: 5})
+	held := func(addrs ...string) (n int) {
+		for _, a := range addrs {
+			if tp.acquire(netip.MustParseAddr(a), 1) {
+				n++
+			}
+		}
+		return n
+	}
+	if n := held("2001:db8::1", "2001:db8::2", "2001:db8::3", "2001:db8::4", "2001:db8::5", "2001:db8::6", "2001:db8::ffff:7"); n != 5 {
+		t.Fatalf("one host holds %d connections, want 5", n)
+	}
+	if n := held("2001:db8:0:1::1", "192.0.2.1", "192.0.2.2", "::ffff:192.0.2.3"); n != 4 {
+		t.Fatalf("%d other clients held, want 4", n)
+	}
+	top := tp.Stats().TopIPs
+	if top["2001:db8::/64"] != 5 || top["192.0.2.1"] != 1 {
+		t.Fatalf("active connections: %v", top)
+	}
+	tp.release(netip.MustParseAddr("2001:db8::1"), 1)
+	if held("2001:db8::9") != 1 {
+		t.Fatal("a freed connection cannot be used again")
+	}
+	if tp.acquire(netip.Addr{}, 1); len(tp.Stats().TopIPs) == 0 {
+		t.Fatal("no statistics")
+	}
+}

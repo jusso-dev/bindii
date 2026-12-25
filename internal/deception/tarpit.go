@@ -29,7 +29,7 @@ type TarpitStats struct {
 	Fallbacks       uint64         // limits reached; answered immediately
 	EarlyDisconnect uint64         // client gave up before max duration
 	HeldSeconds     float64        // total connection time held
-	TopIPs          map[string]int // active connections per IP (at most 20)
+	TopIPs          map[string]int // active connections per IP, or IPv6 /64 (at most 20)
 }
 
 // DisconnectFunc is told when a tarpitted client disconnects early. Agents
@@ -56,7 +56,7 @@ type Tarpit struct {
 	drain    context.CancelFunc
 
 	mu    sync.Mutex
-	perIP map[netip.Addr]int
+	perIP map[netip.Prefix]int // see clientNet
 
 	onDisconnect atomic.Pointer[DisconnectFunc]
 }
@@ -82,7 +82,7 @@ func NewTarpit(o TarpitOptions) *Tarpit {
 		o.MaxTotalBufferMB = 16
 	}
 	draining, drain := context.WithCancel(context.Background())
-	return &Tarpit{opts: o, perIP: map[netip.Addr]int{}, draining: draining, drain: drain}
+	return &Tarpit{opts: o, perIP: map[netip.Prefix]int{}, draining: draining, drain: drain}
 }
 
 // Options returns the limits.
@@ -94,8 +94,20 @@ func (t *Tarpit) OnDisconnect(f DisconnectFunc) { t.onDisconnect.Store(&f) }
 // ErrTarpitFull reports that a limit was reached.
 var ErrTarpitFull = errors.New("tarpit full")
 
+// clientNet is what MaxPerIP counts: an address, or the /64 of an IPv6 one,
+// because every host has that many and could take all slots with them.
+func clientNet(ip netip.Addr) netip.Prefix {
+	bits := ip.BitLen()
+	if ip.Is6() && !ip.Is4In6() {
+		bits = 64
+	}
+	p, _ := ip.Prefix(bits)
+	return p
+}
+
 // acquire reserves a slot for ip with a body of n bytes.
 func (t *Tarpit) acquire(ip netip.Addr, n int) bool {
+	from := clientNet(ip)
 	if t.active.Add(1) > int64(t.opts.MaxConnections) {
 		t.active.Add(-1)
 		return false
@@ -107,23 +119,24 @@ func (t *Tarpit) acquire(ip netip.Addr, n int) bool {
 		return false
 	}
 	t.mu.Lock()
-	if t.perIP[ip] >= t.opts.MaxPerIP {
+	if t.perIP[from] >= t.opts.MaxPerIP {
 		t.mu.Unlock()
 		t.bufBytes.Add(-int64(n))
 		t.active.Add(-1)
 		return false
 	}
-	t.perIP[ip]++
+	t.perIP[from]++
 	t.mu.Unlock()
 	return true
 }
 
 func (t *Tarpit) release(ip netip.Addr, n int) {
+	from := clientNet(ip)
 	t.mu.Lock()
-	if t.perIP[ip] <= 1 {
-		delete(t.perIP, ip)
+	if t.perIP[from] <= 1 {
+		delete(t.perIP, from)
 	} else {
-		t.perIP[ip]--
+		t.perIP[from]--
 	}
 	t.mu.Unlock()
 	t.bufBytes.Add(-int64(n))
@@ -229,11 +242,15 @@ func (t *Tarpit) Stats() TarpitStats {
 		EarlyDisconnect: t.early.Load(), HeldSeconds: float64(t.heldNanos.Load()) / 1e9, TopIPs: map[string]int{},
 	}
 	t.mu.Lock()
-	for ip, n := range t.perIP {
+	for from, n := range t.perIP {
 		if len(st.TopIPs) >= 20 {
 			break
 		}
-		st.TopIPs[ip.String()] = n
+		name := from.String()
+		if from.IsSingleIP() {
+			name = from.Addr().String()
+		}
+		st.TopIPs[name] = n
 	}
 	t.mu.Unlock()
 	return st
