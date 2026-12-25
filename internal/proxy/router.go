@@ -194,6 +194,14 @@ func newReverseProxy(target *url.URL, tr *http.Transport, preserveHost bool, o R
 					rc.writer.Header()["Content-Type"] = nil // or the server guesses one
 				}
 			}
+			// ReverseProxy adds an announced trailer to the header field of
+			// the same name, and sends both values as the trailer. It keeps
+			// apart those that were not announced.
+			for k := range res.Trailer {
+				if _, ok := res.Header[k]; ok {
+					delete(res.Trailer, k)
+				}
+			}
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {

@@ -158,6 +158,7 @@ jobs:
           run 20000 ./internal/scenario TestSequencesAgainstExhaustiveSearch
           run 20000 ./internal/scenario TestCountersAgainstModel
           run 3000 ./internal/proxy TestProxyIsTransparent
+          run 3000 ./internal/proxy TestProxyIsTransparentHTTP2
           run 1000 ./internal/proxy TestValidConfigStarts
           run 1 ./internal/proxy TestHostileClientsHarmNobodyElse -race
           exit "$failed"

@@ -68,7 +68,7 @@ With no routes, every request goes to `upstream.url`. Route matching prefers an 
 
 ## What passes through unchanged
 
-Apart from these headers, the application sees the request the client sent, and the client the response the application gave: raw path and query (also a query that does not parse, such as `?q=50%`), repeated headers, bodies, response trailers and early hints. A response without a `Content-Type` stays without one. `TestProxyIsTransparent` compares random exchanges with and without Bindii.
+Apart from these headers, the application sees the request the client sent, and the client the response the application gave: raw path and query (also a query that does not parse, such as `?q=50%`), repeated headers, bodies, response trailers and early hints. A response without a `Content-Type` stays without one. `TestProxyIsTransparent` and `TestProxyIsTransparentHTTP2` compare random exchanges with and without Bindii, the latter for clients and applications that speak HTTP/2.
 
 A request may reach the application more than once only if that is safe. When the upstream closes a connection that Bindii has kept open, Go's HTTP client repeats a request without a body (GET, HEAD, OPTIONS, TRACE) on another, as often as that happens, and any request of which nothing had been sent. Bindii does the same for PUT and DELETE, once and on a new connection, unless more of the body than its inspected start had been read (large bodies, and those without a length), and for all of these if the connection was lost because another client went away. A POST or PATCH that was partly sent is never repeated: the client gets a 502.
 
