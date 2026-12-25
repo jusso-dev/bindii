@@ -20,7 +20,7 @@ docker compose ps          # bindii should be "healthy" within about 15 seconds
 curl http://127.0.0.1:8080/
 ```
 
-To build Bindii from this checkout instead of pulling `ghcr.io/jusso-dev/bindii:latest` (before the first release, or to try local changes):
+To build Bindii from this checkout instead of pulling `ghcr.io/jusso-dev/bindii:latest` (to try local changes):
 
 ```sh
 docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build

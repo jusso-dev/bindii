@@ -170,8 +170,8 @@ jobs:
       attestations: read
     steps:
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-      # Users pull and verify anonymously: check that works first. New
-      # ghcr.io packages are private until made public (operator guide,
+      # Users pull and verify anonymously: check that works first. A new
+      # ghcr.io package may have to be made public (operator guide,
       # Releases and images), which this step reports.
       - name: Images are publicly pullable and verifiable
         env:

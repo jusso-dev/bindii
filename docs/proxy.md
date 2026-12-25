@@ -126,6 +126,10 @@ srv.ListenAndServe()
 
 Gin and Echo adapters live in separate Go modules so the core module does not pull in those frameworks:
 
+```sh
+go get github.com/jusso-dev/bindii/pkg/middleware/ginadapter   # or .../echoadapter
+```
+
 ```go
 import "github.com/jusso-dev/bindii/pkg/middleware/ginadapter"
 r := gin.New()
@@ -136,7 +140,7 @@ e := echo.New()
 e.Use(echoadapter.New(b))
 ```
 
-Each adapter's `go.mod` pins the core module to a published version and also carries `replace github.com/jusso-dev/bindii => ../../..`, so in-repo builds use the working tree while consumers (who ignore `replace`) resolve the pinned version. CI builds each adapter with the `replace` removed to catch a broken pin. When the adapters need newer core APIs, bump the pin after the core change is on `main`; tagged releases will use module tags (for example `pkg/middleware/ginadapter/v0.1.0`).
+Each adapter's `go.mod` pins the core module to a published version and also carries `replace github.com/jusso-dev/bindii => ../../..`, so in-repo builds use the working tree while consumers (who ignore `replace`) resolve the pinned version. CI builds each adapter with the `replace` removed to catch a broken pin. When the adapters need newer core APIs, bump the pin after the core change is on `main`. The adapters are released with module tags of their own (for example `pkg/middleware/ginadapter/v0.1.0`), once the core release they pin is tagged.
 
 When `UpstreamIsLocal` is false, the wrapped handler is assumed to forward requests elsewhere, so forwarding headers from untrusted peers are removed before it runs.
 

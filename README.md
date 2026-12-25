@@ -37,15 +37,15 @@ feeds (Ed25519 signed) ──> scenarios and indicators
 
 ## Quick start
 
-The quickest way to see Bindii work is the Docker Compose quickstart, which runs it in shadow mode in front of a sample site ([walkthrough](deploy/compose/README.md)). This builds the image from the checkout:
+The quickest way to see Bindii work is the Docker Compose quickstart, which runs it in shadow mode in front of a sample site ([walkthrough](deploy/compose/README.md)). From a checkout of this repository:
 
 ```sh
 cd deploy/compose
-docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+docker compose up -d
 curl http://127.0.0.1:8080/
 ```
 
-To run the daemon from the checkout (Go 1.27 or later):
+To build and run the daemon from source (Go 1.27 or later):
 
 ```sh
 go build -o bindii ./cmd/bindii
@@ -53,13 +53,13 @@ go build -o bindii ./cmd/bindii
 ./bindii serve --config docs/examples/bindii.yaml
 ```
 
-Releases carry signed `.deb` and `.rpm` packages (with a hardened systemd unit) and container images (`ghcr.io/jusso-dev/bindii`), which the Helm chart uses too. There has been no release yet, so build from source until the first one. See the [operator guide](docs/operator-guide.md) for each kind of installation, and [verify.md](docs/verify.md) to check signatures.
+[Releases](https://github.com/jusso-dev/bindii/releases) carry signed archives, `.deb` and `.rpm` packages (with a hardened systemd unit) and container images (`ghcr.io/jusso-dev/bindii`), which the Helm chart uses too. See the [operator guide](docs/operator-guide.md) for each kind of installation, and [verify.md](docs/verify.md) to check signatures.
 
 Configuration is strict YAML. Unknown keys are errors. Any key can be overridden with an environment variable using the `BINDII_` prefix and `__` for nesting, for example `BINDII_SERVER__LISTEN=:8443`. Precedence is defaults, then file, then environment, then flags. See [docs/configuration.md](docs/configuration.md).
 
 ## Status
 
-The initial roadmap ([issues #1 to #14](https://github.com/jusso-dev/bindii/issues?q=is%3Aissue+is%3Aclosed)) is complete, and the first release has not been made yet.
+The initial roadmap ([issues #1 to #14](https://github.com/jusso-dev/bindii/issues?q=is%3Aissue+is%3Aclosed)) is complete. The first release is [v0.1.0](https://github.com/jusso-dev/bindii/releases/tag/v0.1.0).
 
 Documentation: [architecture](docs/architecture.md), [operator guide](docs/operator-guide.md), [configuration](docs/configuration.md), [threat model](docs/threat-model.md), [benchmarks](docs/benchmarks.md).
 

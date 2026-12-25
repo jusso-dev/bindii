@@ -4,7 +4,7 @@ go 1.27.0
 
 require (
 	github.com/gin-gonic/gin v1.12.0
-	github.com/jusso-dev/bindii v0.0.0-20261220133710-fcb4e7c92776
+	github.com/jusso-dev/bindii v0.1.0
 )
 
 require (

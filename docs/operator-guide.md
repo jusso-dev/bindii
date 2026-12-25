@@ -217,7 +217,7 @@ Subscribe to signed feeds in `feeds.sources` with the publisher's Ed25519 key ([
 
 ## Releases and images
 
-The first time a release publishes images, GitHub creates the `ghcr.io` packages as **private**. Make `bindii` and `bindii-bouncer-nft` public in the repository's package settings, so anonymous pulls (the Compose file, the chart defaults, `docs/verify.md`) work.
+The images `bindii` and `bindii-bouncer-nft` must be public, so anonymous pulls (the Compose file, the chart defaults, `docs/verify.md`) work. The release workflow's `verify` job pulls them without logging in. If it reports that one is not publicly pullable, which can happen the first time a package is published, make it public in the package's settings and re-run that job.
 
 If a release fails after its images are pushed (a later attestation, scan or verification step fails), the `latest` tag may point at an image without every attestation. Retag `latest` to the previous release's digest (`docker buildx imagetools create -t ghcr.io/jusso-dev/bindii:latest ghcr.io/jusso-dev/bindii@sha256:<previous>`). Mark the GitHub release as a prerelease or delete it, fix, and tag again. Prerelease tags (`v0.2.0-rc.1`) never move `latest`, so use one to rehearse a release.
 
