@@ -6,6 +6,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -64,25 +67,34 @@ func TestClientBodyErrorIs400AndNotInternal(t *testing.T) {
 	}
 }
 
+// lateBody takes an hour, by the engine's clock, to arrive.
+type lateBody struct {
+	io.Reader
+	clock *atomic.Int64
+	once  sync.Once
+}
+
+func (b *lateBody) Read(p []byte) (int, error) {
+	b.once.Do(func() { b.clock.Add(int64(time.Hour)) })
+	return b.Reader.Read(p)
+}
+
 func TestBodyReadOutsideBudget(t *testing.T) {
-	e := newTestEngine(Settings{Budget: 5 * time.Millisecond, MaxBodyInspect: 1024})
+	e := newTestEngine(Settings{Budget: time.Minute, MaxBodyInspect: 1024})
+	start := time.Now()
+	var clock atomic.Int64 // not real time: a busy machine must not fail this
+	e.now = func() time.Time { return start.Add(time.Duration(clock.Load())) }
 	var got string
 	e.SetStages([]Stage{StageFunc{N: "body", Body: true, F: func(_ context.Context, rc *RequestContext) (Action, error) {
 		b, err := rc.InspectBody()
 		got = string(b)
 		return Action{}, err
 	}}})
-	pr, pw := io.Pipe()
-	go func() {
-		time.Sleep(30 * time.Millisecond) // slower than the budget
-		_, _ = io.WriteString(pw, "slow-body")
-		_ = pw.Close()
-	}()
-	req := httptest.NewRequest(http.MethodPost, "/", pr)
+	req := httptest.NewRequest(http.MethodPost, "/", &lateBody{Reader: strings.NewReader("slow-body"), clock: &clock})
 	req.ContentLength = int64(len("slow-body"))
 	rec := httptest.NewRecorder()
 	e.Handler(okHandler()).ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || got != "slow-body" || e.Stats().BudgetExceeded != 0 {
+	if rec.Code != http.StatusOK || got != "slow-body" || e.Stats().BudgetExceeded != 0 || clock.Load() == 0 {
 		t.Fatalf("code %d body %q budget %d", rec.Code, got, e.Stats().BudgetExceeded)
 	}
 }
