@@ -11,6 +11,7 @@ import (
 // path check is a single atomic load.
 type breaker struct {
 	openUntil atomic.Int64 // unix nanos; zero when closed
+	longest   atomic.Int64 // the cooldown, for isOpen, and a little more
 	trips     atomic.Uint64
 
 	mu        sync.Mutex
@@ -39,12 +40,20 @@ func (b *breaker) configure(threshold int, window, cooldown time.Duration) {
 		b.next, b.filled = 0, 0
 	}
 	b.threshold, b.window, b.cooldown = threshold, window, cooldown
+	// Requests and errors of the same moment are not in order: one may be
+	// judged by a time just before the breaker opened.
+	b.longest.Store(int64(cooldown + time.Second))
 }
 
-// isOpen reports whether inspection should be skipped at now.
+// isOpen reports whether inspection should be skipped at now. It never is for
+// longer than the cooldown: if there is more left, the clock was set back.
 func (b *breaker) isOpen(now time.Time) bool {
 	u := b.openUntil.Load()
-	return u != 0 && now.UnixNano() < u
+	if u == 0 {
+		return false
+	}
+	left := u - now.UnixNano()
+	return left > 0 && left <= b.longest.Load()
 }
 
 // record notes an internal error and reports whether this error opened the

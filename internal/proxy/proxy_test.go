@@ -932,6 +932,26 @@ func TestWebSocketOutlivesReadTimeout(t *testing.T) {
 	}
 }
 
+// While the breaker is open nothing is inspected. If the clock is set back
+// meanwhile, that must not last until it gets there again.
+func TestBreakerClosesWhenTheClockIsSetBack(t *testing.T) {
+	b := newBreaker(1, time.Minute, time.Minute)
+	t0 := time.Unix(1_800_000_000, 0)
+	if !b.record(t0) || !b.isOpen(t0) || !b.isOpen(t0.Add(59*time.Second)) || b.isOpen(t0.Add(time.Minute)) {
+		t.Fatal("not open for its cooldown")
+	}
+	if just := t0.Add(-time.Millisecond); !b.isOpen(just) || b.record(just) {
+		t.Fatal("an error of the same moment opened it twice")
+	}
+	back := t0.Add(-time.Hour)
+	if b.isOpen(back) {
+		t.Fatal("open for another hour after the clock was set back")
+	}
+	if !b.record(back) || !b.isOpen(back) {
+		t.Fatal("does not open again after the clock was set back")
+	}
+}
+
 func TestBreakerSkipsResolver(t *testing.T) {
 	e := newTestEngine(Settings{ErrorThreshold: 1, Window: time.Minute, Cooldown: time.Minute})
 	calls := 0
