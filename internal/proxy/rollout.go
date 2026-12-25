@@ -6,11 +6,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -88,6 +90,7 @@ type RolloutGate struct {
 
 	dynMu    sync.RWMutex
 	dyn      map[netip.Addr]time.Time // remembered per-request allowlist verdicts
+	dynOrder []netip.Addr             // the addresses in dyn in order, or nil after a change of them
 	dynDirty bool
 	allowCfg config.Allowlist
 	// allowRules fingerprints the rules in force, as read when they were
@@ -666,9 +669,16 @@ func (g *RolloutGate) dynamicIn(p netip.Prefix) []netip.Addr {
 	now := g.now()
 	g.dynMu.Lock()
 	defer g.dynMu.Unlock()
+	if g.dynOrder == nil {
+		g.dynOrder = slices.SortedFunc(maps.Keys(g.dyn), netip.Addr.Compare)
+	}
 	var out []netip.Addr
-	for a, exp := range g.dyn {
-		if now.Before(exp) && p.Contains(a) {
+	first, _ := slices.BinarySearchFunc(g.dynOrder, p.Masked().Addr(), netip.Addr.Compare)
+	for _, a := range g.dynOrder[first:] {
+		if !p.Contains(a) {
+			break
+		}
+		if now.Before(g.dyn[a]) {
 			out = append(out, a)
 		}
 	}
@@ -685,6 +695,7 @@ func (g *RolloutGate) sweepDynamicAt(now time.Time) {
 	for a, exp := range g.dyn {
 		if !now.Before(exp) {
 			delete(g.dyn, a)
+			g.dynOrder = nil
 			expired = append(expired, a)
 		}
 	}
@@ -735,6 +746,9 @@ func (g *RolloutGate) noteDynamic(ip netip.Addr) {
 		}
 		delete(g.dyn, evicted)
 	}
+	if !known {
+		g.dynOrder = nil
+	}
 	g.dyn[ip] = now.Add(rememberFor)
 	g.dynDirty = true
 	g.dynMu.Unlock()
@@ -784,7 +798,7 @@ func rememberFingerprint(a config.Allowlist) string {
 func (g *RolloutGate) forgetDynamic() {
 	g.dynMu.Lock()
 	old := g.dyn
-	g.dyn = map[netip.Addr]time.Time{}
+	g.dyn, g.dynOrder = map[netip.Addr]time.Time{}, nil
 	g.dynDirty = true
 	g.dynMu.Unlock()
 	g.mu.Lock()
@@ -854,7 +868,7 @@ func (g *RolloutGate) restore(c *config.Config) {
 	g.Breaker.Restore(p.Breaker)
 	now := g.now()
 	g.dynMu.Lock()
-	g.dyn = map[netip.Addr]time.Time{}
+	g.dyn, g.dynOrder = map[netip.Addr]time.Time{}, nil
 	if p.RememberedFor != rememberFingerprint(c.Allowlist) {
 		// The rules the addresses were remembered under have changed
 		// since: start again.
