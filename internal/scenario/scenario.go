@@ -67,6 +67,7 @@ type Def struct {
 	GroupBy      string            `yaml:"groupby"`
 	Distinct     string            `yaml:"distinct"`
 	ClearedBy    string            `yaml:"cleared_by"`
+	Burst        Duration          `yaml:"burst"`
 	Spread       string            `yaml:"spread"`
 	Capacity     int               `yaml:"capacity"`
 	Leak         Duration          `yaml:"leak"`
@@ -345,6 +346,17 @@ func compileNode(file string, n *yaml.Node) (*Scenario, Errors) {
 	}
 	if def.MinDistinct > 0 && s.distinct == nil {
 		add("min_distinct", "requires distinct")
+	}
+	if d := time.Duration(def.Burst); d != 0 {
+		if d < 0 || d > maxBurst {
+			add("burst", "must be at most %s", maxBurst)
+		}
+		if def.Type != TypeCounter && def.Type != TypeLeaky || def.Distinct == "" {
+			add("burst", "requires type counter or leaky, and distinct")
+		}
+		if def.Spread != "" {
+			add("burst", "cannot be used with spread")
+		}
 	}
 	if strings.TrimSpace(def.ClearedBy) != "" {
 		if s.cleared, err = CompileFilter(def.ClearedBy); err != nil {

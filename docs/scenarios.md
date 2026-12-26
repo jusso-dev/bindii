@@ -68,6 +68,20 @@ threshold: 12        # at least 12 different requests that failed,
 min_spread: 8        # from at least 8 addresses that each brought a new one
 ```
 
+With `burst`, distinct values that come at once weigh less. A page sends a dozen different requests before it has any answer, so they are no reaction to one. If the backend is down, they all fail, and would look like as many attempts to someone who only counts:
+
+```yaml
+type: leaky
+filter: "evt.Rejected && evt.PayloadChanged"
+groupby: evt.Client.IP
+distinct: evt.PayloadSig
+burst: 250ms         # values within this time of the last one that counted in full weigh a tenth
+capacity: 8
+leak: 10s
+```
+
+The time is that at which Bindii received the requests. `burst` is at most 5 seconds, and cannot be used with `spread`.
+
 With `cleared_by`, a distinct counter takes a value out again when an event that matches this expression has it. What works after all was no guess:
 
 ```yaml
@@ -208,11 +222,11 @@ Several open-source projects describe themselves as autonomous or agent-driven p
 
 By their own descriptions these projects drive conventional scanners and HTTP tools from an agent loop: the agent issues a request, reads the result (status code, error body, tool output), decides on the next step and repeats. Over HTTP that loop produces the patterns the ruleset looks for: bursts of failures on one endpoint with a changed payload each time, encoding variants of a similar payload, many distinct paths or object ids in a short time, probes for secrets and for MCP or LLM endpoints, and the same client fingerprint from several addresses. The scenarios target those observable behaviours rather than any one tool, so they also catch scripted attackers who are not using an LLM. No claim is made about the internals of any project beyond its public description.
 
-Three of them ask whether a client learns from the errors it gets: `agentic-probe-mutate-retry`, `agentic-error-feedback-chase` and `agentic-proxy-rotation`. They count only answers that say something about the request (`evt.Rejected`), and the first two, like `agentic-api-schema-fuzzing`, only where the client is refused often (`evt.OftenRejected`). During an outage in which every page answers 500, visitors with the same browser are not taken for one rotating client either.
+Three of them ask whether a client learns from the errors it gets: `agentic-probe-mutate-retry`, `agentic-error-feedback-chase` and `agentic-proxy-rotation`. They count only answers that say something about the request (`evt.Rejected`), and the first two, like `agentic-api-schema-fuzzing`, only where the client is refused often (`evt.OftenRejected`). During an outage in which every page answers 500, visitors with the same browser are not taken for one rotating client either. What a page sends at once weighs little in the first two and in `agentic-api-schema-fuzzing` (`burst`), so a visitor who opens a few pages while the backend is down is left alone.
 
 | Scenario | Type | Catches | Expected false positives | Tuning |
 | --- | --- | --- | --- | --- |
-| `agentic-probe-mutate-retry` | leaky, correlation | Repeated failures on the same endpoint, each followed by a materially different payload (at least 6 distinct payloads overflowing a bucket of 8 that leaks every 10 s) | Developers debugging an API by hand-editing requests; integration tests that send invalid inputs on purpose; import jobs with a bug that has every row refused; a page that keeps sending something new to an endpoint that is broken | Raise `capacity`/`min_distinct`; allowlist test runners (issue #7) |
+| `agentic-probe-mutate-retry` | leaky, correlation | Repeated failures on the same endpoint, each followed by a materially different payload (at least 6 distinct payloads overflowing a bucket of 8 that leaks every 10 s) | Developers debugging an API by hand-editing requests; integration tests that send invalid inputs on purpose; import jobs with a bug that has every row refused; a page that keeps sending something new to an endpoint that is broken, one request after another | Raise `capacity`/`min_distinct`; allowlist test runners (issue #7) |
 | `agentic-encoding-rotation` | counter, correlation | Four or more distinct tricks or combinations of them (`evt.Evasion`: double encoding, needless unicode escapes, case toggling, SQL comments, HTML entities) within 2 minutes | Security scanners you run yourself; rarely, apps that legitimately submit HTML entities | Allowlist your scanner; raise `threshold` |
 | `agentic-error-feedback-chase` | counter, correlation | Fifteen distinct mutated payloads drawing 4xx errors within a minute | Form-heavy apps where users repeatedly fail validation (usually far slower) | Raise `threshold`; set `action: log` while tuning |
 | `agentic-rapid-enumeration` | counter, IP | Thirty distinct normalised non-asset paths for which the application answers 401, 403 or 404 within a minute, and does not serve or create for the same client meanwhile. So `docker push`, WebDAV and S3 clients, and `git` or `apt` with a password, do not count, nor do the files that file managers ask for (`._name`, `desktop.ini`). Sequential object-id walks (`/orders/1000`, `/orders/1001`) collapse to one normalised path; write a scenario with `distinct: evt.IDValue` for those, and the behavioural engine's `enumeration` detector scores them already | Broken links after a migration hit by crawlers; shared NAT with many users hitting stale bookmarks; build tools (Go, Maven, Gradle, pip) that ask a package repository for what it does not have | Raise `threshold`; verified crawlers can be allowlisted. Allowlist the paths of a package repository (`allowlist.paths: ["/simple/"]`), or the addresses that build |

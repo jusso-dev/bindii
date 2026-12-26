@@ -1,10 +1,13 @@
 name: bindii/agentic-api-schema-fuzzing
 description: Repeated 400/422 responses on API routes with changing JSON keys or types.
 type: leaky
-version: 2
+version: 3
 filter: "(evt.Status == 400 || evt.Status == 422) && evt.ContentType contains 'json' && evt.OftenRejected && evt.PayloadChanged"
 groupby: evt.Client.CorrelationKey
 distinct: evt.PayloadSig
+# What a page sends at once cannot be a reaction to errors. If the application
+# is down, all of it fails.
+burst: 250ms
 capacity: 10
 leak: 6s
 min_distinct: 8

@@ -1,10 +1,11 @@
 name: bindii/agentic-error-feedback-chase
 description: Many client errors within a minute, each followed by a structurally different payload (the client is reading the error and changing the payload).
 type: counter
-version: 2
+version: 3
 filter: "evt.Rejected && evt.OftenRejected && evt.Status < 500 && evt.Status != 404 && evt.PayloadChanged"
 groupby: evt.Client.CorrelationKey
 distinct: evt.PayloadSig
+burst: 250ms # what a page sends at once cannot be a reaction to errors
 window: 1m
 threshold: 15
 labels:

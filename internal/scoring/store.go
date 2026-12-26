@@ -267,6 +267,7 @@ type Window struct {
 	// Rolling detector state (short window semantics via decay).
 	retryLoops     float64 // probe-mutate-retry transitions
 	movedOn        float64 // the same after a request that was not rejected
+	triedAt        int64   // when one of those two last counted in full
 	encodingShifts float64 // encoding changes between failures
 	seqWalk        float64 // sequential id steps
 	lastDecay      int64
@@ -448,10 +449,19 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, fingerprint bo
 		// Probe-mutate-retry: previous attempt was rejected and the next targets
 		// the same endpoint with a materially different payload, quickly.
 		if prev.pathHash == cur.pathHash && gap <= retryGap && SignaturesDiffer(prev.sig, cur.sig) {
-			if prev.rejected {
-				w.retryLoops++
+			// What a page sends at once cannot be a reaction to the answers.
+			// A client could send what it tries out in batches, so it does
+			// count, but less.
+			weight := 1.0
+			if since := time.Duration(now - w.triedAt); w.triedAt != 0 && since.Abs() < atOnce {
+				weight = 0.1
 			} else {
-				w.movedOn++
+				w.triedAt = now
+			}
+			if prev.rejected {
+				w.retryLoops += weight
+			} else {
+				w.movedOn += weight
 			}
 		}
 		// Error-feedback chasing: after a failure the client changes how
@@ -482,6 +492,9 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, fingerprint bo
 // retryGap is the longest gap between a failure and a retry that counts as
 // part of an automated loop.
 const retryGap = 10 * time.Second
+
+// atOnce is the longest time in which a page sends the requests it begins with.
+const atOnce = 250 * time.Millisecond
 
 func methodCode(m string) uint8 {
 	switch m {

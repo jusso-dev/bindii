@@ -154,18 +154,39 @@ func (w *plainWindow) check(s *Summary, now int64) string {
 		return one(endpoint(ev))
 	})
 
-	decayed := func(name string, got float64, f func(prev, cur *Event, gap time.Duration) bool) {
-		if want := w.decayed(now, f); math.Abs(got-want) > 1e-6 {
+	decayed := func(name string, got, want float64) {
+		if math.Abs(got-want) > 1e-6 {
 			bad = append(bad, fmt.Sprintf("%s = %v, want %v", name, got, want))
 		}
 	}
-	decayed("RetryLoops", s.RetryLoops, func(prev, cur *Event, gap time.Duration) bool {
-		return rejected(prev) && gap <= 10*time.Second && endpoint(prev) == endpoint(cur) && SignaturesDiffer(prev.PayloadSig, cur.PayloadSig)
-	})
-	decayed("MovedOn", s.MovedOn, func(prev, cur *Event, gap time.Duration) bool {
-		return !rejected(prev) && gap <= 10*time.Second && endpoint(prev) == endpoint(cur) && SignaturesDiffer(prev.PayloadSig, cur.PayloadSig)
-	})
-	decayed("EncodingShifts", s.EncodingShifts, func(prev, cur *Event, gap time.Duration) bool {
+	// Retries after a rejection and after an accepted request share the time
+	// in which only the first counts in full, so they are told apart later.
+	retried := func(afterRejection bool) float64 {
+		sum, clock, full := 0.0, int64(0), int64(0)
+		for i := range w.evs {
+			clock = max(clock, w.at[i]) // time does not run backwards for a late event
+			if i == 0 {
+				continue
+			}
+			prev, cur := &w.evs[i-1], &w.evs[i]
+			if time.Duration(w.at[i]-w.at[i-1]).Abs() > 10*time.Second || endpoint(prev) != endpoint(cur) || !SignaturesDiffer(prev.PayloadSig, cur.PayloadSig) {
+				continue
+			}
+			weight := 1.0
+			if full != 0 && time.Duration(w.at[i]-full).Abs() < 250*time.Millisecond {
+				weight = 0.1
+			} else {
+				full = w.at[i]
+			}
+			if rejected(prev) == afterRejection {
+				sum += weight * math.Exp2(-float64(now-clock)/float64(time.Minute))
+			}
+		}
+		return sum
+	}
+	decayed("RetryLoops", s.RetryLoops, retried(true))
+	decayed("MovedOn", s.MovedOn, retried(false))
+	decayed("EncodingShifts", s.EncodingShifts, w.decayed(now, func(prev, cur *Event, gap time.Duration) bool {
 		if !rejected(prev) || gap > 10*time.Second {
 			return false
 		}
@@ -173,10 +194,10 @@ func (w *plainWindow) check(s *Summary, now int64) string {
 			return prev.Encoding&^EncPercent != cur.Encoding&^EncPercent // the others used here are tricks
 		}
 		return prev.Encoding != cur.Encoding || rejected(cur) && (prev.Method != cur.Method || prev.ContentType != cur.ContentType)
-	})
-	decayed("SeqWalk", s.SeqWalk, func(prev, cur *Event, _ time.Duration) bool {
+	}))
+	decayed("SeqWalk", s.SeqWalk, w.decayed(now, func(prev, cur *Event, _ time.Duration) bool {
 		return endpoint(prev) == endpoint(cur) && prev.IDValue != 0 && cur.IDValue != 0 && (cur.IDValue-prev.IDValue == 1 || prev.IDValue-cur.IDValue == 1)
-	})
+	}))
 
 	var gaps []time.Duration
 	for i, last := 1, w.at[0]; i < len(w.at); i++ {

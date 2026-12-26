@@ -1,6 +1,7 @@
 package scenario
 
 import (
+	"cmp"
 	"container/list"
 	"context"
 	"fmt"
@@ -222,11 +223,21 @@ type scenState struct {
 }
 
 // hit is one counted event: when it happened and, for distinct counting,
-// a hash of the distinct value.
+// a hash of the distinct value and its weight.
 type hit struct {
-	at time.Time
-	h  uint64
+	at     time.Time
+	h      uint64
+	weight int
 }
+
+// Weights of a distinct value: of one, and of one that came with others (see
+// Def.Burst). What a page sends at once cannot be a reaction to the answers,
+// but a client could send what it tries out in batches, so it does count.
+const (
+	weightFull  = 10
+	weightBurst = 1
+	maxBurst    = 5 * time.Second
+)
 
 type group struct {
 	key      string
@@ -238,6 +249,7 @@ type group struct {
 	seq      []seqLevel   // a sequence's steps
 	latest   int64        // the latest event of a sequence, in nanoseconds
 	from     []source     // see Match.From; at most maxSources, latest last
+	counted  time.Time    // when the last value with its full weight came
 	lastFire time.Time
 	caught   time.Time // when the threshold was last passed
 	lastSeen time.Time
@@ -301,6 +313,15 @@ func (g *group) took(s *Scenario, a netip.Addr, now time.Time) {
 		g.from = slices.Delete(g.from, 0, 1)
 	}
 	g.from = append(g.from, x)
+}
+
+// weigh returns the weight of a new distinct value.
+func (g *group) weigh(s *Scenario, now time.Time) int {
+	if s.Burst > 0 && !g.counted.IsZero() && now.Sub(g.counted).Abs() < time.Duration(s.Burst) {
+		return weightBurst
+	}
+	g.counted = now
+	return weightFull
 }
 
 func (g *group) source(host netip.Prefix) int {
@@ -370,7 +391,7 @@ func hitCap(s *Scenario) int {
 	if s.Type == TypeLeaky && s.Capacity+1 > n {
 		n = s.Capacity + 1
 	}
-	if s.spread != nil {
+	if s.spread != nil || s.Burst > 0 {
 		n = max(4*n, 64) // a value that is forgotten would be new again
 	}
 	return min(max(n, 1), MaxHitsPerGroup)
@@ -511,6 +532,7 @@ func (st *scenState) process(s *Scenario, ev *scoring.Event, in input) (Match, b
 			}
 			g.lastLeak = now
 		}
+		weight := weightFull
 		if s.distinct != nil {
 			// Distinct values expire after a full drain of the bucket.
 			g.hits = expire(g.hits, now.Add(-time.Duration(s.Capacity)*leak))
@@ -518,9 +540,12 @@ func (st *scenState) process(s *Scenario, ev *scoring.Event, in input) (Match, b
 				return Match{}, false // a repeat does not add to the bucket
 			}
 			g.hits = appendCapped(g.hits, hit{at: now, h: dh}, limit)
+			weight = g.weigh(s, now)
 		}
-		g.took(s, ev.Client.IP, now)
-		g.level++
+		if weight == weightFull {
+			g.took(s, ev.Client.IP, now)
+		}
+		g.level += float64(weight) / weightFull
 		if g.level > float64(s.Capacity) && (s.MinDistinct == 0 || len(g.hits) >= s.MinDistinct) {
 			fired = true
 			g.level = 0
@@ -530,15 +555,18 @@ func (st *scenState) process(s *Scenario, ev *scoring.Event, in input) (Match, b
 		count := 0
 		if s.distinct != nil {
 			g.hits = expire(g.hits, now.Add(-time.Duration(s.Window)))
-			count = mostWithin(g.hits, hit{at: now, h: dh}, time.Duration(s.Window))
-			fresh := !containsHash(g.hits, dh)
-			if fresh {
+			x := hit{at: now, h: dh, weight: weightFull}
+			fresh := true
+			if i := indexHash(g.hits, dh); i >= 0 {
+				fresh, x.weight = false, g.hits[i].weight
+			} else if x.weight = g.weigh(s, now); x.weight == weightFull {
 				g.took(s, ev.Client.IP, now)
 			}
+			count = mostWithin(g.hits, x, time.Duration(s.Window)) / weightFull
 			if s.spread != nil && fresh {
 				g.spread = appendDistinct(g.spread, hit{at: now, h: maphash.String(st.seed, s.spread(in.evt))}, s.MinSpread)
 			}
-			g.hits = appendDistinct(g.hits, hit{at: now, h: dh}, limit)
+			g.hits = appendDistinct(g.hits, x, limit)
 			if s.spread != nil {
 				g.spread = expire(g.spread, now.Add(-time.Duration(s.Window)))
 				if len(g.spread) < s.MinSpread {
@@ -586,36 +614,42 @@ func expire(hs []hit, cutoff time.Time) []hit {
 	return out
 }
 
-// mostWithin returns the largest number of distinct values that one window
+// mostWithin returns the largest weight of distinct values that one window
 // holds together with x.
 func mostWithin(hs []hit, x hit, window time.Duration) int {
-	n, ordered := 1, true
+	n, ordered := x.weight, true
 	for _, h := range hs {
 		if h.h != x.h {
-			n++
+			n += h.weight
 			ordered = ordered && !h.at.After(x.at)
 		}
 	}
 	if ordered {
 		return n // the window ends with x, and expire has dropped what is older
 	}
-	var buf [MaxHitsPerGroup + 1]int64
-	at := append(buf[:0], 0) // when the others were, seen from x
+	type other struct {
+		at     int64 // seen from x
+		weight int
+	}
+	var buf [MaxHitsPerGroup + 1]other
+	all := append(buf[:0], other{0, x.weight})
 	for _, h := range hs {
 		if h.h != x.h {
-			at = append(at, int64(h.at.Sub(x.at)))
+			all = append(all, other{int64(h.at.Sub(x.at)), h.weight})
 		}
 	}
-	slices.Sort(at)
-	best, end := 0, 0
-	for i, from := range at {
-		if from > 0 {
+	slices.SortFunc(all, func(a, b other) int { return cmp.Compare(a.at, b.at) })
+	best, end, sum := 0, 0, 0
+	for _, first := range all {
+		if first.at > 0 {
 			break
 		}
-		for end < len(at) && at[end]-from <= int64(window) {
+		for end < len(all) && all[end].at-first.at <= int64(window) {
+			sum += all[end].weight
 			end++
 		}
-		best = max(best, end-i)
+		best = max(best, sum)
+		sum -= first.weight
 	}
 	return best
 }
