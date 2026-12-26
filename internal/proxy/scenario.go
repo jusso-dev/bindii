@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jusso-dev/bindii/internal/config"
+	"github.com/jusso-dev/bindii/internal/decision"
 	"github.com/jusso-dev/bindii/internal/feeds"
 	"github.com/jusso-dev/bindii/internal/identity"
 	"github.com/jusso-dev/bindii/internal/scenario"
@@ -78,10 +79,6 @@ func LoaderOptionsFromConfig(c *config.Config, log *slog.Logger) scenario.Loader
 	// they run in shadow beside the live scenarios of the same name.
 	srcs = append(srcs, scenario.Source{Dir: filepath.Join(FeedRoot(c), "scenarios"), Origin: "feed"},
 		scenario.Source{Dir: filepath.Join(FeedRoot(c), "scenarios-staged"), Origin: "feed", NameSuffix: feeds.StagedSuffix})
-	maxFeed := sc.MaxFeedAction
-	if c.Feeds.AllowScenarioActionsAbove != "" {
-		maxFeed = c.Feeds.AllowScenarioActionsAbove
-	}
 	ovs := map[string]scenario.Override{}
 	for name, o := range sc.Overrides {
 		ov := scenario.Override{Disabled: o.Disabled}
@@ -90,7 +87,22 @@ func LoaderOptionsFromConfig(c *config.Config, log *slog.Logger) scenario.Loader
 		}
 		ovs[name] = ov
 	}
-	return scenario.LoaderOptions{Sources: srcs, Disabled: sc.Disabled, Overrides: ovs, MaxFeedAction: maxFeed, Log: log}
+	return scenario.LoaderOptions{Sources: srcs, Disabled: sc.Disabled, Overrides: ovs, MaxFeedAction: maxFeedAction(c), Log: log}
+}
+
+// maxFeedAction is the most that scenarios of feeds may do. There are two
+// settings for it. The one that is not at its default counts, and the stricter
+// one if neither is.
+func maxFeedAction(c *config.Config) string {
+	usual := config.Defaults()
+	a, b := c.Scenarios.MaxFeedAction, c.Feeds.AllowScenarioActionsAbove
+	switch {
+	case b == "" || b == usual.Feeds.AllowScenarioActionsAbove:
+		return a
+	case a == usual.Scenarios.MaxFeedAction || decision.ActionRank(b) < decision.ActionRank(a):
+		return b
+	}
+	return a
 }
 
 // NewScenarioService loads scenarios, starts the worker and the directory

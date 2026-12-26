@@ -41,7 +41,7 @@ The URL of a private feed may hold what lets one read it: a user and password (`
 | `indicators/ipv4.txt`, `ipv6.txt` | Decisions on the address or CIDR with `origin: feed`, action `indicator_action` (default `block`), valid until the feed expires and refreshed on each update. A line may lower the action (`action=tarpit`) but never raise it |
 | `indicators/asns.txt` | Decisions on the ASN, with action `asn_action` (default `challenge`: an ASN is a whole network) |
 | `indicators/ja4.txt`, `correlation.txt` | **Score only.** A matching client gets `ja4_weight` added to its behaviour score, capped at half the challenge threshold. An indicator can tip real behaviour over the threshold, but it never decides on its own, because fingerprints are shared by many legitimate clients |
-| `scenarios/*.yaml` | Feed scenarios, compiled with the scenario validator. Their action is capped at `allow_scenario_actions_above` (default `tarpit`) unless you override a scenario locally |
+| `scenarios/*.yaml` | Feed scenarios, compiled with the scenario validator. Their action is capped at `allow_scenario_actions_above` (default `tarpit`; `scenarios.max_feed_action` is the same setting, and the stricter counts if both are changed) unless you override a scenario locally |
 
 Safeguards:
 

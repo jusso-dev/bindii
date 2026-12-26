@@ -197,8 +197,8 @@ type Feeds struct {
 	Activation    string   `yaml:"activation"`
 	StagingPeriod Duration `yaml:"staging_period"`
 	// AllowScenarioActionsAbove caps feed scenario actions at this action
-	// unless overridden locally (scenarios.max_feed_action is the same
-	// setting; this one wins when set).
+	// unless overridden locally. scenarios.max_feed_action is the same
+	// setting: if both are changed from the default, the stricter counts.
 	AllowScenarioActionsAbove string `yaml:"allow_scenario_actions_above"`
 	// RevokedKeys lists key IDs that are no longer trusted.
 	RevokedKeys []string `yaml:"revoked_keys"`
