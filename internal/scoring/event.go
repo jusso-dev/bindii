@@ -51,6 +51,7 @@ type Event struct {
 	QueryKeys   []string // sorted query parameter names, at most MaxQueryKeys
 	Status      int
 	RespBytes   int64
+	BodyBytes   int    // of the body, as far as it was inspected
 	PayloadSig  uint64 // simhash of normalised path, query and body prefix
 	PayloadHash uint64 // exact hash of the same normalised inputs, for distinct counting
 	SessionKey  string // salted hash of the session cookie or Authorization header, never raw
@@ -68,12 +69,13 @@ type Event struct {
 	passwordField      bool
 
 	// Derived attributes used by detectors.
-	Encoding    EncodingFlags // encoding indicators seen in path, query and body
-	ContentType string        // request Content-Type media type, lower-case
-	IDValue     int64         // last numeric path segment, 0 when none
-	IsAsset     bool          // static asset by extension
-	AcceptsHTML bool          // Accept header prefers text/html
-	BrowserLike bool          // user agent looks like a browser
+	Encoding      EncodingFlags // encoding indicators seen in path, query and body
+	EncodingInURL EncodingFlags // those in the path and the query
+	ContentType   string        // request Content-Type media type, lower-case
+	IDValue       int64         // last numeric path segment, 0 when none
+	IsAsset       bool          // static asset by extension
+	AcceptsHTML   bool          // Accept header prefers text/html
+	BrowserLike   bool          // user agent looks like a browser
 }
 
 // basicSeed keys the hash of basic credentials, so that nothing about them can
@@ -197,6 +199,7 @@ func inName(c byte) bool {
 // path, the raw query and the inspected body prefix. Its cost is bounded
 // whatever their size.
 func (ev *Event) SetText(rawPath, rawQuery string, body []byte) {
+	ev.BodyBytes = len(body)
 	ev.Path, ev.IDValue = NormalisePath(rawPath)
 	ev.RawPath = rawPath[:min(len(rawPath), MaxRawPath)]
 	ev.IsAsset = IsAssetPath(ev.Path)
@@ -205,11 +208,12 @@ func (ev *Event) SetText(rawPath, rawQuery string, body []byte) {
 	ev.PayloadSig, ev.PayloadHash = payload(ev.Path, pathParams(rawPath), q, body, ev.basic)
 	ev.passwordField = hasPasswordField(q) || hasPasswordField(string(body[:min(len(body), maxSignInText)]))
 	ev.Credentials = ev.basic != 0 || ev.passwordField
-	ev.Encoding = EncodingIndicators(ev.RawPath, q, body)
+	ev.EncodingInURL = EncodingIndicators(ev.RawPath, q, nil)
 	if len(q) < len(rawQuery) {
 		// The sample cuts parameters short; read the start in full too.
-		ev.Encoding |= EncodingIndicators("", rawQuery, nil)
+		ev.EncodingInURL |= EncodingIndicators("", rawQuery, nil)
 	}
+	ev.Encoding = ev.EncodingInURL | EncodingIndicators("", "", body)
 	ev.SetStatus(ev.Status)
 }
 

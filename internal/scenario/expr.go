@@ -61,6 +61,7 @@ type Evt struct {
 	QueryKeys      []string
 	Status         int
 	RespBytes      int
+	BodyBytes      int // of the request, as far as it was inspected
 	PayloadSig     int
 	PayloadChanged bool // payload differs materially from the group's previous one to the same endpoint
 	OftenRejected  bool // the application often rejects what the group sends to the endpoint
@@ -71,6 +72,7 @@ type Evt struct {
 	Rejected       bool   // see scoring.Event.Rejected
 	Encoding       string // comma-separated encoding indicators
 	Evasion        string // those of them that are tricks
+	EvasionInURL   bool   // some of these are in the path or the query
 	ContentType    string
 	IsAsset        bool
 	BrowserLike    bool
@@ -342,10 +344,10 @@ func FromEvent(ev *scoring.Event, score float64) Evt {
 	}
 	e := Evt{
 		Time: ev.Time.Unix(), TimeMs: ev.Time.UnixMilli(), Method: tr(ev.Method), Host: tr(ev.Host), Path: tr(ev.Path), RawPath: tr(ev.RawPath),
-		QueryKeys: ev.QueryKeys, Status: ev.Status, RespBytes: int(ev.RespBytes), PayloadSig: int(ev.PayloadSig),
+		QueryKeys: ev.QueryKeys, Status: ev.Status, RespBytes: int(ev.RespBytes), BodyBytes: ev.BodyBytes, PayloadSig: int(ev.PayloadSig),
 		SessionKey: ev.SessionKey, MatchedRule: ev.MatchedRule, Decoy: ev.Decoy, Rejected: ev.Rejected(),
 		IDValue:  int(ev.IDValue),
-		Encoding: ev.Encoding.String(), Evasion: ev.Encoding.Evasion().String(), ContentType: ev.ContentType, IsAsset: ev.IsAsset, BrowserLike: ev.BrowserLike,
+		Encoding: ev.Encoding.String(), Evasion: ev.Encoding.Evasion().String(), EvasionInURL: ev.EncodingInURL.Evasion() != 0, ContentType: ev.ContentType, IsAsset: ev.IsAsset, BrowserLike: ev.BrowserLike,
 		Score: score,
 		Client: Client{
 			JA4: c.JA4, H2Fingerprint: c.H2Fingerprint, HeaderFP: c.HeaderFP, UserAgent: tr(c.UserAgent),
