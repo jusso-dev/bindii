@@ -81,6 +81,74 @@ func TestMatchNamesWhoTookPart(t *testing.T) {
 	}
 }
 
+// An IPv6 host has a /64, and may send each request from another address of it.
+// A decision holds all of them, so the parts of all count together.
+func TestIPv6HostTakesPartAsOne(t *testing.T) {
+	e := engineWith(t, mustParse(t, othersYAML))
+	var got []string
+	for i, ip := range []string{"2001:470:7:7::1", "2001:470:7:7::2", "2001:470:8:8::1", "2001:470:7:7:a::3"} {
+		x := ev(ip, time.Duration(i)*time.Second, "/", 400)
+		x.Client.CorrelationKey = "same"
+		for _, m := range e.Process(x, 0) {
+			got = append(got, fmt.Sprint(m.From, m.Took))
+		}
+	}
+	if want := []string{"[2001:470:7:7:a::3] [2001:470:8:8::1 2001:470:7:7:a::3]"}; !slices.Equal(got, want) {
+		t.Errorf("%v, want %v", got, want)
+	}
+}
+
+// Addresses that take turns pass the threshold when some of them have had a
+// large enough part, and others not yet. Those that go on are held as well,
+// although too few may be left to pass it again. A visitor with the same
+// browser who comes later is not.
+func TestThoseWhoGoOnAreHeld(t *testing.T) {
+	e := engineWith(t, mustParse(t, `
+name: t/rotation
+type: counter
+version: 1
+filter: "evt.Status == 400"
+groupby: evt.Client.CorrelationKey
+distinct: evt.Path
+spread: evt.Client.IP
+min_spread: 5
+window: 1m
+threshold: 14
+decision: {action: tarpit, duration: 30m, scope: correlation, others: challenge}
+reentry_guard: 5m
+`))
+	held := map[string]bool{}
+	answered := 0
+	at := time.Duration(0)
+	send := func(ip, path string) {
+		at += time.Second
+		if held[ip] {
+			return
+		}
+		answered++
+		x := ev(ip, at, path, 400)
+		x.Client.CorrelationKey = "same"
+		for _, m := range e.Process(x, 0) {
+			for _, a := range m.From {
+				held[a.String()] = true
+			}
+		}
+	}
+	for i := range 60 {
+		send(fmt.Sprintf("192.0.2.%d", i%6), fmt.Sprintf("/word-%c%c", 'a'+i/26, 'a'+i%26))
+	}
+	if len(held) != 6 || answered != 6*minPart {
+		t.Errorf("%d of 6 addresses are held after %d requests", len(held), answered)
+	}
+	at += 2 * time.Minute
+	for i := range 6 {
+		send("198.51.100.1", fmt.Sprintf("/old-%c", 'a'+i))
+	}
+	if held["198.51.100.1"] {
+		t.Error("a visitor is held for what others did before")
+	}
+}
+
 // What a client repeats adds nothing, so it is no part either.
 func TestRepeatsAreNoPart(t *testing.T) {
 	y := strings.Replace(othersYAML, "window: 1m", "distinct: evt.Path\nwindow: 1m", 1)

@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jusso-dev/bindii/internal/identity"
 	"github.com/jusso-dev/bindii/internal/scoring"
 )
 
@@ -238,17 +239,19 @@ type group struct {
 	latest   int64        // the latest event of a sequence, in nanoseconds
 	from     []source     // see Match.From; at most maxSources, latest last
 	lastFire time.Time
+	caught   time.Time // when the threshold was last passed
 	lastSeen time.Time
 }
 
-// source is an address that took part in what a scenario counts.
+// source is a host that took part in what a scenario counts.
 type source struct {
-	addr      netip.Addr
-	n         int   // the events that counted, within the horizon of one another
-	at, fired int64 // when the last of them was, and when it was last in a match
+	net       netip.Prefix // its addresses: an IPv6 host may use another each time
+	addr      netip.Addr   // the latest of them
+	n         int          // the events that counted, within the horizon of one another
+	at, fired int64        // when the last of them was, and when it was last in a match
 }
 
-// minPart is how many of the counted events an address needs for the action,
+// minPart is how many of the counted events a host needs for the action,
 // or as many as the scenario does if that is fewer. A visitor who mistypes a
 // password while someone with the same browser guesses them has one.
 const minPart = 3
@@ -269,7 +272,7 @@ func (s *Scenario) minPart() int {
 	return min(n, minPart)
 }
 
-// maxSources bounds the addresses remembered for a group. It is more than a
+// maxSources bounds the hosts remembered for a group. It is more than a
 // fingerprint may have without being common, by default.
 const maxSources = 64
 
@@ -286,8 +289,8 @@ func (g *group) took(s *Scenario, a netip.Addr, now time.Time) {
 	if s.Others() == "" || !a.IsValid() {
 		return
 	}
-	x := source{addr: a.Unmap(), n: 1, at: now.UnixNano()}
-	if i := slices.IndexFunc(g.from, func(y source) bool { return y.addr == x.addr }); i >= 0 {
+	x := source{net: identity.HostNet(a), addr: a.Unmap(), n: 1, at: now.UnixNano()}
+	if i := g.source(x.net); i >= 0 {
 		if y := g.from[i]; x.at-y.at <= int64(s.horizon()) {
 			x.n += y.n
 			x.at = max(x.at, y.at)
@@ -298,6 +301,23 @@ func (g *group) took(s *Scenario, a netip.Addr, now time.Time) {
 		g.from = slices.Delete(g.from, 0, 1)
 	}
 	g.from = append(g.from, x)
+}
+
+func (g *group) source(host netip.Prefix) int {
+	return slices.IndexFunc(g.from, func(x source) bool { return x.net == host })
+}
+
+// goesOn reports whether a host with a part in this event is to be held although
+// the threshold has not been passed again. The others whose events made it
+// pass may be held already, and then too few are left for that. So whoever
+// goes on soon after is held as soon as its own part is large enough.
+func (g *group) goesOn(s *Scenario, a netip.Addr, now time.Time) bool {
+	if s.Others() == "" || !a.IsValid() || g.caught.IsZero() || now.Sub(g.caught) > s.horizon() {
+		return false
+	}
+	i := g.source(identity.HostNet(a))
+	return i >= 0 && g.from[i].at == now.UnixNano() && g.from[i].n >= s.minPart() &&
+		g.from[i].fired <= now.Add(-time.Duration(s.ReentryGuard)).UnixNano()
 }
 
 // sources returns the addresses that had a part within the horizon, those
@@ -510,7 +530,7 @@ func (st *scenState) process(s *Scenario, ev *scoring.Event, in input) (Match, b
 			if s.spread != nil {
 				g.spread = expire(g.spread, now.Add(-time.Duration(s.Window)))
 				if len(g.spread) < s.MinSpread {
-					return Match{}, false
+					count = 0
 				}
 			}
 		} else {
@@ -529,7 +549,9 @@ func (st *scenState) process(s *Scenario, ev *scoring.Event, in input) (Match, b
 			}
 		}
 	}
-	if !fired {
+	if fired {
+		g.caught = now
+	} else if !g.goesOn(s, ev.Client.IP, now) {
 		return Match{}, false
 	}
 	return st.fire(s, g, ev, groupVal, now)
