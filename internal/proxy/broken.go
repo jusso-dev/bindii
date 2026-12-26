@@ -24,8 +24,8 @@ const (
 	maxFailing      = 4096
 	maxFailingHosts = 8
 	// maxWorked bounds what is remembered of requests that worked, see lately. It
-	// is up to three shapes for each.
-	maxWorked = 3 * 32768
+	// is up to four shapes for each.
+	maxWorked = 4 * 32768
 	// inARow is how often a request with numbers to calculate with has to fail,
 	// and never work in between, to have what happens to it called an outage.
 	inARow = 5
@@ -65,9 +65,9 @@ type failing struct {
 
 // note records an answer of the application, and reports whether it is a server
 // error for which the request is not to blame, and whether exactly the same
-// request, but for times, worked before. The latter is a sign of an outage. The
-// former is none: somebody can ask for page 1 first, and then for page
-// 99999999999999999999.
+// request, but for times, worked twice before. The latter is a sign of an outage.
+// The former is none: somebody can ask for page 1 first, and then for page
+// 99999999999999999999, or create the same thing twice.
 func (b *brokenRequests) note(rc *RequestContext, status int, now time.Time) (broken, outage bool) {
 	failed := status == http.StatusInternalServerError || status == http.StatusNotImplemented // from 502 on, it is a gateway's
 	if !failed && (status < 200 || status >= 300) && status != http.StatusNotModified || !allKnown(rc) {
@@ -86,6 +86,9 @@ func (b *brokenRequests) note(rc *RequestContext, status int, now time.Time) (br
 	defer b.mu.Unlock()
 	if !failed {
 		b.worked.add(k, maxWorked)
+		if b.worked.has(exact) {
+			b.worked.add(exact+1, maxWorked) // twice
+		}
 		b.worked.add(exact, maxWorked)
 		if loose != k {
 			b.worked.add(loose, maxWorked)
@@ -93,7 +96,7 @@ func (b *brokenRequests) note(rc *RequestContext, status int, now time.Time) (br
 		}
 		return false, false
 	}
-	broken, outage = b.others(k, identity.HostNet(rc.Client.IP), now) >= failingHosts || b.worked.has(k), b.worked.has(exact)
+	broken, outage = b.others(k, identity.HostNet(rc.Client.IP), now) >= failingHosts || b.worked.has(k), b.worked.has(exact+1)
 	// Whoever reads a database letter by letter is told by errors that come now
 	// and then. In an outage, pages that ask for one thing after another get
 	// nothing else.

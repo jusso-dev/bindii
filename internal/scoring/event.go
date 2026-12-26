@@ -227,8 +227,12 @@ func (ev *Event) leadsBack(location string) bool {
 		return true
 	}
 	path, _ := NormalisePath(u.EscapedPath())
-	return path == ev.Path || page(u) == ev.cameFrom || signInPage.MatchString(path) || wentWrong.MatchString(path) || wentWrong.MatchString(u.RawQuery)
+	// Whoever signs in for another site is sent there, often to /auth/callback.
+	elsewhere := u.Host != "" && ev.Host != "" && !strings.EqualFold(u.Hostname(), hostname(ev.Host))
+	return path == ev.Path || page(u) == ev.cameFrom || !elsewhere && signInPage.MatchString(path) || wentWrong.MatchString(path) || wentWrong.MatchString(u.RawQuery)
 }
+
+func hostname(host string) string { return (&url.URL{Host: host}).Hostname() }
 
 // loaded reports an asset that is there. A page loads hundreds of scripts and
 // pictures at once, and that is no sign of anything.

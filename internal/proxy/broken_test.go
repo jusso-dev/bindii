@@ -251,6 +251,10 @@ func TestSignOfAnOutage(t *testing.T) {
 	const visitor, other = "203.0.113.1", "198.51.100.2"
 	for _, target := range []string{"/orders?page=1", "/report?from=2026-12-26", "/chart?from=1798272008626"} {
 		send(visitor, target, 200)
+		if send(visitor, target, 500) {
+			t.Errorf("%s: once is no sign", target) // creating the same thing twice fails, too
+		}
+		send(visitor, target, 200)
 	}
 	for target, want := range map[string]bool{
 		"/orders?page=1": true, "/orders?page=99999999999999999999": false, "/report?from=2026-12-27": true, "/report?from=2026-99-99": false,

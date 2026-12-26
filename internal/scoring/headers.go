@@ -3,6 +3,7 @@ package scoring
 import (
 	"hash/maphash"
 	"net/http"
+	"regexp"
 	"strings"
 )
 
@@ -14,7 +15,7 @@ const maxHeaderText = 32 << 10
 // are looked at elsewhere.
 var notTricks = map[string]bool{
 	"Authorization": true, "Proxy-Authorization": true, "Referer": true, "Destination": true, "Content-Disposition": true, "Slug": true,
-	"Baggage": true, "Tracestate": true, "X-File-Name": true, "X-Filename": true,
+	"Baggage": true, "Tracestate": true, "X-File-Name": true, "X-Filename": true, "If-Match": true, "If-None-Match": true,
 }
 
 // HeaderTricks returns a hash of the header fields and cookies that may tell a
@@ -23,7 +24,7 @@ var notTricks = map[string]bool{
 func HeaderTricks(header http.Header) (sum uint64) {
 	left := maxHeaderText
 	for name, values := range header {
-		if notTricks[name] {
+		if notTricks[name] || strings.HasPrefix(name, "Sec-") { // which a browser fills in as it likes
 			continue
 		}
 		for _, v := range values {
@@ -46,11 +47,18 @@ func HeaderTricks(header http.Header) (sum uint64) {
 	return sum // in any order, as a map has none
 }
 
-// isTrick reports a quote, a function call or a template in a value. A word in
-// parentheses is none: every browser has one in its name, and some cookies have
-// a time zone.
+// afterQuote matches a quote and what may come after it in a query. A quote alone
+// is in many cookies: {stamp:'ab==',necessary:true}.
+var afterQuote = regexp.MustCompile(`(?i)(?:'|%27)(?:\s|\+|%20|%09|%0a|/\*.*?\*/)*(?:(?:x?or|and|union|order|having|r?like|between|waitfor|limit|group|is|in|div)(?:[^a-z0-9]|$)|\)|%29|--|#|%23|\|\||%7c%7c|;\s*[a-z]+\s|%3b)`)
+
+// isTrick reports the end of a string in a query, a function call or a template
+// in a value. A word in parentheses is none: every browser has one in its name,
+// and some cookies have a time zone.
 func isTrick(s string) bool {
-	if strings.IndexByte(s, '\'') >= 0 || strings.Contains(s, "%27") || strings.Contains(s, "${") || strings.Contains(s, "{{") {
+	if strings.Contains(s, "${") || strings.Contains(s, "{{") {
+		return true
+	}
+	if (strings.IndexByte(s, '\'') >= 0 || strings.Contains(s, "%27")) && afterQuote.MatchString(s) {
 		return true
 	}
 	return calls(s, "(") || calls(s, "%28")

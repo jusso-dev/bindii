@@ -331,7 +331,7 @@ func numbers(rawPath, rawQuery string, body []byte, contentType string) uint64 {
 	escaped(truncEscaped(rawQuery, maxQueryText))
 	text := string(body[:min(len(body), maxBodySignature)])
 	switch {
-	case isFile(contentType):
+	case isFile(contentType, body):
 	case contentType == "application/x-www-form-urlencoded":
 		escaped(text)
 	case isJSON(strings.TrimLeft(text, " \t\r\n")):
@@ -349,14 +349,22 @@ func numbers(rawPath, rawQuery string, body []byte, contentType string) uint64 {
 	return max(h.Sum64(), 1)
 }
 
-// isFile reports whether a body is a file that nobody types.
-func isFile(mediaType string) bool {
+// isFile reports whether a body is a file that nobody types. The client says what
+// it is, and many applications read JSON whatever it says. So what begins like
+// data is some.
+func isFile(mediaType string, body []byte) bool {
 	switch mediaType {
 	case "application/octet-stream", "application/zip", "application/gzip", "application/pdf":
-		return true
+	default:
+		if !strings.HasPrefix(mediaType, "image/") && !strings.HasPrefix(mediaType, "video/") && !strings.HasPrefix(mediaType, "audio/") {
+			return false
+		}
 	}
-	return strings.HasPrefix(mediaType, "image/") || strings.HasPrefix(mediaType, "video/") || strings.HasPrefix(mediaType, "audio/")
+	return !beginsLikeData.Match(body[:min(len(body), 256)])
 }
+
+// beginsLikeData matches the start of JSON, XML, or a form.
+var beginsLikeData = regexp.MustCompile(`^\s*(?:[{\["<]|--|[\w.%\[\]-]{1,100}=)`)
 
 // fields follows the names of the values in a text. It is generous: parsers are,
 // too, and whoever wants to hide a password writes "pin" : 4711.
@@ -366,6 +374,7 @@ type fields struct {
 	value string // the field that it was a value of
 	list  string // the field of a JSON array: "otp":["4","8"]
 	head  bool   // in the head of a part of a multipart form
+	line  bool   // in the line of it that names the field, which may name a file, too
 	part  string // the field of that part
 	in    bool   // its value has begun
 	file  bool   // it is a file
@@ -396,6 +405,7 @@ func joins(before string) (value, list bool) {
 func (f *fields) next(w word) (name string) {
 	list := ""
 	value, isList := joins(w.before)
+	f.line = f.line && !strings.Contains(w.before, "\n")
 	switch {
 	case f.in && strings.Contains(w.before, "\n") && strings.HasPrefix(w.text, "--"):
 		f.part, f.head, f.in, f.file = "", false, false, false // the next part
@@ -404,10 +414,10 @@ func (f *fields) next(w word) (name string) {
 	case f.part != "" && (strings.Contains(w.before, "\r\n\r\n") || strings.Contains(w.before, "\n\n")):
 		name, f.in = f.part, true
 	case f.parts && strings.EqualFold(w.text, "form-data"):
-		f.head = true
+		f.head, f.line = true, true
 	case f.head && value && strings.EqualFold(f.last, "name"):
 		f.part = w.text
-	case f.part != "" && strings.EqualFold(w.text, "filename"):
+	case f.part != "" && f.line && strings.Contains(w.before, ";") && (strings.EqualFold(w.text, "filename") || strings.EqualFold(w.text, "filename*")):
 		f.file = true
 	case value:
 		name = f.last
@@ -459,7 +469,7 @@ func Payload(normPath, rawQuery string, body []byte) (sig, hash uint64) {
 // the limits, as it is. It has a seed: nobody can choose payloads that have the
 // same, or learn a password from it.
 func payload(normPath, params, rawQuery string, body []byte, basic uint64, contentType string, object *objectID) (sig, hash uint64, c credentials) {
-	file := isFile(contentType)
+	file := isFile(contentType, body)
 	var v [64]int32
 	add := func(prefix, tok string, weight int32) {
 		x := fnvString(fnvString(fnvOffset, prefix), tok)
@@ -497,8 +507,8 @@ func payload(normPath, params, rawQuery string, body []byte, basic uint64, conte
 			object.named(name, w.text)
 			t := normToken(last, w)
 			if content := prefix == "b:" && file || f.in && f.file; !content {
-				if w.before == ":" && isInt(t) { // a port, see normToken: often nothing else differs
-					add(prefix, t, 4)
+				if isHostName(t) || w.before == ":" && isInt(t) { // or a port, see normToken: often nothing else differs
+					add(prefix, strings.ToLower(t), 3)
 				} else if isMeasure(t) {
 					add(prefix, "{int}", 1)
 				} else {
@@ -518,6 +528,7 @@ func payload(normPath, params, rawQuery string, body []byte, basic uint64, conte
 		if len(words) == maxTokens {
 			end(rest)
 		}
+		r.sectionEnds()
 	}
 	if params != "" {
 		section("m:", params)

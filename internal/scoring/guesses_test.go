@@ -10,10 +10,10 @@ import (
 // Which passwords that were not refused with an error look like guesses.
 func TestGuesses(t *testing.T) {
 	const page, json = "text/html; charset=utf-8", "application/json"
-	const no, guess, spray = 0, 1, 2
+	const no, spray, perhaps, guess = NoGuess, Sprayed, PerhapsGuess, Guess
 	type sent struct {
 		body string
-		want int
+		want Verdict
 	}
 	for name, c := range map[string]struct {
 		method, path, contentType string
@@ -41,7 +41,7 @@ func TestGuesses(t *testing.T) {
 		}},
 		"sent nowhere": {"POST", "/login", asForm, 302, "", false, []sent{{"username=cook&password=summer", no}, {"username=cook&password=winter", no}}},
 		"made-up names before the real one": {"POST", "/wp-login.php", asForm, 200, page, false, []sent{
-			{"log=m1&pwd=kettle", no}, {"log=admin&log2=m1&pwd=kettle", no}, {"log=m2&pwd=teapot", no}, {"log=admin&log2=m2&pwd=teapot", guess},
+			{"log=m1&pwd=kettle", no}, {"log=admin&log2=m1&pwd=kettle", no}, {"log=m2&pwd=teapot", no}, {"log=admin&log2=m2&pwd=teapot", perhaps},
 		}},
 		"the same name in many ways": {"POST", "/wp-login.php", asForm, 200, page, false, []sent{
 			{"log=admin&pwd=kettle", no}, {"log=%26k1%3Badmin&pwd=teapot", guess}, {"log=ad%3Cb%3Emin&pwd=saucer", guess}, {"log=+Admin+&pwd=filter", guess}, {"log=ad%2541min&pwd=spoon", guess},
@@ -50,6 +50,19 @@ func TestGuesses(t *testing.T) {
 			{"name=ann&pass=kettle&form_build_id=form-a&form_id=user_login_form&op=Log+in", no}, {"name=ben&pass=teapot&form_build_id=form-b&form_id=user_login_form&op=Log+in", no},
 			{"name=ben&pass=saucer&form_build_id=form-c&form_id=user_login_form&op=Log+in", guess},
 		}},
+		"a button in Malay": {"POST", "/my-account", asForm, 302, "/my-account", false, []sent{
+			{"username=ann&password=kettle&login=Masuk", no}, {"username=ben&password=teapot&login=Masuk", perhaps}, {"username=ben&password=saucer&login=Masuk", guess},
+		}},
+		"the name of the form (JSF)": {"POST", "/enter.xhtml", asForm, 200, page, false, []sent{
+			{"formLogin=formLogin&formLogin%3Ausername=ann&formLogin%3Apassword=kettle", no}, {"formLogin=formLogin&formLogin%3Ausername=ben&formLogin%3Apassword=teapot", no},
+		}},
+		"somebody else who is named each time": {"POST", "/register", asForm, 302, "/login", false, []sent{
+			{"email=ann@example.com&teacher_email=dora@example.com&password=kettle", no}, {"email=ben@example.com&teacher_email=dora@example.com&password=teapot", perhaps},
+		}},
+		"more ways to write a name": {"POST", "/wp-login.php", asForm, 200, page, false, []sent{
+			{"log=admin&pwd=kettle", no}, {"log=%C3%A1dmin&pwd=teapot", guess}, {"log=admin%3Ck1&pwd=saucer", guess}, {"log=%26k%201%3Badmin&pwd=filter", guess},
+		}},
+		"MediaWiki": {"POST", "/login", asForm, 200, page, false, []sent{{"wpName=cook&wpPassword=kettle", no}, {"wpName=cook&wpPassword=teapot", guess}}},
 		"a button in Russian (WooCommerce)": {"POST", "/my-account", asForm, 200, page, false, []sent{
 			{"username=ann&password=kettle&rememberme=forever&login=%D0%92%D0%BE%D0%B9%D1%82%D0%B8", no}, {"username=ben&password=teapot&login=%D0%92%D0%BE%D0%B9%D1%82%D0%B8", no},
 		}},
@@ -103,10 +116,10 @@ func TestGuesses(t *testing.T) {
 			{"password=kettle&user=cook&at=noon", no}, {"password=teapot&user=cook&at=one", guess},
 		}},
 		"another field with a user name, new each time": {"POST", "/login", asForm, 200, page, false, []sent{
-			{"log=cook&user2=ann&pwd=kettle", no}, {"log=cook&user2=ben&pwd=teapot", guess}, {"user2=cat&log=cook&pwd=saucer", guess},
+			{"log=cook&user2=ann&pwd=kettle", no}, {"log=cook&user2=ben&pwd=teapot", perhaps}, {"user2=cat&log=cook&pwd=saucer", perhaps}, {"user2=cat&log=cook&pwd=filter", guess},
 		}},
 		"a lot of them": {"POST", "/login", asForm, 200, page, false, []sent{
-			{"u1user=a1&u2user=a2&u3user=a3&u4user=a4&u5user=a5&log=cook&pwd=kettle", no}, {"u1user=b1&u2user=b2&u3user=b3&u4user=b4&u5user=b5&log=cook&pwd=teapot", guess},
+			{"u1user=a1&u2user=a2&u3user=a3&u4user=a4&u5user=a5&log=cook&pwd=kettle", no}, {"u1user=a1&u2user=b2&u3user=b3&u4user=b4&u5user=b5&log=cook&pwd=teapot", perhaps},
 		}},
 		"a name and an address for the same person": {"POST", "/signup", asForm, 200, page, false, []sent{
 			{"username=ann&email=ann@example.com&password=kettle", no}, {"username=ben&email=ben@example.com&password=teapot", no},
@@ -132,7 +145,7 @@ func TestGuesses(t *testing.T) {
 		"without a name":       {"POST", "/door", asForm, 302, "/door", false, []sent{{"password=kettle", no}, {"password=teapot", no}}},
 		"a list that is searched, with a filled-in box to sign in": {"POST", "/users.aspx", asForm, 200, page, false, []sent{
 			{"txtUser=cook&txtPassword=teapot&FindUser=ann", no}, {"txtUser=cook&txtPassword=teapot&FindUser=ben", no},
-			{"txtUser=dora&txtPassword=kettle&FindUser=", no}, {"txtUser=dora&txtPassword=kettle&FindUser=emil", no}, {"txtUser=dora&txtPassword=saucer&FindUser=emil", guess},
+			{"txtUser=dora&txtPassword=kettle&FindUser=", no}, {"txtUser=dora&txtPassword=kettle&FindUser=emil", no}, {"txtUser=dora&txtPassword=saucer&FindUser=emil", guess}, {"txtUser=dora&txtPassword=filter&FindUser=", guess},
 		}},
 		"data for a program that signs in": {"POST", "/api/login", json, 200, json, false, []sent{
 			{`{"user":"cook","password":"kettle"}`, no}, {`{"user":"cook","password":"teapot"}`, no},
@@ -155,15 +168,7 @@ func TestGuesses(t *testing.T) {
 			} else {
 				ev.SetAnswer(page, c.answer)
 			}
-			got := no
-			if again, sprayed := g.Note(ev); again && sprayed {
-				t.Errorf("%s, %d: both", name, i)
-			} else if again {
-				got = guess
-			} else if sprayed {
-				got = spray
-			}
-			if got != s.want {
+			if got := g.Note(ev); got != s.want {
 				t.Errorf("%s, %d (%s): %d, want %d", name, i, s.body, got, s.want)
 			}
 		}
@@ -176,13 +181,13 @@ func TestGuesses(t *testing.T) {
 		ev.SetStatus(200)
 		g.Note(ev)
 	}
-	for user, want := range map[string]bool{"a": false, "aa": true} {
+	for user, want := range map[string]Verdict{"a": NoGuess, "aa": Guess} {
 		ev, h := &Event{Method: "POST", ContentType: asForm}, g
 		ev.SetText("/login", "", []byte("user="+user+"&password=another"))
 		ev.SetStatus(200)
 		ev.SetAnswer("text/html", "")
-		if got, _ := h.Note(ev); got != want {
-			t.Errorf("another password for %q: %t", user, got)
+		if got := h.Note(ev); got != want {
+			t.Errorf("another password for %q: %d", user, got)
 		}
 	}
 }
@@ -193,7 +198,7 @@ func TestUserNames(t *testing.T) {
 		"user[login]": fieldUser, "user%5Blogin%5D": fieldOther, "log": fieldUser, "user_login": fieldUser, "email": fieldUser, "e-mail": fieldUser,
 		"emailAddress": fieldUser, "j_username": fieldUser, "pma_username": fieldUser, "loginfmt": fieldUser, "userID": fieldUser, "user2": fieldUser,
 		"ctl00$Main$UserName": fieldUser, "identifier": fieldUser, "benutzername": fieldUser, "username_field": fieldUser,
-		"account": fieldMaybeUser, "id": fieldMaybeUser, "customer_number": fieldMaybeUser, "accountName": fieldMaybeUser, "form_id": fieldOther, "form_build_id": fieldOther, "first_name": fieldOther, "session_id": fieldOther, "phone": fieldMaybeUser, "name": fieldMaybeUser, "client_id": fieldMaybeUser,
+		"account": fieldMaybeUser, "id": fieldMaybeUser, "customer_number": fieldMaybeUser, "accountName": fieldMaybeUser, "form_id": fieldOther, "form_build_id": fieldOther, "first_name": fieldOther, "session_id": fieldOther, "phone": fieldMaybeUser, "name": fieldMaybeUser, "client_id": fieldOther, "wpName": fieldUser, "usernamefld": fieldUser,
 		"user[remember_me]": fieldOther, "remember": fieldOther, "userType": fieldOther, "user_agent": fieldOther, "blog": fieldOther, "catalog": fieldOther,
 		"": fieldOther, "q": fieldOther, "123": fieldOther, "address": fieldOther,
 	} {
@@ -331,6 +336,42 @@ func TestLeadsBack(t *testing.T) {
 			if ev.sentBack != (c.want && redirect) {
 				t.Errorf("%s from %q to %q with %d: %t", c.path, c.referer, c.location, status, ev.sentBack)
 			}
+		}
+	}
+}
+
+// Whoever signs in is named where the password is. What the address says may be
+// the same for all.
+func TestUserInTheAddress(t *testing.T) {
+	note := func(g *Guesses, query, body string) Verdict {
+		ev := &Event{Method: "POST", ContentType: asForm, Host: "id.example"}
+		ev.SetText("/login", query, []byte(body))
+		ev.SetStatus(200)
+		ev.SetAnswer("text/html", "")
+		return g.Note(ev)
+	}
+	var g Guesses
+	for i, c := range []struct {
+		query, body string
+		want        Verdict
+	}{
+		{"username=portal&client_id=lms", "username=ann&password=kettle", NoGuess}, {"username=portal&client_id=lms", "username=ben&password=teapot", NoGuess},
+		{"client_id=lms", "password=saucer", NoGuess}, {"client_id=lms", "password=filter", NoGuess},
+		{"username=cook", "password=spoon", NoGuess}, {"username=cook", "password=sugar", Guess},
+		{"username=cook&password=beans", "", Guess},
+	} {
+		if got := note(&g, c.query, c.body); got != c.want {
+			t.Errorf("%d: %d, want %d", i, got, c.want)
+		}
+	}
+	for location, want := range map[string]bool{
+		"https://lms.example/auth/oidc?code=1": false, "https://id.example/login?again": true, "https://ID.example:443/login": true, "https://lms.example/start?error=1": true,
+	} {
+		ev := &Event{Method: "POST", ContentType: asForm, Host: "id.example"}
+		ev.SetText("/enter", "", []byte("username=ann&password=kettle"))
+		ev.SetStatus(302)
+		if ev.SetAnswer("", location); ev.sentBack != want {
+			t.Errorf("%s: %t", location, ev.sentBack)
 		}
 	}
 }

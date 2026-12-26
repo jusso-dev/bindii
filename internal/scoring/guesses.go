@@ -2,12 +2,14 @@ package scoring
 
 import (
 	"bytes"
+	"fmt"
 	"hash/maphash"
 	"net/url"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // credentials are what tells one guess from another. They are hashes with a
@@ -21,8 +23,7 @@ type credentials struct {
 	cuts [12]uint16
 }
 
-// maxUsers is how many fields for a user name a form has. If there are more,
-// somebody has something to hide.
+// maxUsers is how many fields for a user name are looked at.
 const maxUsers = 5
 
 func hash32(s string) uint32 {
@@ -36,7 +37,7 @@ func hash32(s string) uint32 {
 // an answer, and another password for the same user. When a class signs in, the
 // user is another one each time.
 type Guesses struct {
-	latest [8]struct{ user, password uint32 }
+	latest [8]struct{ user, users, password uint32 }
 	n      int
 	// typed is the latest of all, while somebody may still be typing.
 	typed struct {
@@ -46,36 +47,52 @@ type Guesses struct {
 	}
 }
 
-// Note records a password that was not refused with an error. It reports
-// whether that looks like a guess, or else like the same password for one user
-// after another.
-//
-// The latter is what an application has that gives everybody the same password
-// to begin with. So it takes the form again as the answer, and even then it is
-// little to go by.
-func (g *Guesses) Note(ev *Event) (guess, sprayed bool) {
+// Verdict is what a password looks like that was not refused with an error.
+type Verdict uint8
+
+const (
+	// NoGuess is what most of them are.
+	NoGuess Verdict = iota
+	// Sprayed is the same password as for another user before. That is what an
+	// application has that gives everybody the same one to begin with. So it
+	// takes the form again as the answer, and even then it is little to go by.
+	Sprayed
+	// PerhapsGuess is another password where some of the fields for a user name
+	// are the same and others are not. Forms have fields that are the same for
+	// everybody, and attackers add some that are new each time.
+	PerhapsGuess
+	// Guess is another password for the same user.
+	Guess
+)
+
+// Note records a password that was not refused with an error, and tells what it
+// looks like.
+func (g *Guesses) Note(ev *Event) Verdict {
 	c := ev.credentials
 	if !ev.passed || ev.ByBindii || c.users[0] == 0 {
-		return false, false
+		return NoGuess
 	}
-	// A form may have a user name in more than one field, and an attacker can add
-	// some. So each of them counts on its own.
+	all := hash32(fmt.Sprint(c.users))
 	var added [maxUsers]uint32
+	verdict := NoGuess
 	known, typing, longer := false, false, false
 	for i, user := range c.users {
 		if user == 0 {
 			break
 		}
-		same, other, latest := false, false, uint32(0)
+		same, latest := false, uint32(0)
 		for j := range g.latest {
 			p := g.latest[(g.n+j)%len(g.latest)] // the latest is the last
 			switch {
+			case p.user == user && p.password == c.password:
+				same, latest = true, p.password
 			case p.user == user:
-				same, other = same || p.password == c.password, other || p.password != c.password
-				typing = typing || p.password == g.typed.password
-				latest = p.password
-			case p.password == c.password && p.user != 0:
-				sprayed = ev.formAgain
+				typing, latest = typing || p.password == g.typed.password, p.password
+				if verdict = max(verdict, PerhapsGuess); p.users == all {
+					verdict = Guess
+				}
+			case p.password == c.password && p.user != 0 && ev.formAgain:
+				verdict = max(verdict, Sprayed)
 			}
 		}
 		if same {
@@ -83,14 +100,13 @@ func (g *Guesses) Note(ev *Event) (guess, sprayed bool) {
 			continue
 		}
 		added[i] = user
-		guess = guess || other
 		longer = longer || latest != 0 && latest != g.typed.password && slices.Contains(c.cuts[:], uint16(latest)) // #nosec G115 -- a part of a hash
 	}
 	last := g.typed
 	g.typed.password, g.typed.cuts, g.typed.shorter = c.password, c.cuts, known
 	for _, user := range added {
 		if user != 0 {
-			g.latest[g.n%len(g.latest)] = struct{ user, password uint32 }{user, c.password}
+			g.latest[g.n%len(g.latest)] = struct{ user, users, password uint32 }{user, all, c.password}
 			g.n++
 		}
 	}
@@ -98,12 +114,15 @@ func (g *Guesses) Note(ev *Event) (guess, sprayed bool) {
 	switch {
 	case typing && slices.Contains(last.cuts[:], uint16(c.password)): // #nosec G115 -- a part of a hash
 		g.typed.shorter = true
-		return false, false
+		return NoGuess
 	case typing && !last.shorter && slices.Contains(c.cuts[:], uint16(last.password)), longer: // #nosec G115 -- a part of a hash
-		return false, false
+		return NoGuess
+	case known && (verdict == Sprayed || added == [maxUsers]uint32{}): // the same as before
+		return NoGuess
+	case verdict >= PerhapsGuess && !ev.formAgain && !ev.sentBack:
+		return NoGuess
 	}
-	guess = guess && (ev.formAgain || ev.sentBack)
-	return guess, sprayed && !guess && !known
+	return verdict
 }
 
 // credentialReader collects the credentials among the values of fields.
@@ -119,7 +138,8 @@ type credentialReader struct {
 	names int
 	// Values of several words are put together again.
 	secrets, passwords, users, others [][]byte
-	digits                            bool // on a card: there are three
+	elsewhere                         [][]byte // users in the query, if the password is in the body
+	digits                            bool     // on a card: there are three
 }
 
 type fieldKind uint8
@@ -160,6 +180,13 @@ func (r *credentialReader) add(name, value string) (secret bool) {
 		put(&r.secrets)
 		lower := lowerASCII(name)
 		r.digits = r.digits || strings.Contains(lower, "cvv") || strings.Contains(lower, "cvc")
+	case fieldUser, fieldMaybeUser:
+		if !more && strings.EqualFold(value, name) { // the name of the form itself, in JSF
+			r.kind = fieldOther
+			return false
+		}
+	}
+	switch r.kind {
 	case fieldUser:
 		// A button has the name of what it does, and comes after the rest. A box
 		// is on or off.
@@ -176,6 +203,15 @@ func (r *credentialReader) add(name, value string) (secret bool) {
 		put(&r.others)
 	}
 	return r.kind == fieldPassword || r.kind == fieldCode
+}
+
+// sectionEnds tells that the query ends, or the body. Whoever signs in is named
+// where the password is, and what is in the address may be the same for all.
+func (r *credentialReader) sectionEnds() {
+	r.last = ""
+	if len(r.passwords) == 0 {
+		r.elsewhere, r.users, r.others = append(r.elsewhere, r.users...), nil, nil
+	}
 }
 
 func (r *credentialReader) kindOf(name string) fieldKind {
@@ -199,6 +235,9 @@ func (r *credentialReader) credentials() (c credentials) {
 	if len(users) == 0 {
 		users = r.others
 	}
+	if len(users) == 0 {
+		users = r.elsewhere
+	}
 	c.all = max(maphash.String(basicSeed, secret+"\x02"+string(bytes.Join(users, []byte{1}))), 1)
 	password, letters := joinValues(r.passwords)
 	if letters < minSecret {
@@ -216,7 +255,6 @@ func (r *credentialReader) credentials() (c credentials) {
 			continue
 		}
 		if n == maxUsers {
-			c.users = [maxUsers]uint32{1} // as if it were always the same
 			break
 		}
 		c.users[n] = h
@@ -249,8 +287,16 @@ func joinValues(values [][]byte) (all string, letters int) {
 }
 
 // removed matches what WordPress takes out of a user name, so that an attacker
-// can write the same one in many ways: tags, entities and escapes.
-var removed = regexp.MustCompile(`<[^>]*>|&[^;\s]+;|%[0-9A-Fa-f]{2}`)
+// can write the same one in many ways: tags, entities and escapes. It also turns
+// letters with accents into those without.
+var (
+	removed = regexp.MustCompile(`(?s)<[^>]*(>|$)|&.+?;|%[0-9A-Fa-f]{2}`)
+	accents = strings.NewReplacer("à", "a", "á", "a", "â", "a", "ã", "a", "ä", "a", "å", "a", "ā", "a", "ă", "a", "ą", "a", "ç", "c", "ć", "c", "č", "c", "ď", "d", "đ", "d",
+		"è", "e", "é", "e", "ê", "e", "ë", "e", "ē", "e", "ė", "e", "ę", "e", "ě", "e", "ğ", "g", "ģ", "g", "ì", "i", "í", "i", "î", "i", "ï", "i", "ī", "i", "į", "i", "ı", "i",
+		"ķ", "k", "ł", "l", "ļ", "l", "ľ", "l", "ñ", "n", "ń", "n", "ņ", "n", "ň", "n", "ò", "o", "ó", "o", "ô", "o", "õ", "o", "ö", "o", "ø", "o", "ō", "o", "ő", "o",
+		"ŕ", "r", "ř", "r", "ś", "s", "ş", "s", "š", "s", "ť", "t", "ţ", "t", "ù", "u", "ú", "u", "û", "u", "ü", "u", "ū", "u", "ů", "u", "ű", "u", "ų", "u", "ý", "y", "ÿ", "y",
+		"ź", "z", "ż", "z", "ž", "z")
+)
 
 // userName returns a user name as most applications read it.
 func userName(s string) string {
@@ -262,7 +308,11 @@ func userName(s string) string {
 	if strings.ContainsAny(s, "<&%") {
 		s = removed.ReplaceAllString(s, "")
 	}
-	return strings.ToLower(strings.Trim(s, "+ \x00\t"))
+	s = strings.ToLower(strings.Trim(s, "+ \x00\t"))
+	if strings.IndexFunc(s, func(r rune) bool { return r >= utf8.RuneSelf }) >= 0 {
+		s = accents.Replace(s)
+	}
+	return s
 }
 
 // isSwitch reports the state of a box, which is nobody's name.
@@ -333,6 +383,7 @@ func (ev *Event) SearchGuess(rawQuery string, body []byte, cut bool) {
 			r.add(f.next(w), w.text)
 			return true
 		})
+		r.sectionEnds()
 	}
 	if !found {
 		return
@@ -360,21 +411,37 @@ var secretToken = regexp.MustCompile(`(?i)(^|([2m]fa|otp|verif|confirm|activat|r
 // kindOf tells from the name of a field what it is for. Every digit counts in a
 // password and in a code.
 func kindOf(name string, codes bool) fieldKind {
-	if len(name) > 60 || noSecret.MatchString(name) {
+	if len(name) > 60 {
 		return fieldOther
 	}
-	lower := lowerASCII(name)
-	if hasPasswordField(name + ":") {
-		if passcode := strings.Contains(lower, "passcode"); !passcode && (fieldAt(name+":", passwordFields, false) >= 0 || fieldAt(name+":", []string{"pass", "pw"}, true) >= 0) {
+	kind := secretKind(name, codes)
+	if kind != fieldOther && noSecret.MatchString(name) { // last, because somebody may send thousands of names
+		return fieldOther
+	}
+	if kind == fieldOther {
+		return userKind(name)
+	}
+	return kind
+}
+
+func secretKind(name string, codes bool) fieldKind {
+	lower, field := lowerASCII(name), name+":"
+	switch {
+	case fieldAt(field, passwordFields, false) >= 0:
+		if strings.Contains(lower, "passcode") {
+			return fieldCode
+		}
+		return fieldPassword
+	case fieldAt(field, codeFields, true) >= 0:
+		if fieldAt(field, []string{"pass", "pw"}, true) >= 0 {
 			return fieldPassword
 		}
 		return fieldCode
-	}
-	if strings.Contains(lower, "cardnum") || strings.Contains(lower, "card_num") || strings.Contains(lower, "ccnum") ||
-		codes && (strings.HasSuffix(lower, "code") || strings.Contains(lower, "secret") || secretToken.MatchString(name)) {
+	case strings.Contains(lower, "cardnum") || strings.Contains(lower, "card_num") || strings.Contains(lower, "ccnum"),
+		codes && (strings.HasSuffix(lower, "code") || strings.Contains(lower, "secret") || strings.HasSuffix(lower, "token") && secretToken.MatchString(name)):
 		return fieldCode
 	}
-	return userKind(name)
+	return fieldOther
 }
 
 // userKind tells whether a field is for whoever signs in. It goes by the last
@@ -382,6 +449,9 @@ func kindOf(name string, codes bool) fieldKind {
 // userType are not. An account may be that of a whole office, so it counts only
 // if nothing else does.
 func userKind(name string) fieldKind {
+	if isUserWord(lowerASCII(name)) {
+		return fieldUser
+	}
 	last, rest := lastWord(name)
 	switch last {
 	case "name", "id", "address", "addr", "nr", "no", "number", "field", "input", "text", "box", "value": // of what?
@@ -405,7 +475,7 @@ func userKind(name string) fieldKind {
 
 func isAccountWord(w string) bool {
 	switch w {
-	case "account", "acct", "member", "customer", "client", "person", "staff", "employee", "student", "phone", "mobile", "tel", "telephone", "uid",
+	case "account", "acct", "member", "customer", "person", "staff", "employee", "student", "phone", "mobile", "tel", "telephone", "uid",
 		"nick", "nickname", "handle", "kunde", "kunden":
 		return true
 	}
@@ -414,7 +484,7 @@ func isAccountWord(w string) bool {
 
 func isUserWord(w string) bool {
 	switch w {
-	case "log", "mail", "uname", "usr", "logon", "loginid", "loginname", "loginfmt", "userid", "identifier", "benutzer", "benutzername",
+	case "log", "mail", "wpname", "usernamefld", "uname", "usr", "logon", "loginid", "loginname", "loginfmt", "userid", "identifier", "benutzer", "benutzername",
 		"kennung", "utilisateur", "identifiant", "usuario", "utente", "gebruiker", "gebruikersnaam", "correo", "courriel":
 		return true
 	}

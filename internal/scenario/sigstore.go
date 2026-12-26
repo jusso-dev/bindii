@@ -47,7 +47,7 @@ type history struct {
 	changed  bool // the payload differs from the one before
 	similar  bool // but not much
 	rejected bool // the application often rejects the group here
-	guess    bool // another password for a user, see scoring.Guesses
+	guess    bool // another password for a user, see scoring.Guesses; similar if that is not sure
 	sprayed  bool // the same password for another user, see scoring.Guesses
 	served   bool // it has accepted a request of the group here before; see Evt.ServedBefore
 	creates  bool // much of what the group sends creates something
@@ -106,7 +106,8 @@ func (e *sigEntry) seen(ev *scoring.Event, endpoint uint64, rejected bool) (h hi
 		}
 	}
 	payload := ev.PayloadID()
-	guess, sprayed := e.guesses.Note(ev)
+	verdict := e.guesses.Note(ev)
+	guess := verdict >= scoring.PerhapsGuess
 	rejected = rejected || guess
 	accepted := ev.Status >= 200 && ev.Status < 300 && !rejected
 	i := slices.IndexFunc(e.last, func(x endpointSig) bool { return x.endpoint == endpoint })
@@ -132,7 +133,8 @@ func (e *sigEntry) seen(ev *scoring.Event, endpoint uint64, rejected bool) (h hi
 		share += rejectedWeight
 	}
 	e.last[0] = endpointSig{endpoint: endpoint, payload: payload, rejected: share, served: h.served || accepted}
-	h.guess, h.sprayed = guess, sprayed
+	h.guess, h.sprayed = guess, verdict == scoring.Sprayed
+	h.similar = h.similar || verdict == scoring.PerhapsGuess
 	return h
 }
 
