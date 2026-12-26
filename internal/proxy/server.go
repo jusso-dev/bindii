@@ -63,6 +63,7 @@ type Server struct {
 	// keysStop stops the bouncer key refresh.
 	keysStop context.CancelFunc
 	active   *config.Config // configuration the router was built from
+	built    *config.Config // configuration the server was built from
 	router   atomic.Pointer[Router]
 	tlsMgr   *TLSManager
 
@@ -136,7 +137,7 @@ func NewServerWith(prov config.Provider, engine *Engine, log *slog.Logger, o Ser
 		return nil, err
 	}
 	s.router.Store(r)
-	s.active = cfg
+	s.active, s.built = cfg, cfg
 	ident, err := NewIdentityService(cfg, log)
 	if err != nil {
 		return nil, err
@@ -335,7 +336,7 @@ func (s *Server) Addrs() []net.Addr {
 
 // Start binds listeners and begins serving.
 func (s *Server) Start(ctx context.Context) error {
-	cfg := s.prov.Current().Config()
+	cfg := s.built // not the current one: what is started was built from this
 	h := s.Handler()
 	var lc net.ListenConfig
 
@@ -394,6 +395,9 @@ func (s *Server) Start(ctx context.Context) error {
 	go func() {
 		defer s.wg.Done()
 		defer unsub()
+		if cur := s.prov.Current().Config(); cur != s.built {
+			s.reload(cur) // it changed before anybody had subscribed
+		}
 		for {
 			select {
 			case <-runCtx.Done():
