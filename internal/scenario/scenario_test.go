@@ -962,7 +962,22 @@ func TestRulesetFalsePositiveGuards(t *testing.T) {
 	if ms := mcp.Process(b, 0); len(ms) != 0 {
 		t.Fatal("browser contact form at /messages challenged")
 	}
-	if ms := mcp.Process(ev("192.0.2.44", 0, "/mcp", 404), 0); len(ms) != 1 {
-		t.Fatal("MCP probe not caught")
+	// A client of an MCP server: no stream (405), a session that has expired
+	// (404), a new one, the end of it (405), and all that again elsewhere.
+	send := func(client, method, path string, status int) int {
+		x := ev(client, 0, path, status)
+		x.Method = method
+		return len(mcp.Process(x, 0))
+	}
+	for i, c := range []struct {
+		method, path string
+		status       int
+	}{{"GET", "/mcp", 405}, {"POST", "/mcp", 404}, {"POST", "/mcp", 200}, {"DELETE", "/mcp", 405}, {"GET", "/sse", 405}, {"POST", "/sse", 404}} {
+		if send("192.0.2.44", c.method, c.path, c.status) != 0 {
+			t.Errorf("client of an MCP server: caught at request %d", i+1)
+		}
+	}
+	if send("192.0.2.45", "POST", "/mcp", 405)+send("192.0.2.45", "GET", "/v1/models", 404) != 1 {
+		t.Error("someone who looks for an MCP server and an LLM is not caught")
 	}
 }
