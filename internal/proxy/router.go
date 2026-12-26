@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -52,10 +53,7 @@ func NewRouter(o RouterOptions) (*Router, error) {
 	if o.Log == nil {
 		o.Log = slog.Default()
 	}
-	routes := o.Routes
-	if len(routes) == 0 {
-		routes = []config.Route{{Host: "*", PathPrefix: "/", Upstream: o.DefaultUpstream}}
-	}
+	routes := effectiveRoutes(o.Routes, o.DefaultUpstream)
 	rt := &Router{}
 	cache := map[string]*http.Transport{}
 	for _, cr := range routes {
@@ -70,11 +68,7 @@ func NewRouter(o RouterOptions) (*Router, error) {
 			cache[key] = tr
 			rt.transports = append(rt.transports, tr)
 		}
-		host := cr.Host
-		if host == "" {
-			host = "*"
-		}
-		r := &route{prefix: cr.PathPrefix, label: host + cr.PathPrefix}
+		r := &route{prefix: cr.PathPrefix, label: routeLabel(cr)}
 		switch {
 		case cr.Host == "*" || cr.Host == "":
 		case strings.HasPrefix(cr.Host, "*."):
@@ -100,6 +94,16 @@ func NewRouter(o RouterOptions) (*Router, error) {
 	})
 	return rt, nil
 }
+
+// effectiveRoutes returns the routes, or the one that there is without any.
+func effectiveRoutes(routes []config.Route, upstream string) []config.Route {
+	if len(routes) == 0 {
+		return []config.Route{{Host: "*", PathPrefix: "/", Upstream: upstream}}
+	}
+	return routes
+}
+
+func routeLabel(r config.Route) string { return cmp.Or(r.Host, "*") + r.PathPrefix }
 
 func hostRank(r *route) int {
 	switch {

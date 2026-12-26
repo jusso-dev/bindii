@@ -81,7 +81,7 @@ func (d *DeceptionService) recheckDecoy(dc *deception.Decoy, w *decoyWatch) {
 		cfg, upstreams := d.cfg, d.upstreams
 		retry := min(recheckRetry, d.recheckEvery)
 		d.probeMu.Unlock()
-		served, clear, _ := probeAll(d.ctx, cfg, []*deception.Decoy{dc}, d.log)
+		served, clear, _ := probeAll(d.ctx, cfg, []*deception.Decoy{dc}, d.known, d.log)
 
 		d.probeMu.Lock()
 		reason, isServed := served[k]

@@ -34,6 +34,10 @@ const maxKnown = 16384
 // knownEndpoints knows which endpoints the application has. An API answers 404
 // also for what it does not have there, a language model for example, and that
 // is no sign of someone who looks for endpoints.
+//
+// Only success shows that there is an endpoint. A 400 or a 413 may come before
+// anything looks at the path, and a redirect, a 401 or a 403 may be the answer
+// to everything, so anyone could make every endpoint known.
 type knownEndpoints struct {
 	seed maphash.Seed
 	mu   sync.Mutex
@@ -51,32 +55,34 @@ func (e *knownEndpoints) note(rc *RequestContext, status int) bool {
 	} else {
 		path, _ = scoring.NormalisePath(scoring.RequestPath(rc.Request.URL))
 	}
-	switch status {
-	case http.StatusBadRequest, http.StatusConflict, http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType, http.StatusUnprocessableEntity:
-		// It has looked at what was sent.
-	default:
-		if status < 200 || status >= 300 {
-			// A redirect, a 401 or a 403 may be the answer to everything.
-			k := e.key(rc.Request.Method, path)
-			e.mu.Lock()
-			defer e.mu.Unlock()
-			return e.set.has(k)
-		}
+	k := e.key(rc.Route, rc.Request.Method, path)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if status >= 200 && status < 300 {
+		e.set.add(k, maxKnown)
+		return true
 	}
-	e.add(rc.Request.Method, path)
-	return true
+	return e.set.has(k)
 }
 
-func (e *knownEndpoints) add(method, path string) {
-	k := e.key(method, path)
+// add records an endpoint of a route (see route.label).
+func (e *knownEndpoints) add(route, method, path string) {
+	k := e.key(route, method, path)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.set.add(k, maxKnown)
 }
 
-func (e *knownEndpoints) key(method, path string) uint64 {
+// forget is for other upstreams, which have other endpoints.
+func (e *knownEndpoints) forget() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.set = lately{}
+}
+
+func (e *knownEndpoints) key(route, method, path string) uint64 {
 	if method == http.MethodHead {
 		method = http.MethodGet
 	}
-	return maphash.Comparable(e.seed, [2]string{truncMethod(method), path})
+	return maphash.Comparable(e.seed, [3]string{route, truncMethod(method), path})
 }

@@ -29,7 +29,10 @@ func TestKnownEndpoints(t *testing.T) {
 		{"POST", "/v1/embeddings", 503, false},
 		{"POST", "/v1/embeddings", 0, false},
 		{"POST", "/v1/embeddings", 404, false},
-		{"POST", "/v1/embeddings", 422, true},
+		{"POST", "/v1/embeddings", 400, false}, // before anything has looked at the path
+		{"POST", "/v1/embeddings", 413, false},
+		{"POST", "/v1/embeddings", 404, false},
+		{"POST", "/v1/embeddings", 201, true},
 		{"POST", "/v1/embeddings?a=b", 404, true},
 		{"GET", "/v1/embeddings", 404, false}, // a page for everything has every GET
 		{"HEAD", "/users/7", 200, true},
@@ -38,6 +41,9 @@ func TestKnownEndpoints(t *testing.T) {
 		if got := ask(c.method, c.target, c.status); got != c.want {
 			t.Errorf("%d: %+v: %t", i, c, got)
 		}
+	}
+	if e.note(&RequestContext{Request: httptest.NewRequest("POST", "/v1/embeddings", nil), Route: "shop.example/"}, 404) {
+		t.Error("an endpoint of another site")
 	}
 	name := func(i int) string { return fmt.Sprintf("/%c%c%c%c", 'a'+i%26, 'a'+i/26%26, 'a'+i/676%26, 'a'+i/17576) }
 	for i := range maxKnown - 2 {
@@ -51,6 +57,9 @@ func TestKnownEndpoints(t *testing.T) {
 	}
 	if n := len(e.set.cur) + len(e.set.old); n > 2*maxKnown {
 		t.Errorf("%d remembered", n)
+	}
+	if e.forget(); ask("GET", name(4*maxKnown-1), 404) {
+		t.Error("nothing is forgotten")
 	}
 }
 
@@ -109,8 +118,11 @@ func TestMissingModelsAreNoRecon(t *testing.T) {
 					_, _ = v.send("198.51.100.7", program, http.MethodPost, p, `{"model":"gone"}`, time.Second)
 				}
 			}
-			waitFor(t, func() bool { return srv.scen.Engine.Stats().Events > 0 })
-			time.Sleep(200 * time.Millisecond)
+			sent := 3 * len(c.paths)
+			if c.another {
+				sent += len(c.paths)
+			}
+			waitFor(t, func() bool { return srv.scen.Engine.Stats().Events >= uint64(sent) }) // #nosec G115 -- a few
 			m := srv.scen.Engine.Stats().MatchesByScenario
 			if m["bindii/mcp-endpoint-recon"] > 0 != c.matches || m["bindii/decoy-hit"] > 0 {
 				t.Errorf("matches: %v", m)

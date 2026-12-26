@@ -187,8 +187,9 @@ func (d *DeceptionService) sweep(ctx context.Context) {
 }
 
 // probeAll probes every configured upstream. A decoy is clear only when
-// every upstream reported it clear; served on any upstream wins.
-func probeAll(ctx context.Context, cfg *config.Config, decoys []*deception.Decoy, log *slog.Logger) (served map[string]string, clear map[string]bool, pending int) {
+// every upstream reported it clear; served on any upstream wins. What an
+// upstream has is noted in known.
+func probeAll(ctx context.Context, cfg *config.Config, decoys []*deception.Decoy, known *knownEndpoints, log *slog.Logger) (served map[string]string, clear map[string]bool, pending int) {
 	upstreams := []string{cfg.Upstream.URL}
 	for _, r := range cfg.Proxy.Routes {
 		upstreams = append(upstreams, r.Upstream)
@@ -202,6 +203,19 @@ func probeAll(ctx context.Context, cfg *config.Config, decoys []*deception.Decoy
 		res := deception.ProbeUpstream(ctx, u, decoys, nil, log)
 		for k, v := range res.Served {
 			served[k] = v
+		}
+		for _, dc := range decoys {
+			path := deception.NormalisePath(dc.Path)
+			for _, m := range append([]string{http.MethodGet}, dc.Methods...) {
+				if res.Served[dc.Key()] != deception.ReasonServes(m, path) {
+					continue
+				}
+				for _, r := range effectiveRoutes(cfg.Proxy.Routes, cfg.Upstream.URL) {
+					if r.Upstream == u && prefixMatch(path, r.PathPrefix) {
+						known.add(routeLabel(r), m, path)
+					}
+				}
+			}
 		}
 		for k := range res.Clear {
 			votes[k]++
@@ -258,11 +272,6 @@ func (d *DeceptionService) applyProbe(probe int, decoys []*deception.Decoy, serv
 		delete(d.clear, k)
 		if r, ok := served[k]; ok {
 			d.probed[k] = r
-			for _, m := range append([]string{http.MethodGet}, dc.Methods...) {
-				if path := deception.NormalisePath(dc.Path); r == deception.ReasonServes(m, path) {
-					d.known.add(m, path)
-				}
-			}
 		} else if clear[k] {
 			d.clear[k] = true
 		}
@@ -298,7 +307,7 @@ func (d *DeceptionService) startProbe(ctx context.Context, cfg *config.Config) {
 			d.probeMu.Lock()
 			decoys := d.decoyCfg
 			d.probeMu.Unlock()
-			served, clear, pending := probeAll(ctx, &cp, decoys, d.log)
+			served, clear, pending := probeAll(ctx, &cp, decoys, d.known, d.log)
 			if !d.applyProbe(probe, decoys, served, clear) {
 				return
 			}
@@ -333,6 +342,7 @@ func (d *DeceptionService) Apply(cfg *config.Config) {
 	if us := upstreamsOf(cfg); us != d.upstreams {
 		// What was clear on the old upstream may be a real page on this one.
 		d.upstreams, d.probed, d.clear = us, map[string]string{}, map[string]bool{}
+		d.known.forget()
 		d.probe++ // results still to come are for the old one
 		clear(d.watch)
 	}
