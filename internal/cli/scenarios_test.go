@@ -1,10 +1,14 @@
 package cli
 
 import (
+	"encoding/json"
+	"fmt"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func repoRoot(t *testing.T) string {
@@ -163,5 +167,58 @@ func TestReplayLinesAndAnswersOfBindii(t *testing.T) {
 	_ = os.WriteFile(evs, []byte("\n\n{broken\n"), 0o600)
 	if code, _, errOut := run("scenarios", "test", "--file", sc, "all", evs); code != ExitValidation || !strings.Contains(errOut, "line 3:") {
 		t.Errorf("broken line: %d %q", code, errOut)
+	}
+}
+
+// A recording can hold all that the service goes by: what is in the header, how
+// the application answered, and whether an error is its own fault.
+func TestReplayKnowsWhatTheServiceKnows(t *testing.T) {
+	type fields map[string]any
+	for name, c := range map[string]struct {
+		event func(i int) fields
+		want  string // the scenario that matches, or none
+	}{
+		"passwords, the form again": {func(i int) fields {
+			return fields{"method": "POST", "path": "/login", "content_type": "application/x-www-form-urlencoded", "body": fmt.Sprintf("user=cook&password=kettle%c%c", 'a'+i, 'z'-i), "status": 200, "response_type": "text/html; charset=utf-8"}
+		}, "bindii/agentic-probe-mutate-retry"},
+		"sent back to the form": {func(i int) fields {
+			return fields{"method": "POST", "path": "/enter", "content_type": "application/x-www-form-urlencoded", "body": fmt.Sprintf("user=cook&password=kettle%c%c", 'a'+i, 'z'-i), "status": 302, "location": "/enter?error=1"}
+		}, "bindii/agentic-probe-mutate-retry"},
+		"sent on": {func(i int) fields {
+			return fields{"method": "POST", "path": "/enter", "content_type": "application/x-www-form-urlencoded", "body": fmt.Sprintf("user=cook&password=kettle%c%c", 'a'+i, 'z'-i), "status": 302, "location": "/start"}
+		}, ""},
+		"basic authentication": {func(i int) fields {
+			r := httptest.NewRequest("GET", "/", nil)
+			r.SetBasicAuth("cook", fmt.Sprintf("kettle%c%c", 'a'+i, 'z'-i))
+			return fields{"path": "/admin", "headers": fields{"authorization": r.Header.Get("Authorization")}, "status": 401}
+		}, "bindii/agentic-probe-mutate-retry"},
+		"injection in a cookie": {func(i int) fields {
+			return fields{"path": "/items", "headers": fields{"Cookie": fmt.Sprintf("id=1' and ascii(pw)>%d-- -", 60+i)}, "status": 200 + 300*(i%2)}
+		}, "bindii/agentic-probe-mutate-retry"},
+		"injection that breaks the application": {func(i int) fields {
+			return fields{"path": "/items", "query": fmt.Sprintf("q=kettle%c'+union+select+%c", 'a'+i, 'z'-i), "status": 500}
+		}, "bindii/agentic-probe-mutate-retry"},
+		"the same requests, which are not to blame": {func(i int) fields {
+			return fields{"path": "/items", "query": fmt.Sprintf("q=kettle%c'+union+select+%c", 'a'+i, 'z'-i), "status": 500, "broken": true}
+		}, ""},
+	} {
+		var lines strings.Builder
+		for i := range 26 {
+			ev := c.event(i)
+			ev["time"], ev["ip"], ev["correlation_key"] = time.Unix(1798272000+int64(i), 0).UTC(), "192.0.2.1", "agent"
+			b, err := json.Marshal(ev)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lines.Write(append(b, '\n'))
+		}
+		file := filepath.Join(t.TempDir(), "events.jsonl")
+		if err := os.WriteFile(file, []byte(lines.String()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		code, out, errOut := run("scenarios", "test", "all", file)
+		if code != 0 || c.want == "" && !strings.Contains(out, " 0 match(es)") || !strings.Contains(out, c.want) {
+			t.Errorf("%s: %d %q %q, want %q", name, code, out, errOut, c.want)
+		}
 	}
 }

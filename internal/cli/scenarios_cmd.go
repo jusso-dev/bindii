@@ -213,11 +213,18 @@ type replayEvent struct {
 	Query          string    `json:"query"`
 	Body           string    `json:"body"`
 	ContentType    string    `json:"content_type"`
-	Status         int       `json:"status"`
-	TookMS         float64   `json:"took_ms"`
-	Decoy          bool      `json:"decoy"`
-	ByBindii       bool      `json:"by_bindii"`
-	Score          float64   `json:"score"`
+	// Headers are those that matter: Authorization, Cookie, API keys, Referer.
+	Headers      map[string]string `json:"headers"`
+	Status       int               `json:"status"`
+	ResponseType string            `json:"response_type"`
+	Location     string            `json:"location"`
+	Broken       bool              `json:"broken"`
+	Outage       bool              `json:"outage"`
+	Known        bool              `json:"known_endpoint"`
+	TookMS       float64           `json:"took_ms"`
+	Decoy        bool              `json:"decoy"`
+	ByBindii     bool              `json:"by_bindii"`
+	Score        float64           `json:"score"`
 }
 
 func (r *replayEvent) toEvent() (scoring.Event, error) {
@@ -234,11 +241,30 @@ func (r *replayEvent) toEvent() (scoring.Event, error) {
 	if r.Method == "" {
 		r.Method = "GET"
 	}
+	h := http.Header{}
+	for name, value := range r.Headers {
+		h.Set(name, value)
+	}
+	if r.UserAgent == "" {
+		r.UserAgent = h.Get("User-Agent")
+		c.UserAgent = r.UserAgent
+	}
+	if r.ContentType == "" {
+		r.ContentType = h.Get("Content-Type")
+	}
 	ev := scoring.Event{
 		Time: r.Time, Took: time.Duration(r.TookMS * float64(time.Millisecond)), Client: c, Method: r.Method, Host: r.Host, Status: r.Status, SessionKey: r.SessionKey, Decoy: r.Decoy, ByBindii: r.ByBindii,
-		ContentType: scoring.MediaType(r.ContentType), BrowserLike: scoring.IsBrowserLike(r.UserAgent),
+		ContentType: scoring.MediaType(r.ContentType), BrowserLike: scoring.IsBrowserLike(r.UserAgent), AcceptsHTML: scoring.AcceptsHTML(h.Get("Accept")),
+		Broken: r.Broken, Outage: r.Outage, Known: r.Known,
 	}
+	// In the order of the service, see buildEvent and completeEvent in the proxy.
+	if user, password, ok := (&http.Request{Header: h}).BasicAuth(); ok {
+		ev.SetBasicAuth(user, password)
+	}
+	ev.SetHeaders(h)
 	ev.SetText(r.Path, r.Query, []byte(r.Body))
+	ev.SearchGuess(r.Query, []byte(r.Body), false)
+	ev.SetAnswer(r.ResponseType, r.Location)
 	return ev, nil
 }
 
@@ -249,8 +275,11 @@ func newScenariosTestCmd(g *globalOptions) *cobra.Command {
 		Short: "Replay recorded events through a scenario and print matches",
 		Long: `Replay recorded events through one scenario (by name, or "all") and print its matches.
 Events are JSON lines with fields: time, ip, correlation_key, common_key, ja4, user_agent,
-session_key, method, host, path, query, body, content_type, status, decoy, score, took_ms
-until the request was answered, and by_bindii for one that Bindii answered itself.
+session_key, method, host, path, query, body, content_type, headers (an object), status,
+decoy, score, took_ms until the request was answered, and by_bindii for one that Bindii
+answered itself. How the application answered is in response_type, location (of a
+redirect), known_endpoint (it has the endpoint), broken (a server error that is not the
+fault of the request) and outage (exactly the same request worked before).
 Use --file to test a scenario file that is not installed.`,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
