@@ -370,7 +370,7 @@ func (g *group) weightWithin(s *Scenario, x hit) int {
 
 // weigh returns the weight of a new distinct value.
 func (g *group) weigh(s *Scenario, ev *scoring.Event, e *Evt) int {
-	if s.Burst > 0 && (e.PayloadSimilar || s.Distinct == payloadField && g.hasSimilar(ev.PayloadID())) {
+	if s.Burst > 0 && (e.PayloadSimilar || s.Distinct == payloadField && g.hasAlmost(ev.PayloadID())) {
 		return weightBurst
 	}
 	if s.Burst > 0 && !g.counted.IsZero() && ev.Together(g.counted, g.countedTook, time.Duration(s.Burst)) {
@@ -380,10 +380,12 @@ func (g *group) weigh(s *Scenario, ev *scoring.Event, e *Evt) int {
 	return weightFull
 }
 
-// hasSimilar reports whether a payload is much the same as one that counted. The
-// queries of a page take turns, so the last one is not enough to compare with.
-func (g *group) hasSimilar(id scoring.PayloadID) bool {
-	return slices.ContainsFunc(g.hits, func(h hit) bool { return h.payload.Change(id) == scoring.Similar })
+// hasAlmost reports whether a payload has the words of one that counted, and only
+// numbers and what is between the words differ. The queries of a page take turns,
+// so the last payload is not enough to compare with. But among many short ones
+// there is nearly always one that is similar by chance.
+func (g *group) hasAlmost(id scoring.PayloadID) bool {
+	return slices.ContainsFunc(g.hits, func(h hit) bool { return h.payload.Sig == id.Sig && h.payload.Change(id) == scoring.Similar })
 }
 
 func (g *group) source(host netip.Prefix) int {
