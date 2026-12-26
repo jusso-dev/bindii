@@ -92,9 +92,9 @@ func TestScenariosUnknownNames(t *testing.T) {
 var replayExpect = map[string]map[string]int{
 	"benign.jsonl": {},
 	"agentic.jsonl": {
-		"bindii/agentic-api-schema-fuzzing":   1,
+		"bindii/agentic-api-schema-fuzzing":   2,
 		"bindii/agentic-encoding-rotation":    1,
-		"bindii/agentic-error-feedback-chase": 2,
+		"bindii/agentic-error-feedback-chase": 3,
 		"bindii/agentic-probe-mutate-retry":   4, // the rotating client too
 		"bindii/agentic-proxy-rotation":       1,
 		"bindii/agentic-rapid-enumeration":    1,
