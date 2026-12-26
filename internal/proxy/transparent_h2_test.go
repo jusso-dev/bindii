@@ -137,8 +137,8 @@ func TestProxyIsTransparentHTTP2(t *testing.T) {
 		}
 		// Over HTTP/1.1, Go's server drops a body that the application has not
 		// read when it answers, and over HTTP/2 its client stops sending one
-		// after a status above 299.
-		declared, readFirst := r.IntN(2) == 0, client2+app2 < 2 || status > 299 || r.IntN(2) == 0
+		// after a status above 299, and the answer to HEAD ends the exchange.
+		declared, readFirst := r.IntN(2) == 0, client2+app2 < 2 || status > 299 || method == http.MethodHead || r.IntN(2) == 0
 		pieces := 1 + r.IntN(4)
 		mu.Lock()
 		answer = func(w http.ResponseWriter, read func()) {
