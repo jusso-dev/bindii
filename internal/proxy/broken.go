@@ -3,6 +3,7 @@ package proxy
 import (
 	"net/http"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 
@@ -26,8 +27,10 @@ const (
 // nothing about the one who asks, and nobody can learn from it.
 //
 // Whoever attacks an endpoint gets errors as well, but for requests that nobody
-// else has sent. Neither an address nor a fingerprint vouches for itself, and
-// the first to send something is not let off.
+// else has sent. No address vouches for itself, and the first to send something
+// is not let off: with any number of addresses, all that is new counts. The
+// fingerprint does not matter, because the visitors may all have the browser
+// that their company has chosen.
 type brokenRequests struct {
 	mu sync.Mutex
 	m  map[failingKey]*failing
@@ -41,12 +44,7 @@ type failingKey struct {
 
 type failing struct {
 	last  time.Time
-	hosts []failedFor
-}
-
-type failedFor struct {
-	host netip.Prefix
-	key  string // the correlation key
+	hosts []netip.Prefix
 }
 
 // note records an answer of the application, and reports whether it is an error
@@ -57,7 +55,7 @@ func (b *brokenRequests) note(rc *RequestContext, status int, now time.Time) boo
 		return false
 	}
 	k := failingKey{truncMethod(rc.Request.Method), rc.Route, ev.PayloadHash}
-	me := failedFor{identity.HostNet(rc.Client.IP), rc.Client.CorrelationKey}
+	host := identity.HostNet(rc.Client.IP)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	f := b.m[k]
@@ -75,20 +73,14 @@ func (b *brokenRequests) note(rc *RequestContext, status int, now time.Time) boo
 		b.m[k] = f
 	}
 	f.last = now
-	others, unlike, known := 0, false, false
-	for _, x := range f.hosts {
-		if x.host == me.host {
-			known = true
-			continue
-		}
-		others++
-		unlike = unlike || x.key != me.key
-	}
-	if !known {
-		if len(f.hosts) >= maxFailingHosts {
+	others := len(f.hosts)
+	if slices.Contains(f.hosts, host) {
+		others--
+	} else {
+		if others >= maxFailingHosts {
 			f.hosts = f.hosts[1:]
 		}
-		f.hosts = append(f.hosts, me)
+		f.hosts = append(f.hosts, host)
 	}
-	return others >= failingHosts && unlike
+	return others >= failingHosts
 }
