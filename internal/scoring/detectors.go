@@ -57,15 +57,23 @@ func ramp(x, lo, hi float64) float64 {
 
 // ProbeMutateRetry scores repeated failure-then-mutated-retry transitions
 // on the same endpoint. Humans retry rarely; agents retry dozens of times.
+// An application that sends all it does to one endpoint has another request
+// after every one, so what counts is how many of them follow a rejection.
 func ProbeMutateRetry(s *Summary, _ *Event) (float64, string) {
 	if s.RetryLoops < 2 {
 		return 0, ""
 	}
-	return sat(s.RetryLoops-1, 6), fmt.Sprintf("%.0f mutated retries after errors", s.RetryLoops)
+	score := sat(s.RetryLoops-1, 6) * ramp(s.RetryLoops/(s.RetryLoops+s.MovedOn), 0.1, 0.4)
+	if score == 0 {
+		return 0, ""
+	}
+	return score, fmt.Sprintf("%.0f mutated retries after errors", s.RetryLoops)
 }
 
 // PayloadMutation scores high variance of payload signatures combined with
-// volume: many distinct payloads per request against the same key.
+// volume: many distinct payloads per request against the same key. Whoever
+// saves, records or uploads things sends as many, and the application accepts
+// them, so it takes rejections to score in full.
 func PayloadMutation(s *Summary, _ *Event) (float64, string) {
 	if s.ShortRequests < 10 {
 		return 0, ""
@@ -77,25 +85,26 @@ func PayloadMutation(s *Summary, _ *Event) (float64, string) {
 		return 0, ""
 	}
 	ratio := variations / float64(s.ShortRequests)
-	score := ramp(ratio, 0.2, 0.8) * ramp(float64(s.ShortRequests), 10, 60)
+	rejected := float64(s.ShortRejected) / float64(s.ShortRequests)
+	score := ramp(ratio, 0.2, 0.8) * ramp(float64(s.ShortRequests), 10, 60) * (0.2 + 0.8*ramp(rejected, 0, 0.2))
 	if score == 0 {
 		return 0, ""
 	}
 	return score, fmt.Sprintf("%d payload variants in %d requests", int(variations), s.ShortRequests)
 }
 
-// ErrorFeedback scores a high error share combined with encoding,
-// structure, content-type or method changes between failures.
+// ErrorFeedback scores a high share of rejections combined with encoding,
+// structure, content-type or method changes after them.
 func ErrorFeedback(s *Summary, _ *Event) (float64, string) {
 	if s.ShortRequests < 8 || s.EncodingShifts < 2 {
 		return 0, ""
 	}
-	errShare := float64(s.ShortErrors) / float64(s.ShortRequests)
+	errShare := float64(s.ShortRejected) / float64(s.ShortRequests)
 	score := ramp(errShare, 0.3, 0.8) * sat(s.EncodingShifts-1, 5)
 	if score == 0 {
 		return 0, ""
 	}
-	return score, fmt.Sprintf("%.0f%% errors, %.0f encoding or structure changes after failures", errShare*100, s.EncodingShifts)
+	return score, fmt.Sprintf("%.0f%% rejected, %.0f encoding or structure changes after that", errShare*100, s.EncodingShifts)
 }
 
 // Enumeration scores many distinct paths or query keys, sequential id

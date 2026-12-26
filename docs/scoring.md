@@ -26,7 +26,7 @@ Events are timestamped when the request arrives and recorded when its response c
 ## State store
 
 - 64 shards, each with its own mutex and an LRU list, keyed by `(kind, value)`.
-- Per key: 60 one-second buckets and 30 one-minute buckets (requests, errors, 404s, 4xx, 5xx, decoy hits); distinct counts of paths, payloads, query keys, IPs, sessions, user agents and 404 paths; the last 64 inter-arrival gaps; the last 16 requests; and decaying counters for retry loops, encoding shifts and sequential id steps.
+- Per key: 60 one-second buckets and 30 one-minute buckets (requests, errors, 404s, rejected requests, decoy hits); distinct counts of paths, payloads, query keys, IPs, sessions, user agents and 404 paths; the last 64 inter-arrival gaps; the last 16 requests; and decaying counters for changed requests to an endpoint after a rejection and after any other answer, encoding shifts and sequential id steps.
 - Distinct counts are exact up to 32 items, then switch to a fixed 512-bit linear counting sketch, so memory per key is bounded. Counts cover the current and previous minute.
 - Capacity is the smaller of `scoring.max_entries` and half of `state.max_memory_mb` divided by a conservative 11 KiB per key (the measured worst case is about 10 KB, with every distinct set just below the sketch switch, plus a share of the established-session set). Least recently used keys are evicted at the cap, and keys idle for 30 minutes are swept every minute.
 - Window arithmetic uses a monotonic clock (the engine's start time plus monotonic elapsed time), so wall clock steps cannot corrupt buckets or decay.
@@ -55,9 +55,9 @@ Each detector is a pure function of the key's summary and the current event, ret
 
 | Detector | Weight | Signal |
 | --- | --- | --- |
-| `probe_mutate_retry` | 25 | A rejected request followed within 10 s by a request to the same endpoint with a materially different payload signature, counted over a decaying one-minute window |
-| `payload_mutation` | 20 | Many distinct payloads per endpoint relative to request count, combined with volume |
-| `error_feedback` | 20 | A high error share combined with changes in encoding, method or content type after rejected requests |
+| `probe_mutate_retry` | 25 | A rejected request followed within 10 s by a request to the same endpoint with a materially different payload signature, counted over a decaying one-minute window. It scores in full if at least 40% of the changed requests to an endpoint follow a rejection, and nothing up to 10%: an application that sends everything to one endpoint has another request after every error |
+| `payload_mutation` | 20 | Many distinct payloads per endpoint relative to request count, combined with volume. It scores in full if the application rejects a fifth of the requests or more, and a fifth of that if it accepts them all, as when someone saves, records or uploads things |
+| `error_feedback` | 20 | A high share of rejected requests combined with changes in encoding, method or content type after rejected requests |
 | `enumeration` | 20 | Many distinct normalised paths or query keys, sequential id walks (`/orders/1000`, `/orders/1001`, ...) and bursts of distinct 404s |
 | `machine_cadence` | 15 | Median inter-arrival under 150 ms with low variation, or a sustained high rate; for browser-like clients, many page loads with no asset requests |
 | `decoy_hit` | 60 | Requests to decoy routes (issue #6) |

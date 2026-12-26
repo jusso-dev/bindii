@@ -69,8 +69,7 @@ type Bucket struct {
 	Requests uint32
 	Errors   uint32 // 4xx/5xx
 	NotFound uint32
-	Client4x uint32
-	Server5x uint32
+	Rejected uint32 // see Event.Rejected
 	Decoy    uint32
 }
 
@@ -253,6 +252,7 @@ type Window struct {
 
 	// Rolling detector state (short window semantics via decay).
 	retryLoops     float64 // probe-mutate-retry transitions
+	movedOn        float64 // the same after a request that was not rejected
 	encodingShifts float64 // encoding changes between failures
 	seqWalk        float64 // sequential id steps
 	lastDecay      int64
@@ -267,8 +267,7 @@ type Summary struct {
 	ShortRequests  int // last 60 s
 	ShortErrors    int
 	ShortNotFound  int
-	Short4xx       int
-	Short5xx       int
+	ShortRejected  int
 	ShortDecoy     int
 	LongRequests   int // last 30 min
 	LongErrors     int
@@ -281,6 +280,7 @@ type Summary struct {
 	DistinctEstUAs int // user agents seen with established sessions
 	Distinct404    int
 	RetryLoops     float64
+	MovedOn        float64
 	EncodingShifts float64
 	SeqWalk        float64
 	Gaps           []time.Duration // recent inter-arrival gaps, oldest first
@@ -318,6 +318,7 @@ func (w *Window) decay(now int64) {
 	}
 	f := math.Exp2(-float64(dt) / float64(decayHalfLife))
 	w.retryLoops *= f
+	w.movedOn *= f
 	w.encodingShifts *= f
 	w.seqWalk *= f
 	w.lastDecay = now
@@ -355,23 +356,20 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed) {
 		w.LastSeen = now
 	}
 
-	isErr := ev.Status >= 400
+	rejected := ev.Rejected()
 	for _, b := range []*Bucket{w.bucket(w.short[:], now/int64(time.Second)), w.bucket(w.long[:], now/int64(time.Minute))} {
 		if b == nil {
 			continue
 		}
 		b.Requests++
-		if isErr {
+		if ev.Status >= 400 {
 			b.Errors++
 		}
-		switch {
-		case ev.Status == 404:
+		if ev.Status == 404 {
 			b.NotFound++
-			b.Client4x++
-		case ev.Status >= 400 && ev.Status < 500:
-			b.Client4x++
-		case ev.Status >= 500:
-			b.Server5x++
+		}
+		if rejected {
+			b.Rejected++
 		}
 		if ev.Decoy {
 			b.Decoy++
@@ -417,7 +415,7 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed) {
 	cur := recent{
 		at: now, pathHash: ph, sig: ev.PayloadSig, status: uint16(min(ev.Status, 999)), enc: ev.Encoding,
 		method: methodCode(ev.Method), ctHash: uint32(maphash.String(seed, ev.ContentType)),
-		id: ev.IDValue, asset: ev.IsAsset, html: ev.AcceptsHTML, rejected: ev.Rejected(),
+		id: ev.IDValue, asset: ev.IsAsset, html: ev.AcceptsHTML, rejected: rejected,
 	}
 	if w.recentN > 0 {
 		prev := w.recent[(w.recentN-1)%recentRing]
@@ -427,8 +425,12 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed) {
 		}
 		// Probe-mutate-retry: previous attempt was rejected and the next targets
 		// the same endpoint with a materially different payload, quickly.
-		if prev.rejected && prev.pathHash == cur.pathHash && gap <= retryGap && SignaturesDiffer(prev.sig, cur.sig) {
-			w.retryLoops++
+		if prev.pathHash == cur.pathHash && gap <= retryGap && SignaturesDiffer(prev.sig, cur.sig) {
+			if prev.rejected {
+				w.retryLoops++
+			} else {
+				w.movedOn++
+			}
 		}
 		// Error-feedback chasing: after a failure the client changes how
 		// it encodes or structures the payload.
@@ -481,8 +483,7 @@ func (w *Window) summary(k Key, now int64) Summary {
 			s.ShortRequests += int(b.Requests)
 			s.ShortErrors += int(b.Errors)
 			s.ShortNotFound += int(b.NotFound)
-			s.Short4xx += int(b.Client4x)
-			s.Short5xx += int(b.Server5x)
+			s.ShortRejected += int(b.Rejected)
 			s.ShortDecoy += int(b.Decoy)
 		}
 	}
@@ -509,6 +510,7 @@ func (w *Window) summary(k Key, now int64) Summary {
 		f = math.Exp2(-float64(now-w.lastDecay) / float64(decayHalfLife))
 	}
 	s.RetryLoops = w.retryLoops * f
+	s.MovedOn = w.movedOn * f
 	s.EncodingShifts = w.encodingShifts * f
 	s.SeqWalk = w.seqWalk * f
 

@@ -104,11 +104,14 @@ func (w *plainWindow) check(s *Summary, now int64) string {
 	status := func(from, to int) func(*Event) bool {
 		return func(ev *Event) bool { return ev.Status >= from && ev.Status <= to }
 	}
+	// What the application rejects, of the statuses and paths used here.
+	rejected := func(ev *Event) bool {
+		return !ev.ByBindii && (ev.Status == 404 || ev.Status == 500 || ev.Status == 401 && ev.Path == "/login")
+	}
 	same("ShortRequests", s.ShortRequests, count(time.Second, 60, status(0, 999)))
 	same("ShortErrors", s.ShortErrors, count(time.Second, 60, status(400, 999)))
 	same("ShortNotFound", s.ShortNotFound, count(time.Second, 60, status(404, 404)))
-	same("Short4xx", s.Short4xx, count(time.Second, 60, status(400, 499)))
-	same("Short5xx", s.Short5xx, count(time.Second, 60, status(500, 999)))
+	same("ShortRejected", s.ShortRejected, count(time.Second, 60, rejected))
 	same("ShortDecoy", s.ShortDecoy, count(time.Second, 60, func(ev *Event) bool { return ev.Decoy }))
 	same("LongRequests", s.LongRequests, count(time.Minute, 30, status(0, 999)))
 	same("LongErrors", s.LongErrors, count(time.Minute, 30, status(400, 999)))
@@ -150,12 +153,11 @@ func (w *plainWindow) check(s *Summary, now int64) string {
 			bad = append(bad, fmt.Sprintf("%s = %v, want %v", name, got, want))
 		}
 	}
-	// What the application rejects, of the statuses and paths used here.
-	rejected := func(ev *Event) bool {
-		return !ev.ByBindii && (ev.Status == 404 || ev.Status == 500 || ev.Status == 401 && ev.Path == "/login")
-	}
 	decayed("RetryLoops", s.RetryLoops, func(prev, cur *Event, gap time.Duration) bool {
 		return rejected(prev) && gap <= 10*time.Second && endpoint(prev) == endpoint(cur) && SignaturesDiffer(prev.PayloadSig, cur.PayloadSig)
+	})
+	decayed("MovedOn", s.MovedOn, func(prev, cur *Event, gap time.Duration) bool {
+		return !rejected(prev) && gap <= 10*time.Second && endpoint(prev) == endpoint(cur) && SignaturesDiffer(prev.PayloadSig, cur.PayloadSig)
 	})
 	decayed("EncodingShifts", s.EncodingShifts, func(prev, cur *Event, gap time.Duration) bool {
 		return rejected(prev) && gap <= 10*time.Second &&
