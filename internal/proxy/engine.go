@@ -148,7 +148,7 @@ type Engine struct {
 	stageTimer atomic.Pointer[StageTimer]
 	responders sync.Map // ActionKind -> Responder
 	breaker    *breaker
-	broken     brokenEndpoints
+	broken     brokenRequests
 	limiter    *logging.ErrorLimiter
 	now        func() time.Time
 

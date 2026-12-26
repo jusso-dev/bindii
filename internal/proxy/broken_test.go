@@ -10,109 +10,100 @@ import (
 	"time"
 
 	"github.com/jusso-dev/bindii/internal/identity"
+	"github.com/jusso-dev/bindii/internal/scoring"
 )
 
 type brokenAsk struct {
-	t   *testing.T
-	b   brokenEndpoints
+	b   brokenRequests
 	now time.Time
 }
 
 // ask is one request a second later than the last.
-func (a *brokenAsk) ask(ip, key, method, target string, status int) bool {
+func (a *brokenAsk) ask(ip, key, method, target, body string, status int) bool {
 	a.now = a.now.Add(time.Second)
-	return a.b.note(&RequestContext{Request: httptest.NewRequest(method, target, nil), Route: "default",
+	r := httptest.NewRequest(method, target, nil)
+	ev := &scoring.Event{Method: method}
+	ev.SetText(r.URL.Path, r.URL.RawQuery, []byte(body))
+	return a.b.note(&RequestContext{Request: r, Route: "default", Annotations: map[string]any{annotationEvent: ev},
 		Client: identity.Client{IP: netip.MustParseAddr(ip), CorrelationKey: key}}, status, a.now)
 }
 
-// outage has three hosts with two browsers fail for more than a minute, and
-// reports whether each is taken for a victim in the end.
-func (a *brokenAsk) outage(target string, hosts, keys [3]string) (broken [3]bool) {
-	for i := range 75 {
-		broken[i%3] = a.ask(hosts[i%3], keys[i%3], "POST", target, 500)
-		if broken[i%3] && i < 60 {
-			a.t.Errorf("broken after %d s", i)
+// Visitors of a page whose backend is down get the same errors for the same
+// requests. From the third on, they do not count.
+func TestBrokenRequests(t *testing.T) {
+	a := &brokenAsk{now: time.Now()}
+	for i, c := range []struct {
+		ip, key, target, body string
+		status                int
+		want                  bool
+	}{
+		{"203.0.113.1", "firefox", "/graphql", `{"query":"orders","user":7}`, 500, false},
+		{"203.0.113.1", "firefox", "/graphql", `{"query":"orders","user":7}`, 500, false},
+		{"198.51.100.2", "firefox", "/graphql", `{"query":"orders","user":12}`, 500, false},
+		{"192.0.2.3", "safari", "/graphql", `{"query":"orders","user":5}`, 500, true},
+		{"203.0.113.1", "firefox", "/graphql", `{"query":"orders","user":7}`, 500, true},
+		{"203.0.113.1", "firefox", "/graphql", `{"query":"orders","user":7}`, 501, true},
+		{"203.0.113.1", "firefox", "/graphql", `{"query":"orders","user":7}`, 400, false},  // about what was sent
+		{"203.0.113.1", "firefox", "/graphql", `{"query":"profile","user":7}`, 500, false}, // another part of the page
+		{"203.0.113.1", "firefox", "/search", `{"query":"orders","user":7}`, 500, false},
+	} {
+		if got := a.ask(c.ip, c.key, "POST", c.target, c.body, c.status); got != c.want {
+			t.Errorf("%d: %+v: %t", i, c, got)
 		}
 	}
-	return broken
-}
-
-func TestBrokenEndpoints(t *testing.T) {
-	hosts, keys := [3]string{"203.0.113.1", "198.51.100.2", "192.0.2.3"}, [3]string{"firefox", "firefox", "safari"}
-	a := &brokenAsk{t: t, now: time.Now()}
-	if a.ask(hosts[0], "firefox", "GET", "/", 200); a.b.m != nil {
-		t.Error("an endpoint that works is remembered")
+	if a.ask("203.0.113.1", "firefox", "PUT", "/graphql", `{"query":"orders","user":7}`, 500) {
+		t.Error("another method is the same request")
 	}
-	if got := a.outage("/graphql", hosts, keys); got != [3]bool{true, true, true} {
-		t.Errorf("an endpoint fails everyone: %v", got)
+	a.now = a.now.Add(failingFor + time.Minute)
+	if a.ask("203.0.113.1", "firefox", "POST", "/graphql", `{"query":"orders","user":7}`, 500) {
+		t.Error("what was long ago still counts")
 	}
-	a.ask(hosts[0], "firefox", "GET", "/graphql", 200) // another endpoint
-	for _, c := range []struct {
-		status int
-		want   bool
-	}{{503, true}, {429, false}, {500, true}, {0, false}, {500, true}, {400, false}, {500, false}} {
-		if got := a.ask(hosts[0], "firefox", "POST", "/graphql", c.status); got != c.want {
-			t.Errorf("then %d: broken %t, want %t", c.status, got, c.want)
+	for i := range maxFailing + 100 {
+		a.ask("203.0.113.1", "firefox", "GET", "/", fmt.Sprintf("%c%c%c", 'a'+i%26, 'a'+i/26%26, 'a'+i/676), 500)
+	}
+	if n := len(a.b.m); n != maxFailing {
+		t.Errorf("%d requests remembered", n)
+	}
+	for i := range 3 * maxFailingHosts {
+		a.ask(fmt.Sprintf("10.0.0.%d", i), "firefox", "GET", "/full", "", 500)
+	}
+	if !a.ask("10.0.1.1", "safari", "GET", "/full", "", 500) {
+		t.Error("many hosts, and not known to fail")
+	}
+	for _, f := range a.b.m {
+		if len(f.hosts) > maxFailingHosts {
+			t.Fatalf("%d hosts remembered", len(f.hosts))
 		}
 	}
-	for i := range 75 {
-		a.ask(hosts[i%3], keys[i%3], "GET", fmt.Sprintf("/items/%d", i), 500) // one endpoint, whatever the item
-	}
-	if !a.ask(hosts[0], "firefox", "GET", "/items/777", 500) {
-		t.Error("ids make endpoints")
-	}
-	a.now = a.now.Add(2 * brokenFor)
-	if a.ask(hosts[0], "firefox", "GET", "/items/778", 500) {
-		t.Error("broken without an error for two minutes")
-	}
-	for i := range 3 * maxBroken {
-		a.ask(hosts[0], "firefox", "GET", "/"+string(rune('a'+i%26))+fmt.Sprintf("/x%c%c", 'a'+i/26%26, 'a'+i/676), http.StatusInternalServerError)
-	}
-	if len(a.b.m) > maxBroken || int(a.b.n.Load()) != len(a.b.m) {
-		t.Errorf("%d endpoints remembered, counted %d", len(a.b.m), a.b.n.Load())
-	}
-	for i := range 3 * maxFailing {
-		a.ask(fmt.Sprintf("10.0.0.%d", i), "firefox", "GET", "/full", 500)
-	}
-	if n := len(a.b.m["GET default /full"].hosts); n != maxFailing {
-		t.Errorf("%d hosts remembered", n)
+	if (&brokenRequests{}).note(&RequestContext{Request: httptest.NewRequest("GET", "/", nil)}, 500, a.now) {
+		t.Error("broken, without an event")
 	}
 }
 
-// Errors in a row are what an attacker gets, too. Their own prove nothing, nor
-// do those of other addresses with the same tool.
+// Errors are what an attacker gets, too, with any number of addresses. What
+// they try has not been sent by anyone else.
 func TestAttackersDoNotVouchForThemselves(t *testing.T) {
 	for _, c := range []struct {
 		name        string
-		hosts, keys [3]string
+		hosts, keys []string
 	}{
-		{"one address", [3]string{"203.0.113.1", "203.0.113.1", "203.0.113.1"}, [3]string{"a", "b", "c"}},
-		{"one IPv6 network", [3]string{"2001:db8::1", "2001:db8::2", "2001:db8::3"}, [3]string{"a", "b", "c"}},
-		{"two addresses", [3]string{"203.0.113.1", "203.0.113.2", "203.0.113.1"}, [3]string{"a", "b", "c"}},
-		{"many addresses, one tool", [3]string{"203.0.113.1", "198.51.100.2", "192.0.2.3"}, [3]string{"a", "a", "a"}},
+		{"one address", []string{"203.0.113.1"}, []string{"a", "b", "c"}},
+		{"one IPv6 network", []string{"2001:db8::1", "2001:db8::2", "2001:db8::3", "2001:db8::4"}, []string{"a", "b", "c"}},
+		{"two addresses", []string{"203.0.113.1", "203.0.113.2"}, []string{"a", "b", "c"}},
+		{"many addresses, one tool", []string{"203.0.113.1", "198.51.100.2", "192.0.2.3", "192.0.2.4"}, []string{"a"}},
 	} {
-		a := &brokenAsk{t: t, now: time.Now()}
-		if got := a.outage("/search", c.hosts, c.keys); got != [3]bool{} {
-			t.Errorf("%s: %v", c.name, got)
+		a := &brokenAsk{now: time.Now()}
+		for i := range 60 { // the same all the time
+			if a.ask(c.hosts[i%len(c.hosts)], c.keys[i%len(c.keys)], "POST", "/search", "q=1' or", 500) {
+				t.Errorf("%s: let off at %d", c.name, i)
+				break
+			}
 		}
 	}
-	// Two others who ran into one error each are no outage.
-	few := &brokenAsk{t: t, now: time.Now()}
-	few.ask("198.51.100.2", "firefox", "POST", "/search", 500)
-	few.ask("192.0.2.3", "safari", "POST", "/search", 500)
-	for range 100 {
-		if few.ask("203.0.113.1", "a", "POST", "/search", 500) {
-			t.Fatal("broken, because two others had an error each")
-		}
-	}
-	// A visitor who is served is proof that the endpoint works.
-	a := &brokenAsk{t: t, now: time.Now()}
-	for i := range 300 {
-		if a.ask(fmt.Sprintf("198.51.100.%d", i%5), fmt.Sprint(i%5), "POST", "/search", 500) {
-			t.Fatalf("broken at %d, although visitors are served", i)
-		}
-		if i%30 == 29 {
-			a.ask("203.0.113.9", "firefox", "POST", "/search", 200)
+	a := &brokenAsk{now: time.Now()}
+	for i := range 300 { // from everywhere, with everything, but something new each time
+		if a.ask(fmt.Sprintf("198.51.100.%d", i%50), fmt.Sprint(i%7), "POST", "/search", fmt.Sprintf("q=%c%c' or", 'a'+i%26, 'a'+i/26), 500) {
+			t.Fatalf("let off at %d", i)
 		}
 	}
 }

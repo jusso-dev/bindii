@@ -61,7 +61,7 @@ type Event struct {
 	SessionEstablished bool
 	MatchedRule        string // upstream WAF or app rule id if exposed
 	Decoy              bool   // request hit a decoy route
-	Broken             bool   // a server error of an endpoint that answers everything with one, whoever asks
+	Broken             bool   // a server error that others get for the same request
 	ByBindii           bool   // answered by Bindii (a decoy, tarpit or block), not the application
 	Credentials        bool   // carried a password: basic authentication, or a field for one
 	basic              uint64 // a hash of the user name and password of basic authentication
@@ -221,8 +221,8 @@ var signIn = regexp.MustCompile(`(?i)(log-?[io]n|sign-?[io]n|auth|session|token|
 // asked, so that a client can learn from the answer. It cannot when its
 // session has expired (401, unless it sent a password or people sign in there),
 // when it was too slow or too fast (408, 429), when a gateway answers because
-// the application is down (from 502), when the endpoint answers everything with
-// an error, or when Bindii answered.
+// the application is down (from 502), when others get a server
+// error for the same request, or when Bindii answered.
 func (ev *Event) Rejected() bool {
 	switch {
 	case ev.ByBindii || ev.Broken || ev.Status < 400 || ev.Status >= 502 || ev.Status == 408 || ev.Status == 429:
