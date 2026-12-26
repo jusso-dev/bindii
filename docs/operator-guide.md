@@ -290,13 +290,15 @@ Back up a consistent copy of the SQLite database with its own backup command whi
 sqlite3 /var/lib/bindii/decisions.db ".backup '/backup/decisions.db'"
 ```
 
-Alternatively, stop Bindii briefly and copy the directory. Restore by putting the files back with `bindii:bindii` ownership before starting Bindii.
+Alternatively, stop Bindii briefly and copy the directory.
+
+To restore, stop Bindii, put the files back with `bindii:bindii` ownership, and start it. If you restore only `decisions.db`, delete `decisions.db-wal` and `decisions.db-shm` first: they belong to the database that was there, and after a crash SQLite would write what is in them into the restored one, which can damage it.
 
 **Damaged state.** Bindii logs a damaged or unreadable state file and, where it can, runs without it:
 
 | File | What happens | What to do |
 | --- | --- | --- |
-| `decisions.db` | With `inspection.fail_mode: open`, Bindii starts without it. Stored decisions are not enforced, new ones are lost on restart, and the Decision API answers 503. Bouncers then keep the decisions they have until those expire, except ones set to fail closed, which deny everything after three resync intervals. `bindii status` shows `decisions` as degraded, `bindii_decision_database_up` is 0 and the `decision_database_unavailable` alert fires. With `closed`, Bindii does not start. | Restore a backup, then restart. Without a backup, move `decisions.db`, `decisions.db-wal` and `decisions.db-shm` away, restart, and create new bouncer keys. |
+| `decisions.db` | With `inspection.fail_mode: open`, Bindii starts without it. Stored decisions are not enforced, new ones are lost on restart, and the Decision API answers 503. Bouncers then keep the decisions they have until those expire, except ones set to fail closed, which deny everything after three resync intervals. `bindii status` shows `decisions` as degraded, `bindii_decision_database_up` is 0 and the `decision_database_unavailable` alert fires. With `closed`, Bindii does not start. | Stop Bindii and move `decisions.db`, `decisions.db-wal` and `decisions.db-shm` away. Put a backup of `decisions.db` in their place, or without one, create new bouncer keys after the start. |
 | `decisions.db`, if the disk is full or it cannot be written | Stored decisions are enforced, and new ones as well, but they are lost if Bindii stops. `bindii status` shows `decisions` as degraded, `decisions add` warns, and the `decision_database_unavailable` alert fires. | Free the disk. Bindii notices within seconds, and saves what it has. |
 | `feeds/<source>/state.json` | At start, the feed's content and decisions are removed. The feed is not updated until the file is repaired, and `bindii feeds list` and the `feed_update_failed` alert show it as failing. If the file is damaged while Bindii runs, the version in use stays until the restart, without expiry or rollback. | Restore the file, or delete it to install the feed afresh. Deleting it forgets which versions were rolled back, and the next version may be older than the last. |
 | `rollout.state.json` | An active rollback is forgotten, and the shadow period starts again. The damaged file is kept as `rollout.state.json.damaged`. | Look in it, or in the log, for a rollback before leaving enforcement on. |
