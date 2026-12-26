@@ -206,14 +206,15 @@ decision: {action: tarpit, duration: 1h, scope: correlation, others: none}
 
 func TestOthersIsValidated(t *testing.T) {
 	for change, want := range map[string]string{
-		"others: challenge -> others: none":                 "",
-		"others: challenge -> others: tarpit":               "",
-		"others: challenge -> others: block":                "stronger",
-		"others: challenge -> others: log":                  "one of",
-		"scope: correlation -> scope: ip":                   "scope correlation",
-		", others: challenge -> ":                           "",
-		"action: tarpit -> action: challenge":               "",
-		"action: tarpit, duration -> action: log, duration": "stronger",
+		"others: challenge -> others: none":                             "",
+		"others: challenge -> others: tarpit":                           "",
+		"others: challenge -> others: block":                            "stronger",
+		"others: challenge -> others: log":                              "one of",
+		"scope: correlation -> scope: ip":                               "scope correlation",
+		", others: challenge -> ":                                       "",
+		"groupby: evt.Client.CorrelationKey -> groupby: evt.Client.ASN": "groupby",
+		"action: tarpit -> action: challenge":                           "",
+		"action: tarpit, duration -> action: log, duration":             "stronger",
 	} {
 		from, to, _ := strings.Cut(change, " -> ")
 		_, errs := ParseFile("t.yaml", []byte(strings.Replace(othersYAML, from, to, 1)))

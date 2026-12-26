@@ -13,6 +13,7 @@ func TestSafe(t *testing.T) {
 		"ad\u200bmin \u2066x\u2069":  `ad\u200bmin \u2066x\u2069`,
 		"one\u2028two\u2029three":    `one\u2028two\u2029three`,
 		"tag \U000e0041 \ufeffstart": `tag \U000e0041 \ufeffstart`,
+		"a\u3164b\u115f \u2800c":     `a\u3164b\u115f \u2800c`,
 		"bad \xff byte":              `bad \ufffd byte`,
 	} {
 		if got := safe(in); got != want {

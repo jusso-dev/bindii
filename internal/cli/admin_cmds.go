@@ -44,7 +44,8 @@ func safe(s string) string {
 }
 
 func hidden(r rune) bool {
-	return unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp) || r == unicode.ReplacementChar
+	return unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp, unicode.Other_Default_Ignorable_Code_Point) ||
+		r == unicode.ReplacementChar || r == '\u2800' // a Braille pattern without dots
 }
 
 func newTable(w io.Writer) *tabwriter.Writer { return tabwriter.NewWriter(w, 0, 2, 2, ' ', 0) }
@@ -223,7 +224,7 @@ func newDecisionsListCmd(g *globalOptions) *cobra.Command {
 			return w.Flush()
 		},
 	}
-	cmd.Flags().StringVar(&scope, "scope", "", "only this scope (ip, cidr, correlation, session, ja4, asn)")
+	cmd.Flags().StringVar(&scope, "scope", "", "only this scope (ip, cidr, client, correlation, session, ja4, asn)")
 	cmd.Flags().StringVar(&origin, "origin", "", "only this origin (manual, scenario, scoring, decoy, feed, collab)")
 	cmd.Flags().StringVar(&action, "action", "", "only this action (log, challenge, tarpit, block)")
 	cmd.Flags().BoolVar(&includeExpired, "include-expired", false, "also list recently expired and deleted decisions")
@@ -280,7 +281,7 @@ func newDecisionsAddCmd(g *globalOptions) *cobra.Command {
 		},
 	}
 	f := cmd.Flags()
-	f.StringVar((*string)(&req.Scope), "scope", "", "ip, cidr, correlation, session, ja4 or asn")
+	f.StringVar((*string)(&req.Scope), "scope", "", "ip, cidr, client (address|correlation key), correlation, session, ja4 or asn")
 	f.StringVar(&req.Value, "value", "", "the address, network, key or number")
 	f.StringVar(&req.Action, "action", "", "log, challenge, tarpit or block")
 	f.DurationVar(&dur, "duration", 4*time.Hour, "how long the decision lasts")

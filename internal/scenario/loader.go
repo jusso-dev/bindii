@@ -351,7 +351,7 @@ func listFiles(src Source) (out []string, errs []pathErr, ok bool) {
 	walk = func(dir string, via []string) {
 		_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
-				errs = append(errs, pathErr{p, err})
+				errs = append(errs, pathErr{filepath.Clean(p), err})
 				if p == dir && len(via) == 0 {
 					rootOK = false
 				}

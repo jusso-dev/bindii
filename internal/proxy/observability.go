@@ -569,8 +569,10 @@ func (o *ObservabilityService) onDecision(d decision.Decision) {
 		v = o.ip(v) // a /32 or /128 network is an address
 	case decision.ScopeClient:
 		if at, key, ok := strings.Cut(v, "|"); ok {
-			client = o.ip(at)
-			v = client + "|" + key
+			v = o.ip(at) + "|" + key
+			if !strings.Contains(at, "/") { // the /64 of an IPv6 host is no address, which log stores insist on
+				client = o.ip(at)
+			}
 		}
 	}
 	o.dlog.Log(observe.DecisionEvent{Time: d.CreatedAt, Kind: "decision", Action: d.Action, Outcome: "created", Shadow: d.Shadow,

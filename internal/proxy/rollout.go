@@ -637,7 +637,16 @@ func (g *RolloutGate) followStore(s *decision.Store) {
 		case decision.ScopeClient:
 			// A user agent rule cannot be told from the value; the gate knows.
 			host, _, ok := decision.SplitClient(d.Value)
-			return ok && host.IsSingleIP() && g.exempts(identity.Client{IP: host.Addr()}), nil
+			switch {
+			case !ok:
+				return false, nil
+			case host.IsSingleIP():
+				return g.exempts(identity.Client{IP: host.Addr()}), nil
+			}
+			// The /64 of an IPv6 host: within an allowlisted network, or
+			// with an address that was allowlisted as it made requests.
+			in := slices.ContainsFunc(st.allow.Overlapping(host), func(q netip.Prefix) bool { return q.Bits() <= host.Bits() })
+			return in || len(g.dynamicIn(host)) > 0, nil
 		case decision.ScopeASN:
 			n, err := strconv.ParseUint(d.Value, 10, 32)
 			if err != nil {

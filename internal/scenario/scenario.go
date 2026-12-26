@@ -421,6 +421,8 @@ func compileNode(file string, n *yaml.Node) (*Scenario, Errors) {
 	case othersNone, "challenge", "tarpit", "block":
 		if s.scope != scoring.KeyCorrelation {
 			add("decision.others", "requires scope correlation")
+		} else if def.GroupBy != "evt.Client.CorrelationKey" {
+			add("decision.others", "requires groupby evt.Client.CorrelationKey: the addresses of another group need not have the same key")
 		}
 		if actionRank[def.Decision.Others] > actionRank[def.Decision.Action] {
 			add("decision.others", "must not be stronger than the action")

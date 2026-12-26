@@ -77,3 +77,29 @@ func TestClientScope(t *testing.T) {
 		t.Error("another decision went with it")
 	}
 }
+
+// When one client's allowlist status changes, its decisions of scope client
+// change like those of scope ip.
+func TestReexemptAddrReachesClientDecisions(t *testing.T) {
+	now, allowed := time.Now(), false
+	s := NewStore(Options{})
+	s.SetExempt(func(Decision) (bool, []string) { return allowed, nil })
+	ids := map[Scope]int64{}
+	for scope, v := range map[Scope]string{ScopeIP: "203.0.113.9", ScopeClient: "203.0.113.9|k1"} {
+		d, err := s.Add(t.Context(), Decision{Scope: scope, Value: v, Action: ActionBlock, Origin: OriginScenario, CreatedAt: now, ExpiresAt: now.Add(time.Hour)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[scope] = d.ID
+	}
+	for _, want := range []bool{true, false} {
+		allowed = want
+		s.ReexemptAddr(netip.MustParseAddr("203.0.113.9"))
+		for scope, id := range ids {
+			if d, _ := s.Get(id); d.Exempt != want {
+				t.Errorf("scope %s: exempt %t after the client's allowlisting became %t", scope, d.Exempt, want)
+			}
+		}
+		s.Reexempt() // bring both to the same state for the next round
+	}
+}

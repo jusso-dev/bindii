@@ -56,3 +56,37 @@ func TestLinkedDirectories(t *testing.T) {
 		t.Errorf("a link out of the directory: %d loaded, errors %v", len(rep.Loaded), rep.Errors)
 	}
 }
+
+// A linked directory that cannot be read for a moment keeps what was loaded
+// from it, like any other directory.
+func TestUnreadableLinkedDirectoryKeepsScenarios(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root may read anything")
+	}
+	for _, linked := range []bool{false, true} {
+		dir := t.TempDir()
+		real := filepath.Join(dir, "team")
+		if linked {
+			real = filepath.Join(dir, "..data", "team")
+		}
+		if err := os.MkdirAll(real, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.WriteFile(filepath.Join(real, "a.yaml"), []byte("name: local/a\ntype: trigger\nversion: 1\nfilter: 'evt.Decoy'\ndecision: {action: log}\n"), 0o600)
+		if linked {
+			if err := os.Symlink(filepath.Join("..data", "team"), filepath.Join(dir, "team")); err != nil {
+				t.Skip(err)
+			}
+		}
+		l := NewLoader(LoaderOptions{Sources: []Source{{Dir: dir, Origin: "local"}}})
+		if rep := l.Load(); len(rep.Loaded) != 1 {
+			t.Fatalf("linked=%t: loaded %d, %v", linked, len(rep.Loaded), rep.Errors)
+		}
+		_ = os.Chmod(real, 0)
+		rep := l.Load()
+		_ = os.Chmod(real, 0o750)
+		if len(rep.Loaded) != 1 || len(rep.Kept) != 1 {
+			t.Errorf("linked=%t: unreadable: %d loaded, kept %v, errors %v", linked, len(rep.Loaded), rep.Kept, rep.Errors)
+		}
+	}
+}

@@ -207,7 +207,11 @@ func truncMethod(m string) string {
 }
 
 func truncHost(h string) string {
-	return strings.ToLower(h[:min(len(h), 255)])
+	h = h[:min(len(h), 255)]
+	if i := strings.LastIndexByte(h, ':'); i > 0 { // a port, or part of an IPv6 address
+		return hostName(h[:i]) + h[i:]
+	}
+	return hostName(h)
 }
 
 // ScoringService owns the scoring engine and its pipeline stage.

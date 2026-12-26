@@ -50,8 +50,8 @@ type Store struct {
 	byKey   map[Key]*entry
 	byValue map[scopeValue][]*entry
 	cidrs   map[netip.Prefix][]*entry
-	clients int      // ScopeClient decisions, which requests need not be compared with if there are none
-	bits    [2][]int // CIDR lengths present, longest first (v4, v6)
+	hosts   map[netip.Prefix][]*entry // ScopeClient decisions, by address or IPv6 /64
+	bits    [2][]int                  // CIDR lengths present, longest first (v4, v6)
 	tiers   [numTiers]expiryHeap
 	nextID  int64
 	cursor  int64
@@ -234,7 +234,7 @@ func NewStore(o Options) *Store {
 	s := &Store{
 		now: o.Now, max: o.MaxDecisions, persist: o.Persister,
 		byID: map[int64]*entry{}, byKey: map[Key]*entry{}, byValue: map[scopeValue][]*entry{},
-		cidrs: map[netip.Prefix][]*entry{}, nextID: max(o.NextID, 1),
+		cidrs: map[netip.Prefix][]*entry{}, hosts: map[netip.Prefix][]*entry{}, nextID: max(o.NextID, 1),
 		changed: make(chan struct{}),
 	}
 	s.cursor = o.Boot << cursorBits
@@ -520,7 +520,8 @@ func (s *Store) insertLocked(d Decision) {
 		return
 	}
 	if d.Scope == ScopeClient {
-		s.clients++
+		host, _, _ := SplitClient(d.Value) // validated by Normalise
+		s.hosts[host] = append(s.hosts[host], e)
 	}
 	sv := scopeValue{d.Scope, d.Value}
 	s.byValue[sv] = append(s.byValue[sv], e)
@@ -554,7 +555,12 @@ func (s *Store) removeLocked(e *entry) {
 		return
 	}
 	if d.Scope == ScopeClient {
-		s.clients--
+		host, _, _ := SplitClient(d.Value)
+		if l := removeEntry(s.hosts[host], e); len(l) > 0 {
+			s.hosts[host] = l
+		} else {
+			delete(s.hosts, host)
+		}
 	}
 	sv := scopeValue{d.Scope, d.Value}
 	if l := removeEntry(s.byValue[sv], e); len(l) > 0 {
@@ -684,7 +690,7 @@ func (s *Store) Reexempt() int {
 }
 
 // ReexemptAddr re-evaluates only the decisions that can involve ip: its ip
-// decisions and the cidr decisions containing it. It is the cheap path
+// and client decisions and the cidr decisions containing it. It is the cheap path
 // when a single client's allowlist status changes.
 func (s *Store) ReexemptAddr(ip netip.Addr) int {
 	f := s.exempt.Load()
@@ -696,6 +702,9 @@ func (s *Store) ReexemptAddr(ip netip.Addr) int {
 	s.mu.RLock()
 	var cand []Decision
 	for _, e := range s.byValue[scopeValue{ScopeIP, ip.String()}] {
+		cand = append(cand, e.d)
+	}
+	for _, e := range s.hosts[identity.HostNet(ip)] {
 		cand = append(cand, e.d)
 	}
 	fam := 0
@@ -879,7 +888,7 @@ func (s *Store) Match(c identity.Client, session string, now time.Time, skip Ski
 	if c.CorrelationKey != "" && !c.CommonKey {
 		consider(s.byValue[scopeValue{ScopeCorrelation, c.CorrelationKey}])
 	}
-	if s.clients > 0 && ip.IsValid() && c.CorrelationKey != "" {
+	if len(s.hosts) > 0 && ip.IsValid() && c.CorrelationKey != "" {
 		consider(s.byValue[scopeValue{ScopeClient, ClientValue(ip, c.CorrelationKey)}])
 	}
 	if session != "" {
