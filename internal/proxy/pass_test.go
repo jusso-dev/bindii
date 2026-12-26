@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strings"
@@ -297,7 +298,25 @@ func TestOneAddressHasFewPasses(t *testing.T) {
 	if len(ch.passed) != 1 || ch.n != maxPassedHost {
 		t.Errorf("%d passes for %d hosts", ch.n, len(ch.passed))
 	}
+
+	// Those that have ended go first.
+	now := time.Now().Add(48 * time.Hour)
+	ch.now = func() time.Time { return now }
+	for i := range maxPassedHost {
+		attacker.UserAgent = fmt.Sprintf("today%d/1", i)
+		ch.remember(attacker, now.Unix()+3600)
+	}
+	for i := range maxPassedHost {
+		if attacker.UserAgent = fmt.Sprintf("today%d/1", i); !ch.remembered(attacker) {
+			t.Fatalf("browser %d of today is forgotten, and there are passes that ended yesterday", i)
+		}
+	}
+	if ch.n != maxPassedHost || len(ch.passed[bound0(attacker)]) != maxPassedHost {
+		t.Errorf("%d passes, counted %d", len(ch.passed[bound0(attacker)]), ch.n)
+	}
 }
+
+func bound0(c identity.Client) netip.Prefix { host, _ := bound(c); return host }
 
 // A load balancer that speaks HTTP/3 sends the JA4 of each connection, and a
 // browser offers other ciphers over QUIC than over TCP. It uses both for one

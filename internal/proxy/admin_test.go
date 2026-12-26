@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -257,6 +259,23 @@ func TestPassedVisitorsAreNoDetections(t *testing.T) {
 	}
 	if top := b.Top(time.Hour).Clients; len(top) != 1 || top[0].Count != 1 {
 		t.Errorf("most detected clients: %v", top)
+	}
+}
+
+// The status is all that "bindii status" has to go by.
+func TestStatusNamesScenariosThatDoNotLoad(t *testing.T) {
+	dir := t.TempDir()
+	for _, f := range []string{"a.yaml", "b.yaml"} {
+		if err := os.WriteFile(filepath.Join(dir, f), []byte("name: my/"+f[:1]+"\ntype: nonsense\nversion: 1\ndecision: {action: log}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := scoringConfig(t, "http://127.0.0.1:1", config.ModeEnforce)
+	cfg.Scenarios.Dirs = []string{dir}
+	srv, _ := startServer(t, cfg)
+	h := NewAdminBackend(srv, "").Status(t.Context()).Health["scenarios"]
+	if !strings.HasPrefix(h, "degraded: ") || !strings.Contains(h, "a.yaml:2: type") || !strings.HasSuffix(h, "and 1 more (bindii scenarios validate lists them)") {
+		t.Errorf("health: %q", h)
 	}
 }
 

@@ -86,10 +86,10 @@ say("quiet", w(0, null, null), "Enforcing: no requests in the last 24 hours", ""
 say("rolled back", { rollback: { forced_shadow: true }, ...w(394, { block: 37 }, { block: 12 }) }, "Enforcement is off", "37 of 394 requests stopped in the last 24 hours. 12 more would have been stopped");
 check("started an hour ago", run("st = " + JSON.stringify(status({ started_at: iso(now - hour) })) + "; summary(st, now)[0]").replace(/[0-9]{2}:[0-9]{2}$/, "T"), "Enforcing: 0 of 1,394 requests stopped since T");
 
-ctx.st = status({ rollback: { forced_shadow: true, reason: "block rate 12%" }, inspection: "bypassed", health: { proxy: "degraded: x", feeds: "degraded: 1 source(s) failing", decisions: "degraded: disk is full" } });
-check("notices", run('notices(st, { canary_reuse: 2 }, [{ source: "a", last_error: "refused" }, { source: "b" }], { errors: ["a.yaml:1: type"], warnings: ["no such scenario"] }).map((n) => n.map((p) => p.code ? "<" + p.code + ">" : p).join("")).join(" | ")'),
-  "Bindii stopped enforcing: block rate 12%. To enforce again, run <bindii rollout resume> | Inspection failed too often and is suspended. Bindii tries it again after a while; the log has the errors | a.yaml:1: type | no such scenario | Decisions: disk is full | The feed a cannot be updated: refused | Someone used a secret that a decoy had given away, 2 times");
-check("nothing wrong", run('notices({ health: { proxy: "ok" } }, {}, [], {}).length'), 0);
+ctx.st = status({ rollback: { forced_shadow: true, reason: "block rate 12%" }, inspection: "bypassed", canary_reuse: 2, health: { proxy: "degraded: x", feeds: "degraded: 1 source(s) failing", scenarios: "degraded: a.yaml:1: type", decisions: "degraded: disk is full" } });
+check("notices", run('notices(st, [{ source: "a", last_error: "refused" }, { source: "b" }], { errors: ["a.yaml:1: type"], warnings: ["no such scenario"] }).map((n) => n.map((p) => p.code ? "<" + p.code + ">" : p).join("")).join(" | ")'),
+  "Bindii stopped enforcing: block rate 12%. To enforce again, run <bindii rollout resume> | Inspection failed too often and is suspended. Bindii tries it again after a while; the log has the errors | Scenarios: a.yaml:1: type | Decisions: disk is full | The feed a cannot be updated: refused | no such scenario | Someone used a secret that a decoy had given away, 2 times");
+check("nothing wrong", run('notices({ health: { proxy: "ok" } }, [], {}).length'), 0);
 
 ctx.list = [
   { scope: "ip", value: "192.0.2.1", action: "tarpit", scenario: "bindii/decoy-hit", origin: "scenario", expires_at: iso(now + 2 * hour) },

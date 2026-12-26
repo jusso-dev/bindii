@@ -185,7 +185,14 @@ func renderTUI(st *tuiState, width, height int, now time.Time) string {
 		b.WriteString("\r\n")
 	}
 	if st.err != "" {
-		line("Bindii dashboard: %s", safe(st.err))
+		line("Cannot reach Bindii: %s", safe(st.err))
+		if st.status.Version == "" { // no answer yet
+			line("")
+			line("q to quit")
+			return b.String()
+		}
+		line("This is how it was:")
+		line("")
 	}
 	var sw strings.Builder
 	writeStatus(&sw, st.status, now)

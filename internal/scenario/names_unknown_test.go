@@ -43,6 +43,18 @@ func TestTwoOfOneNameAreReported(t *testing.T) {
 			t.Errorf("version %s beside 2: %d loaded, errors %v", v, len(rep.Loaded), rep.Errors)
 		}
 	}
+	// In one file, whatever the versions are.
+	b, err := os.ReadFile(first) // #nosec G304 -- written above
+	if err != nil {
+		t.Fatal(err)
+	}
+	both := t.TempDir()
+	if err := os.WriteFile(filepath.Join(both, "a.yaml"), append(append(b, "---\n"...), strings.Replace(string(b), "version: 2", "version: 3", 1)...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if rep = load(both); len(rep.Loaded) != 1 || len(rep.Errors) != 1 || rep.Errors[0].Line != 7 {
+		t.Errorf("twice in one file: %d loaded, errors %v", len(rep.Loaded), rep.Errors)
+	}
 	// One file that is reached in two ways is no second definition.
 	one := t.TempDir()
 	writeScenario(t, one, "sub/a.yaml", "local/x", "2")

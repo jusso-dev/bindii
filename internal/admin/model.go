@@ -25,6 +25,8 @@ type Status struct {
 	Feeds     []FeedStatus   `json:"feeds"`
 	Tarpit    TarpitStatus   `json:"tarpit"`
 	Rollback  RollbackStatus `json:"rollback"`
+	// CanaryReuse is how often someone came back with the secret of a decoy.
+	CanaryReuse uint64 `json:"canary_reuse,omitempty"`
 }
 
 // What happens to requests while they cannot be inspected.

@@ -80,21 +80,21 @@ function summary(st, now) {
 }
 
 // notices returns what needs someone's attention, as text and commands.
-function notices(st, dcy, feeds, sc) {
+function notices(st, feeds, sc) {
   const out = [], rb = st.rollback || {};
   if (rb.forced_shadow) {
     out.push(["Bindii stopped enforcing" + (rb.tripped_at ? " at " + clock(rb.tripped_at) : "") + ": " + (rb.reason || "too many requests were stopped") + ". To enforce again, run ", { code: "bindii rollout resume" }]);
   }
   if (st.inspection) out.push(["Inspection failed too often and is suspended. Bindii tries it again after a while; the log has the errors"]);
-  for (const e of [...(sc.errors || []), ...(sc.warnings || [])]) out.push([e]);
   for (const [k, v] of Object.entries(st.health || {})) {
     if (v !== "ok" && COMPONENTS[k]) out.push([COMPONENTS[k] + ": " + String(v).replace(/^degraded: /, "")]);
   }
   for (const f of feeds) {
     if (f.last_error) out.push(["The feed " + f.source + " cannot be updated: " + f.last_error]);
   }
-  if (dcy.canary_reuse) {
-    out.push(["Someone used a secret that a decoy had given away" + (dcy.canary_reuse > 1 ? ", " + num(dcy.canary_reuse) + " times" : "")]);
+  for (const w of sc.warnings || []) out.push([w]);
+  if (st.canary_reuse) {
+    out.push(["Someone used a secret that a decoy had given away" + (st.canary_reuse > 1 ? ", " + num(st.canary_reuse) + " times" : "")]);
   }
   return out;
 }
@@ -235,10 +235,10 @@ const recent = [];
 const OWN = "&origin=scoring,scenario,decoy,manual,collab";
 
 async function refresh() {
-  let st, dec, top, sc, dcy, fd;
+  let st, dec, top, sc, fd;
   try {
-    [st, dec, top, sc, dcy, fd] = await Promise.all([
-      get("status"), get("decisions?limit=" + MAX_DECISIONS + OWN), get("top?since=24h"), get("scenarios"), get("decoys"), get("feeds"),
+    [st, dec, top, sc, fd] = await Promise.all([
+      get("status"), get("decisions?limit=" + MAX_DECISIONS + OWN), get("top?since=24h"), get("scenarios"), get("feeds"),
     ]);
   } catch (_) {
     $("lead").textContent = "Cannot reach Bindii";
@@ -252,7 +252,7 @@ async function refresh() {
   const [lead, below] = summary(st, now);
   $("lead").textContent = lead;
   $("breakdown").textContent = below;
-  const wrong = notices(st, dcy, fd.feeds || [], sc);
+  const wrong = notices(st, fd.feeds || [], sc);
   $("notices").hidden = wrong.length === 0;
   $("notices").replaceChildren(...wrong.map((parts) => {
     const li = el("li");

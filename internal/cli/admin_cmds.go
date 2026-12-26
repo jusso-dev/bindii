@@ -186,6 +186,9 @@ func summary(st admin.Status, now time.Time) (lead, below string) {
 	period := "in the last 24 hours"
 	if from := st.StartedAt; !from.IsZero() && now.Sub(from) < 24*time.Hour-10*time.Minute {
 		period = "since " + from.In(now.Location()).Format("15:04")
+		if from.In(now.Location()).YearDay() != now.YearDay() {
+			period = "since " + from.In(now.Location()).Format("2 Jan, 15:04")
+		}
 	}
 	requests := humanInt(st.Window.Requests) + " requests"
 	if st.Window.Requests == 1 {
@@ -245,6 +248,13 @@ func attention(st admin.Status) (out []string) {
 		if f.LastError != "" {
 			out = append(out, "The feed "+f.Source+" cannot be updated: "+f.LastError)
 		}
+	}
+	if n := st.CanaryReuse; n > 0 {
+		times := ""
+		if n > 1 {
+			times = ", " + humanInt(n) + " times"
+		}
+		out = append(out, "Someone used a secret that a decoy had given away"+times)
 	}
 	return out
 }

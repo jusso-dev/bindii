@@ -90,10 +90,13 @@ A decision can also come while someone is using a page. The scripts of that page
 
 ```js
 const response = await fetch("/api/orders");
-if (response.headers.has("Bindii-Challenge")) location.reload();
+if (response.headers.has("Bindii-Challenge") && Date.now() - (sessionStorage.reloaded ?? 0) > 60000) {
+  sessionStorage.reloaded = Date.now();
+  location.reload();
+}
 ```
 
-The browser passes the challenge in a moment and returns to the same address. Save what the user has typed first, if there is anything.
+The browser passes the challenge in a moment and returns to the same address. The time keeps the page from loading itself again and again if it is not challenged itself, because it is allowlisted or comes from a service worker. Save what the user has typed first, if there is anything.
 
 Accessibility:
 

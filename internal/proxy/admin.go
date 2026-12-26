@@ -100,7 +100,12 @@ func (b *AdminBackend) Status(_ context.Context) admin.Status {
 	}
 	if b.s.scen != nil {
 		st.Health["scenarios"] = "ok"
-		if d := b.s.scen.Engine.Stats().Disabled; len(d) > 0 {
+		if e := b.s.scen.Report().Errors; len(e) > 0 {
+			st.Health["scenarios"] = "degraded: " + e[0].Error()
+			if len(e) > 1 {
+				st.Health["scenarios"] += fmt.Sprintf(", and %d more (bindii scenarios validate lists them)", len(e)-1)
+			}
+		} else if d := b.s.scen.Engine.Stats().Disabled; len(d) > 0 {
 			st.Health["scenarios"] = "degraded: switched off after crashes: " + strings.Join(d, ", ")
 		}
 	}
@@ -128,6 +133,7 @@ func (b *AdminBackend) Status(_ context.Context) admin.Status {
 			st.Health["collab"] = "degraded: " + cs.LastError
 		}
 	}
+	st.CanaryReuse = b.Decoys().CanaryReuse
 	st.Decisions = admin.DecisionCounts{ByOrigin: map[string]int{}, ByAction: map[string]int{}}
 	if store := b.Decisions(); store != nil {
 		st.Decisions.Active, st.Decisions.ByOrigin, st.Decisions.ByAction = store.Counts()

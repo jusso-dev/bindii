@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -71,6 +72,7 @@ func TestSummary(t *testing.T) {
 		"just started":         {admin.Status{Mode: "shadow", StartedAt: now.Add(-time.Hour)}, "Shadow mode: no requests yet", ""},
 		"quiet":                {admin.Status{Mode: "enforce"}, "Enforcing: no requests in the last 24 hours", ""},
 		"started an hour ago":  {admin.Status{Mode: "enforce", StartedAt: now.Add(-time.Hour), Window: admin.WindowCounts{Requests: 7}}, "Enforcing: 0 of 7 requests stopped since 16:00", ""},
+		"started yesterday":    {admin.Status{Mode: "enforce", StartedAt: now.Add(-22 * time.Hour), Window: admin.WindowCounts{Requests: 7}}, "Enforcing: 0 of 7 requests stopped since 25 Dec, 19:00", ""},
 		"rolled back":          {admin.Status{Mode: "enforce", Rollback: admin.RollbackStatus{ForcedShadow: true}, Window: admin.WindowCounts{Requests: 394, Enforced: counts{"block": 37}, WouldAction: counts{"block": 12}}}, "Enforcement is off", "37 of 394 requests stopped in the last 24 hours. 12 more would have been stopped"},
 		"inspection suspended": {admin.Status{Mode: "enforce", Inspection: admin.InspectionBypassed, Window: admin.WindowCounts{Requests: 12, Enforced: counts{"block": 9}}}, "Requests pass without inspection", "9 of 12 requests stopped in the last 24 hours"},
 		"inspection fails":     {admin.Status{Mode: "enforce", Inspection: admin.InspectionRefused}, "Bindii refuses all requests", "0 of 0 requests stopped in the last 24 hours"},
@@ -79,11 +81,24 @@ func TestSummary(t *testing.T) {
 			t.Errorf("%s: %q, %q", name, lead, below)
 		}
 	}
-	got := attention(admin.Status{Inspection: admin.InspectionBypassed, Rollback: admin.RollbackStatus{ForcedShadow: true, TrippedAt: now, Reason: "12.4% would be stopped"},
+	got := attention(admin.Status{CanaryReuse: 2, Inspection: admin.InspectionBypassed, Rollback: admin.RollbackStatus{ForcedShadow: true, TrippedAt: now, Reason: "12.4% would be stopped"},
 		Health: map[string]string{"proxy": "degraded: x", "feeds": "degraded: y", "decisions": "degraded: disk is full", "scoring": "ok"}, Feeds: []admin.FeedStatus{{Source: "a", LastError: "refused"}, {Source: "b"}}})
 	if want := []string{"Bindii stopped enforcing at 2026-12-26T17:00:00Z: 12.4% would be stopped. To enforce again: bindii rollout resume",
-		"Inspection failed too often and is suspended. Bindii tries it again after a while; the log has the errors", "Decisions: disk is full", "The feed a cannot be updated: refused"}; !slices.Equal(got, want) {
+		"Inspection failed too often and is suspended. Bindii tries it again after a while; the log has the errors", "Decisions: disk is full", "The feed a cannot be updated: refused",
+		"Someone used a secret that a decoy had given away, 2 times"}; !slices.Equal(got, want) {
 		t.Errorf("%q", got)
+	}
+}
+
+// Without an answer there is nothing to say about requests and decisions.
+func TestTerminalDashboardWithoutAnAnswer(t *testing.T) {
+	st := &tuiState{err: "connection refused"}
+	if got := renderTUI(st, 100, 30, time.Now()); got != "Cannot reach Bindii: connection refused\r\n\r\nq to quit\r\n" {
+		t.Errorf("at first: %q", got)
+	}
+	st.status = admin.Status{Version: "1.0.0", Mode: "enforce"}
+	if got := renderTUI(st, 100, 30, time.Now()); !strings.HasPrefix(got, "Cannot reach Bindii: connection refused\r\nThis is how it was:\r\n\r\nEnforcing: ") {
+		t.Errorf("later: %q", got)
 	}
 }
 

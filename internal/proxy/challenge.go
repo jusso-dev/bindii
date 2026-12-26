@@ -76,8 +76,16 @@ func (c *Challenger) remember(cl identity.Client, exp int64) {
 		c.passed[host][browser] = max(old, exp)
 		return
 	}
-	if len(c.passed[host]) >= maxPassedHost {
-		c.forgetOne(host)
+	if now := c.now().Unix(); len(c.passed[host]) >= maxPassedHost {
+		for b, exp := range c.passed[host] {
+			if exp < now {
+				delete(c.passed[host], b)
+				c.n--
+			}
+		}
+		if len(c.passed[host]) >= maxPassedHost {
+			c.forgetOne(host)
+		}
 	}
 	if now := c.now().Unix(); c.n >= maxPassed && now >= c.swept+60 {
 		c.swept, c.n = now, 0

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -230,6 +231,9 @@ func ParseFile(name string, data []byte) ([]*Scenario, Errors) {
 			continue
 		}
 		s, ferrs := compileNode(name, doc.Content[0])
+		if len(ferrs) == 0 && slices.ContainsFunc(out, func(x *Scenario) bool { return x.Name == s.Name }) {
+			ferrs = Errors{{File: name, Line: lineOf(doc.Content[0], "name"), Field: "name", Msg: s.Name + " is in this file already, so this one is not loaded: rename it"}}
+		}
 		errs = append(errs, ferrs...)
 		if len(ferrs) == 0 {
 			out = append(out, s)
