@@ -17,6 +17,8 @@ import (
 type ProbeResult struct {
 	// Served holds decoys the upstream serves (decoy Key -> reason).
 	Served map[string]string
+	// Forbidden says of those that all it had to say was 403.
+	Forbidden map[string]bool
 	// Clear holds decoys the upstream answered 404 or 410 for, on the path
 	// and every variant: safe to enable.
 	Clear map[string]bool
@@ -84,7 +86,7 @@ func ReasonServes(method, path string) string { return "upstream serves " + meth
 // host is the Host header to send, or empty for that of the upstream: a server
 // may have several sites, with different pages.
 func ProbeUpstream(ctx context.Context, upstream, host string, decoys []*Decoy, client *http.Client, log *slog.Logger) ProbeResult {
-	res := ProbeResult{Served: map[string]string{}, Clear: map[string]bool{}}
+	res := ProbeResult{Served: map[string]string{}, Clear: map[string]bool{}, Forbidden: map[string]bool{}}
 	if log == nil {
 		log = slog.Default()
 	}
@@ -161,7 +163,7 @@ func ProbeUpstream(ctx context.Context, upstream, host string, decoys []*Decoy, 
 				if len(methods) == 0 {
 					methods = []string{http.MethodGet}
 				}
-				state, reason := verdictClear, ""
+				state, reason, forbidden := verdictClear, "", false
 			paths:
 				for _, path := range j.paths {
 					for _, m := range methods {
@@ -172,7 +174,7 @@ func ProbeUpstream(ctx context.Context, upstream, host string, decoys []*Decoy, 
 						}
 						switch v {
 						case verdictServed:
-							state, reason = verdictServed, ReasonServes(m, path)
+							state, reason, forbidden = verdictServed, ReasonServes(m, path), status == http.StatusForbidden
 							break paths
 						case verdictUnknown:
 							state = verdictUnknown
@@ -183,6 +185,7 @@ func ProbeUpstream(ctx context.Context, upstream, host string, decoys []*Decoy, 
 				switch state {
 				case verdictServed:
 					res.Served[j.d.Key()] = reason
+					res.Forbidden[j.d.Key()] = forbidden
 					log.Warn("decoy disabled because the upstream serves it", "component", "deception", "decoy", j.d.Path, "reason", reason)
 				case verdictClear:
 					res.Clear[j.d.Key()] = true

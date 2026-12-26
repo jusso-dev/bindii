@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"maps"
 	"net/netip"
 	"slices"
 	"strings"
@@ -26,6 +27,8 @@ const (
 	maxHeld = 10000
 	// maxNames bounds the names of sites remembered for a decoy, the latest.
 	maxNames = 8
+	// maxPages bounds the pages remembered that only one site has.
+	maxPages = 1024
 	// decoyScenario is the scenario of every decision for a decoy hit.
 	decoyScenario = "bindii/decoy-hit"
 )
@@ -34,9 +37,19 @@ const (
 // be a page of the application.
 type decoyWatch struct {
 	checked time.Time
-	due     bool // a check is under way, or waits for its time
-	hits    [][]scoring.Key
-	names   []string // of the sites on which it was hit
+	due     bool            // a check is under way, or waits for its time
+	hits    []deception.Hit // when, where and by whom
+	names   []string        // of the sites on which it was hit
+}
+
+// pageAt is where a page takes the place of a decoy: on one site alone, under a
+// name that a visitor has asked for. Another visitor may have put it there.
+type pageAt struct{ decoy, host string }
+
+// hasPage reports whether a site is known to have a page where a decoy is.
+func (d *DeceptionService) hasPage(dc *deception.Decoy, host string) bool {
+	p := d.pages.Load()
+	return p != nil && (*p)[pageAt{dc.Key(), hostName(hostOnly(host))}]
 }
 
 // recheck looks into a decoy that was hit. The application may have got a
@@ -58,14 +71,9 @@ func (d *DeceptionService) recheck(h deception.Hit) {
 			d.watch[dc.Key()] = w
 		}
 		if len(w.hits) < maxHeld {
-			w.hits = append(w.hits, h.Keys)
+			w.hits = append(w.hits, deception.Hit{Host: h.Host, Keys: h.Keys, Time: h.Time})
 		}
-		if n := strings.ToLower(h.Host); n != "" && !slices.Contains(w.names, n) {
-			if len(w.names) >= maxNames {
-				w.names = w.names[1:]
-			}
-			w.names = append(w.names, n)
-		}
+		w.name(h.Host)
 		if !w.due {
 			w.due = true
 			d.wg.Add(1)
@@ -77,11 +85,24 @@ func (d *DeceptionService) recheck(h deception.Hit) {
 	}
 }
 
+// name remembers a site on which the decoy was hit.
+func (w *decoyWatch) name(host string) {
+	host = strings.ToLower(host)
+	if host == "" || slices.Contains(w.names, host) {
+		return
+	}
+	if len(w.names) >= maxNames {
+		w.names = w.names[1:]
+	}
+	w.names = append(w.names, host)
+}
+
 func (d *DeceptionService) recheckDecoy(dc *deception.Decoy, w *decoyWatch) {
 	k := dc.Key()
 	d.probeMu.Lock()
 	wait := d.recheckEvery - time.Since(w.checked)
 	d.probeMu.Unlock()
+	var before []string // the sites that had a page the last time
 	for found := 0; ; {
 		select {
 		case <-d.ctx.Done():
@@ -90,9 +111,10 @@ func (d *DeceptionService) recheckDecoy(dc *deception.Decoy, w *decoyWatch) {
 		}
 		d.probeMu.Lock()
 		cfg, upstreams, names := d.cfg, d.upstreams, slices.Clone(w.names)
+		asked := len(w.hits)
 		retry := min(recheckRetry, d.recheckEvery)
 		d.probeMu.Unlock()
-		served, clear, _ := probeAll(d.ctx, cfg, names, []*deception.Decoy{dc}, d.known, d.log)
+		served, clear, pages, _ := probeAll(d.ctx, cfg, names, []*deception.Decoy{dc}, d.known, d.log)
 
 		d.probeMu.Lock()
 		reason, isServed := served[k]
@@ -107,60 +129,133 @@ func (d *DeceptionService) recheckDecoy(dc *deception.Decoy, w *decoyWatch) {
 		}
 		// One answer is not enough to give the decoy up, and to let those go
 		// who hit it.
-		if !isServed && !clear[k] || isServed && (found < 2 || reason == deception.ReasonCatchAll && found < catchAllChecks) {
+		if !isServed && !clear[k] || isServed && (found < 2 || reason == deception.ReasonCatchAll && found < catchAllChecks) ||
+			!isServed && before == nil && len(pages[k]) > 0 {
 			d.probeMu.Unlock()
-			wait = retry
+			before, wait = pages[k], retry
 			continue
 		}
-		hits := w.hits
-		w.hits, w.checked, w.due = nil, time.Now(), false
+		var at []string // the sites that have a page
+		// Whoever hit another decoy as well, or this one on another site, is not
+		// here for the page. The hits of which this check does not tell are for
+		// the next one.
+		var visitors, others, next []deception.Hit
+		for i, h := range w.hits {
+			host := hostName(hostOnly(h.Host))
+			switch page := slices.Contains(pages[k], host); {
+			case isServed:
+				visitors = append(visitors, h)
+			case page && slices.Contains(before, host):
+				visitors = append(visitors, h)
+				if !slices.Contains(at, host) {
+					at = append(at, host)
+				}
+			default:
+				others = append(others, h)
+				if page || i >= asked {
+					next = append(next, h)
+				}
+			}
+		}
+		for _, x := range d.watch {
+			if x != w {
+				others = append(others, x.hits...)
+			}
+		}
+		w.hits, w.names, w.checked, w.due = next, nil, time.Now(), len(next) > 0
+		for _, h := range next {
+			w.name(h.Host)
+		}
 		if isServed {
 			delete(d.watch, k)
 			delete(d.clear, k)
 			d.probed[k] = reason
+		} else if len(at) > 0 {
+			d.addPages(k, at)
 		}
 		d.probeMu.Unlock()
 		if isServed {
 			d.rebuild()
+		}
+		if isServed || len(at) > 0 {
 			// The last hits are still on their way to becoming decisions.
 			select {
 			case <-d.ctx.Done():
 				return
 			case <-time.After(time.Second):
 			}
-			n := d.release(hits)
-			d.log.Warn("the application serves a page where a decoy was; the decoy is disabled and those held for it are let go",
-				"decoy", dc.Path, "reason", reason, "decisions_removed", n)
+			n := d.release(visitors, others)
+			if isServed {
+				d.log.Warn("the application serves a page where a decoy was; the decoy is disabled and those held for it are let go",
+					"decoy", dc.Path, "reason", reason, "decisions_removed", n)
+			} else {
+				d.log.Warn("a site has a page where a decoy was; it has no such decoy any more and those held for it there are let go",
+					"decoy", dc.Path, "sites", deception.Sanitise(strings.Join(at, " "), 256), "decisions_removed", n)
+			}
 		}
-		return
+		if isServed || len(next) == 0 {
+			return
+		}
+		d.probeMu.Lock()
+		wait, found, before = d.recheckEvery, 0, nil
+		d.probeMu.Unlock()
 	}
 }
 
-// release removes the decisions that decoy hits have led to.
-func (d *DeceptionService) release(hits [][]scoring.Key) (removed int) {
+// addPages records the sites that have a page where a decoy is. The caller holds
+// probeMu.
+func (d *DeceptionService) addPages(decoy string, hosts []string) {
+	all := map[pageAt]bool{}
+	if p := d.pages.Load(); p != nil {
+		all = maps.Clone(*p)
+	}
+	for _, h := range hosts {
+		if len(all) >= maxPages {
+			for x := range all { // any; it is found again
+				delete(all, x)
+				break
+			}
+		}
+		all[pageAt{decoy, h}] = true
+	}
+	d.pages.Store(&all)
+}
+
+// release removes the decisions that visitors' hits have led to, but not older
+// ones, nor those that the hits of others would have led to as well.
+func (d *DeceptionService) release(visitors, others []deception.Hit) (removed int) {
 	type held struct {
 		scope decision.Scope
 		value string
 	}
-	made := map[held]bool{}
-	for _, keys := range hits {
-		var at netip.Addr
-		for _, k := range keys { // the address comes first
-			switch k.Kind {
-			case scoring.KeyIP:
-				at, _ = netip.ParseAddr(k.Val)
-				made[held{decision.ScopeIP, k.Val}] = true
-			case scoring.KeyCorrelation:
-				made[held{decision.ScopeCorrelation, k.Val}] = true
-				if at.IsValid() {
-					made[held{decision.ScopeClient, decision.ClientValue(at, k.Val)}] = true
+	each := func(hits []deception.Hit, f func(held, time.Time)) {
+		for _, h := range hits {
+			var at netip.Addr
+			for _, k := range h.Keys { // the address comes first
+				switch k.Kind {
+				case scoring.KeyIP:
+					at, _ = netip.ParseAddr(k.Val)
+					f(held{decision.ScopeIP, k.Val}, h.Time)
+				case scoring.KeyCorrelation:
+					f(held{decision.ScopeCorrelation, k.Val}, h.Time)
+					if at.IsValid() {
+						f(held{decision.ScopeClient, decision.ClientValue(at, k.Val)}, h.Time)
+					}
 				}
 			}
 		}
 	}
+	made := map[held]time.Time{} // since when
+	each(visitors, func(x held, at time.Time) {
+		if t, ok := made[x]; !ok || at.Before(t) {
+			made[x] = at
+		}
+	})
+	each(others, func(x held, _ time.Time) { delete(made, x) })
 	store := d.DecisionStore()
 	for _, x := range store.Find(decision.Filter{IncludeShadow: true}, func(x decision.Decision) bool {
-		return x.Scenario == decoyScenario && x.Origin != decision.OriginManual && made[held{x.Scope, x.Value}]
+		since, ok := made[held{x.Scope, x.Value}]
+		return ok && x.Scenario == decoyScenario && x.Origin != decision.OriginManual && !x.CreatedAt.Before(since)
 	}, len(made)*2) {
 		if _, err := store.Delete(context.Background(), x.ID); err == nil {
 			removed++

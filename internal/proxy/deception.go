@@ -42,7 +42,8 @@ type DeceptionService struct {
 	upstreams   string          // the upstreams probed and clear are for (see upstreamsOf)
 	probe       int             // the latest probe; results of earlier ones are dropped
 	cfg         *config.Config
-	watch       map[string]*decoyWatch // by decoy key; see recheck
+	watch       map[string]*decoyWatch          // by decoy key; see recheck
+	pages       atomic.Pointer[map[pageAt]bool] // replaced as a whole
 	// recheckEvery is the constant of that name, but in tests.
 	recheckEvery time.Duration
 	// sessionKey hashes the request's session token (set by FeedScoring).
@@ -190,58 +191,90 @@ func (d *DeceptionService) sweep(ctx context.Context) {
 // address.
 type site struct {
 	upstream, host string
-	// pages is whether nothing counts but a page that is there. Visitors may
-	// name anything, and the address of a server whose name is known may lead
-	// there, whatever the path.
+	// pages is whether nothing counts but a page that is there. The address of
+	// a server whose name is known may lead there, whatever the path.
 	pages bool
 }
 
 // sites returns where requests may go, and the routes to each. A route that
-// passes on the name that was asked for can lead to several. Those known are the
-// route's own, those in the settings, and those that visitors have asked for.
-func sites(cfg *config.Config, asked []string) (all []site, routes map[site][]config.Route) {
-	routes = map[site][]config.Route{}
-	known := len(cfg.TLS.ACME.Domains) + len(cfg.Allowlist.WebBotAuth.Authorities)
-	names := slices.Concat(cfg.TLS.ACME.Domains, cfg.Allowlist.WebBotAuth.Authorities, asked)
-	for i := range names {
-		names[i] = strings.ToLower(names[i])
+// passes on the name that was asked for can lead to several: that of the route,
+// those in the settings, and those that visitors have asked for. The latter are
+// apart, because a visitor may ask for anything.
+func sites(cfg *config.Config, asked []string) (own, visited []site, to map[site][]config.Route) {
+	to = map[site][]config.Route{}
+	names := slices.Concat(cfg.TLS.ACME.Domains, cfg.Allowlist.WebBotAuth.Authorities)
+	routes := effectiveRoutes(cfg.Proxy.Routes, cfg.Upstream.URL, cfg.Upstream.PreserveHost)
+	add := func(all []site, s site, r config.Route) []site {
+		if to[s] == nil {
+			all = append(all, s)
+		}
+		to[s] = append(to[s], r)
+		return all
 	}
-	for _, r := range effectiveRoutes(cfg.Proxy.Routes, cfg.Upstream.URL, cfg.Upstream.PreserveHost) {
-		to := []site{{upstream: r.Upstream}}
-		if name, wildcard := routeHost(r); r.PreserveHost && name != "" && !wildcard {
-			to[0].host = name
-		} else if r.PreserveHost {
-			for i, n := range names {
-				if !strings.HasPrefix(n, "*") && strings.HasSuffix(hostName(hostOnly(n)), name) && !slices.Contains(names[:min(i, known)], n) {
-					to = append(to, site{r.Upstream, n, i >= known})
-					to[0].pages = to[0].pages || i < known
-				}
+	for _, r := range routes {
+		if name, wildcard := routeHost(r); !r.PreserveHost {
+			own = add(own, site{upstream: r.Upstream}, r)
+			continue
+		} else if name != "" && !wildcard {
+			own = add(own, site{upstream: r.Upstream, host: name}, r)
+			continue
+		}
+		var known []site
+		for _, n := range names {
+			if s := (site{upstream: r.Upstream, host: strings.ToLower(n)}); !strings.HasPrefix(n, "*") && leadsTo(routes, r, n) && !slices.Contains(known, s) {
+				known = append(known, s)
 			}
 		}
-		for _, s := range to {
-			if routes[s] == nil {
-				all = append(all, s)
+		own = add(own, site{upstream: r.Upstream, pages: len(known) > 0}, r)
+		for _, s := range known {
+			own = add(own, s, r)
+		}
+		for _, n := range asked {
+			s := site{upstream: r.Upstream, host: strings.ToLower(n)}
+			if leadsTo(routes, r, n) && to[s] == nil {
+				s.pages = true
+				visited = add(visited, s, r)
 			}
-			routes[s] = append(routes[s], r)
 		}
 	}
-	return all, routes
+	return own, visited, to
+}
+
+// leadsTo reports whether requests for a name may take a route, and are not all
+// taken by another one, whose host fits the name more closely.
+func leadsTo(routes []config.Route, r config.Route, name string) bool {
+	name = hostName(hostOnly(name))
+	fit := func(r config.Route) int { // see Router.match
+		switch host, wildcard := routeHost(r); {
+		case host == "":
+			return 1
+		case wildcard && strings.HasSuffix(name, host):
+			return 1 + len(host)
+		case !wildcard && host == name:
+			return 2 + len(host)
+		}
+		return 0
+	}
+	own := fit(r)
+	return own > 0 && !slices.ContainsFunc(routes, func(o config.Route) bool { return fit(o) > own && prefixMatch(r.PathPrefix, o.PathPrefix) })
 }
 
 // probeAll probes every site that requests may go to (see sites). A decoy is
 // clear only when it is on all of them; served on any wins. What an upstream has
-// is noted in known.
-func probeAll(ctx context.Context, cfg *config.Config, asked []string, decoys []*deception.Decoy, known *knownEndpoints, log *slog.Logger) (served map[string]string, clear map[string]bool, pending int) {
-	all, routes := sites(cfg, asked)
+// is noted in known. pages are the names, of those that visitors have asked for,
+// under which there is a page where a decoy is.
+func probeAll(ctx context.Context, cfg *config.Config, asked []string, decoys []*deception.Decoy, known *knownEndpoints, log *slog.Logger) (served map[string]string, clear map[string]bool, pages map[string][]string, pending int) {
+	own, visited, routes := sites(cfg, asked)
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	served = map[string]string{}
 	clear = map[string]bool{}
 	votes := map[string]int{}
-	for _, s := range all {
+	quiet := slog.New(slog.DiscardHandler) // where it has no effect that a site answers everything alike, or not at all
+	for _, s := range own {
 		siteLog := log
-		if s.pages { // that it answers everything alike, or not at all, has no effect
-			siteLog = slog.New(slog.DiscardHandler)
+		if s.pages {
+			siteLog = quiet
 		}
 		res := deception.ProbeUpstream(ctx, s.upstream, s.host, decoys, nil, siteLog)
 		for k, v := range res.Served {
@@ -261,8 +294,6 @@ func probeAll(ctx context.Context, cfg *config.Config, asked []string, decoys []
 					}
 				}
 			}
-		}
-		for _, dc := range decoys {
 			if k := dc.Key(); res.Clear[k] || s.pages {
 				votes[k]++
 			}
@@ -273,13 +304,23 @@ func probeAll(ctx context.Context, cfg *config.Config, asked []string, decoys []
 		if _, s := served[k]; s {
 			continue
 		}
-		if votes[k] == len(all) {
+		if votes[k] == len(own) {
 			clear[k] = true
 		} else {
 			pending++
 		}
 	}
-	return served, clear, pending
+	// These come last, so that a name that takes long holds up nothing else.
+	pages = map[string][]string{}
+	for _, s := range visited {
+		res := deception.ProbeUpstream(ctx, s.upstream, s.host, decoys, nil, quiet)
+		for k, v := range res.Served {
+			if v != deception.ReasonCatchAll && !res.Forbidden[k] {
+				pages[k] = append(pages[k], hostName(hostOnly(s.host)))
+			}
+		}
+	}
+	return served, clear, pages, pending
 }
 
 // rebuild publishes the decoy configuration. With the conflict check on, a
@@ -331,8 +372,8 @@ func (d *DeceptionService) applyProbe(probe int, decoys []*deception.Decoy, serv
 // upstreamsOf identifies the sites probe results are for.
 func upstreamsOf(cfg *config.Config) string {
 	var us []string
-	all, _ := sites(cfg, nil)
-	for _, s := range all {
+	own, _, _ := sites(cfg, nil)
+	for _, s := range own {
 		us = append(us, s.upstream+" "+s.host)
 	}
 	slices.Sort(us)
@@ -355,7 +396,7 @@ func (d *DeceptionService) startProbe(ctx context.Context, cfg *config.Config) {
 			d.probeMu.Lock()
 			decoys := d.decoyCfg
 			d.probeMu.Unlock()
-			served, clear, pending := probeAll(ctx, &cp, nil, decoys, d.known, d.log)
+			served, clear, _, pending := probeAll(ctx, &cp, nil, decoys, d.known, d.log)
 			if !d.applyProbe(probe, decoys, served, clear) {
 				return
 			}
@@ -393,6 +434,7 @@ func (d *DeceptionService) Apply(cfg *config.Config) {
 		d.known.forget()
 		d.probe++ // results still to come are for the old one
 		clear(d.watch)
+		d.pages.Store(nil)
 	}
 	d.cfg = cfg
 	unknown := false
@@ -679,7 +721,7 @@ func (s *deceptionStage) Process(_ context.Context, rc *RequestContext) (Action,
 		rc.Annotations[annotationDecoy] = true
 		return d.hitAction("canary_reuse"), nil
 	}
-	if dec := d.Svc.Match(r); dec != nil {
+	if dec := d.Svc.Match(r); dec != nil && !d.hasPage(dec, r.Host) {
 		rc.Annotations[annotationDecoy] = true
 		rc.Annotations[annotationDecoyRef] = dec
 		// Serving decoy content is not blocking anyone, so it happens in

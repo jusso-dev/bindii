@@ -115,14 +115,15 @@ func routeHost(r config.Route) (name string, wildcard bool) {
 
 // redirectsInCircles reports whether an application sends a visitor to where they
 // are, without giving them a cookie that could make a difference.
-func redirectsInCircles(res *http.Response) bool {
+func redirectsInCircles(res *http.Response, target *url.URL) bool {
 	r := res.Request
 	if res.StatusCode < 300 || res.StatusCode > 399 || r.Method != http.MethodGet || len(res.Header["Set-Cookie"]) > 0 {
 		return false
 	}
 	to, err := url.Parse(res.Header.Get("Location"))
 	return err == nil && to.Host != "" && to.Scheme == r.Header.Get("X-Forwarded-Proto") && strings.EqualFold(to.Host, r.Header.Get("X-Forwarded-Host")) &&
-		cmp.Or(to.EscapedPath(), "/") == cmp.Or(r.URL.EscapedPath(), "/") && to.RawQuery == r.URL.RawQuery
+		// The visitor does not see the path of the upstream.
+		cmp.Or(to.EscapedPath(), "/") == cmp.Or(strings.TrimPrefix(r.URL.EscapedPath(), strings.TrimSuffix(target.EscapedPath(), "/")), "/") && to.RawQuery == r.URL.RawQuery
 }
 
 func routeLabel(r config.Route) string { return cmp.Or(r.Host, "*") + r.PathPrefix }
@@ -221,7 +222,7 @@ func newReverseProxy(target *url.URL, tr *http.Transport, preserveHost bool, o R
 					rc.writer.Header()["Content-Type"] = nil // or the server guesses one
 				}
 			}
-			if !preserveHost && redirectsInCircles(res) {
+			if !preserveHost && redirectsInCircles(res, target) {
 				circles.Do(func() {
 					log.Warn("the application redirects a visitor to the address they asked for; it may need the visitor's Host header, see upstream.preserve_host in docs/proxy.md",
 						"component", "proxy", "upstream", target.Host)

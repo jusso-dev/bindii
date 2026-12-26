@@ -160,7 +160,7 @@ Safety limits, enforced at load time because scenarios can come from feeds:
   - counter with `distinct`: at most 256 distinct hashes (distinct thresholds and `min_distinct` are capped at 256 at load time), and with `spread` the latest `min_spread` sources;
   - sequence: for each step, when the run up to it began, and the times of the events that count towards it, at most 256 for all steps together. Steps whose counts do not fit in that are counted in 32 time buckets, like a counter.
 
-  Memory per scenario is therefore at most about `max_keys` × 6 KiB (60 MiB at the default; up to 16 KiB per key for a sequence of 16 steps with large counts), and the work per event per scenario is bounded by the same constants, which keeps the per-event budget enforceable.
+  Memory per scenario is therefore at most about `max_keys` × 19 KiB (190 MiB at the default), if every group had as many distinct values from as many addresses as are remembered, and the work per event per scenario is bounded by the same constants, which keeps the per-event budget enforceable.
 - Idle state is swept.
 - Hits expire by timestamp regardless of arrival order, so late events (responses complete out of order) cannot pin counts.
 - `evt.PayloadChanged` and `evt.OftenRejected` are computed once per event from a shared, bounded store of what each group sent to its latest 16 endpoints, not by every scenario.

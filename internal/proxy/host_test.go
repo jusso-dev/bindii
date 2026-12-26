@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -12,7 +13,9 @@ import (
 	"time"
 
 	"github.com/jusso-dev/bindii/internal/config"
+	"github.com/jusso-dev/bindii/internal/deception"
 	"github.com/jusso-dev/bindii/internal/decision"
+	"github.com/jusso-dev/bindii/internal/scoring"
 )
 
 // getHost is getAs for a site with a name.
@@ -35,6 +38,7 @@ func getHost(t *testing.T, base, host, path, ip string) string {
 // nothing under its own address.
 func shops(t *testing.T) string {
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Host = hostName(hostOnly(r.Host))
 		if r.Host == "203.0.113.200" { // sent to the right name
 			http.Redirect(w, r, "https://shop.example"+r.URL.Path, http.StatusMovedPermanently)
 			return
@@ -125,8 +129,66 @@ func TestDecoyGivesWayOnTheSiteThatWasAskedFor(t *testing.T) {
 	}
 	getHost(t, base, "blog.example", "/wp-login.php", "203.0.113.11")
 	waitFor(t, func() bool { return !held("203.0.113.11") })
-	if body := getHost(t, base, "blog.example", "/wp-login.php", "203.0.113.11"); body != "real blog.example/wp-login.php" {
-		t.Errorf("the visitor gets %.60q", body)
+	for _, host := range []string{"blog.example", "BLOG.example.:8080"} {
+		if body := getHost(t, base, host, "/wp-login.php", "203.0.113.11"); !strings.HasPrefix(body, "real ") {
+			t.Errorf("the visitor of %s gets %.60q", host, body)
+		}
+	}
+	// The other sites keep the decoy, and who ran into it there is held.
+	if !held("203.0.113.10") {
+		t.Error("a client that hit the decoy of another site was let go")
+	}
+	if body := getHost(t, base, "shop.example", "/wp-login.php", "203.0.113.13"); strings.HasPrefix(body, "real ") || strings.Contains(body, "not found") {
+		t.Errorf("shop.example has lost its decoy: %.60q", body)
+	}
+}
+
+// Whoever has a page of their own on the server, or finds a name under which it
+// refuses everything that starts with a dot, does not get rid of a decoy with it.
+func TestVisitorsDoNotSwitchADecoyOff(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Host == "mine.example" && r.URL.Path == "/.env":
+			_, _ = io.WriteString(w, "mine")
+		case r.Host == "nobody.invalid" && strings.HasPrefix(r.URL.Path, "/."):
+			w.WriteHeader(http.StatusForbidden)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(up.Close)
+	cfg := deceptionConfig(t, up.URL, config.ModeEnforce)
+	cfg.Deception.ExcludeIfUpstreamServes = true
+	cfg.Upstream.PreserveHost = true
+	cfg.Scoring.Enabled = false
+	srv, _ := startServer(t, cfg)
+	d := srv.Deception()
+	probed(t, srv)
+	d.probeMu.Lock()
+	d.recheckEvery = 50 * time.Millisecond
+	d.probeMu.Unlock()
+	base := "http://" + srv.Addrs()[0].String()
+	held := func(ip string) bool {
+		_, ok := d.Decisions().Lookup(clientFor(ip), "", time.Now(), decision.Skip{})
+		return ok
+	}
+	getHost(t, base, "shop.example", "/.env", "203.0.113.20") // and then at a page that is there
+	getHost(t, base, "shop.example", "/.git/config", "203.0.113.21")
+	time.Sleep(200 * time.Millisecond)
+	getHost(t, base, "nobody.invalid", "/.env", "203.0.113.22")
+	getHost(t, base, "mine.example", "/.env", "203.0.113.23")
+	d.recheck(deception.Hit{Kind: deception.HitDecoy, Decoy: "/.env", Host: "mine.example", Time: time.Now(), Keys: []scoring.Key{{Kind: scoring.KeyIP, Val: "203.0.113.20"}}})
+	d.recheck(deception.Hit{Kind: deception.HitDecoy, Decoy: "/.env", Host: "mine.example", Time: time.Now(), Keys: []scoring.Key{{Kind: scoring.KeyIP, Val: "203.0.113.21"}}})
+	waitFor(t, func() bool { return !held("203.0.113.23") }) // it is a page
+	for _, ip := range []string{"203.0.113.20", "203.0.113.21", "203.0.113.22"} {
+		if !held(ip) {
+			t.Errorf("%s was let go", ip)
+		}
+	}
+	for i, host := range []string{"shop.example", "nobody.invalid"} {
+		if body := getHost(t, base, host, "/.env", fmt.Sprintf("203.0.113.%d", 24+i)); !strings.Contains(body, "DATABASE_URL") {
+			t.Errorf("%s has no decoy any more: %.60q", host, body)
+		}
 	}
 }
 
@@ -136,13 +198,13 @@ func TestScannersDoNotSwitchDecoysOff(t *testing.T) {
 	cfg := deceptionConfig(t, shops(t), config.ModeEnforce)
 	cfg.Upstream.PreserveHost = true
 	decoys := decoysFromConfig(&cfg)
-	served, clear, pending := probeAll(t.Context(), &cfg, []string{"203.0.113.200", "nothing.invalid"}, decoys, newKnownEndpoints(), slog.New(slog.DiscardHandler))
+	served, clear, _, pending := probeAll(t.Context(), &cfg, []string{"203.0.113.200", "nothing.invalid"}, decoys, newKnownEndpoints(), slog.New(slog.DiscardHandler))
 	if len(served) != 0 || len(clear) != len(decoys) || pending != 0 {
 		t.Errorf("served %v, %d of %d clear, %d pending", served, len(clear), len(decoys), pending)
 	}
 	// A name in the settings is taken at its word.
 	cfg.TLS.ACME.Domains = []string{"203.0.113.200"}
-	if served, _, _ = probeAll(t.Context(), &cfg, []string{"203.0.113.200"}, decoys, newKnownEndpoints(), slog.New(slog.DiscardHandler)); len(served) != len(decoys) {
+	if served, _, _, _ = probeAll(t.Context(), &cfg, []string{"203.0.113.200"}, decoys, newKnownEndpoints(), slog.New(slog.DiscardHandler)); len(served) != len(decoys) {
 		t.Errorf("a site that answers everything alike has %d decoys", len(decoys)-len(served))
 	}
 }
@@ -163,7 +225,7 @@ func TestTheAddressOfASiteWithANameDoesNotCount(t *testing.T) {
 	decoys := decoysFromConfig(&cfg)
 	for _, names := range [][]string{nil, {"shop.example"}} {
 		cfg.TLS.ACME.Domains = names
-		served, clear, pending := probeAll(t.Context(), &cfg, nil, decoys, newKnownEndpoints(), slog.New(slog.DiscardHandler))
+		served, clear, _, pending := probeAll(t.Context(), &cfg, nil, decoys, newKnownEndpoints(), slog.New(slog.DiscardHandler))
 		if want := len(decoys) * len(names); len(clear) != want || len(served) != len(decoys)-want || pending != 0 {
 			t.Errorf("with the names %v: %d served, %d of %d clear, %d pending", names, len(served), len(clear), len(decoys), pending)
 		}
@@ -199,7 +261,7 @@ func TestConflictCheckOfASiteThatInsistsOnHTTPS(t *testing.T) {
 	t.Cleanup(up.Close)
 	cfg := deceptionConfig(t, up.URL, config.ModeEnforce)
 	decoys := decoysFromConfig(&cfg)
-	served, clear, pending := probeAll(t.Context(), &cfg, nil, decoys, newKnownEndpoints(), slog.New(slog.DiscardHandler))
+	served, clear, _, pending := probeAll(t.Context(), &cfg, nil, decoys, newKnownEndpoints(), slog.New(slog.DiscardHandler))
 	if len(served) != 1 || len(clear) != len(decoys)-1 || pending != 0 {
 		t.Errorf("served %v, %d of %d clear, %d pending", served, len(clear), len(decoys), pending)
 	}
@@ -241,6 +303,17 @@ func TestRedirectInCirclesIsExplained(t *testing.T) {
 			t.Errorf("%v with preserve_host %t: %d hints, want %d: %s", c.paths, c.preserve, n, c.hints, &log)
 		}
 	}
+	// The application may be under a path that visitors do not see.
+	below := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://shop.example"+strings.TrimPrefix(r.URL.RequestURI(), "/app"), http.StatusMovedPermanently)
+	}))
+	t.Cleanup(below.Close)
+	var log bytes.Buffer
+	rt := mustRouter(t, RouterOptions{DefaultUpstream: below.URL + "/app", Log: slog.New(slog.NewTextHandler(&log, nil))})
+	rt.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "http://shop.example/tea%20cups?q=1", nil))
+	if !strings.Contains(log.String(), "upstream.preserve_host") {
+		t.Error("no hint for an application under a path")
+	}
 }
 
 func TestSites(t *testing.T) {
@@ -261,6 +334,11 @@ func TestSites(t *testing.T) {
 		"a pattern is no name":          {nil, true, []string{"*.shop.example"}, nil, []site{{a, "", false}}},
 		"a route with a name":           {[]config.Route{keep("Shop.example.")}, false, []string{"blog.example"}, []string{"x.example"}, []site{{a, "shop.example", false}}},
 		"a route for all names of some": {[]config.Route{keep("*.example")}, false, []string{"shop.example", "shop.test"}, []string{"b.example.:81", "badexample", "example"}, []site{{a, "", true}, {a, "shop.example", false}, {a, "b.example.:81", true}}},
+		"a name with a route of its own": {[]config.Route{keep("*"), {Host: "api.example", PathPrefix: "/", Upstream: b, PreserveHost: true}, {Host: "shop.example", PathPrefix: "/api", Upstream: b, PreserveHost: true}}, false,
+			[]string{"api.example", "shop.example"}, []string{"API.example:81", "x.example"},
+			[]site{{a, "", true}, {a, "shop.example", false}, {b, "api.example", false}, {b, "shop.example", false}, {a, "x.example", true}}},
+		"a name of a narrower pattern": {[]config.Route{keep("*.example"), {Host: "*.shop.example", PathPrefix: "/", Upstream: b, PreserveHost: true}}, false,
+			[]string{"a.shop.example"}, nil, []site{{a, "", false}, {b, "", true}, {b, "a.shop.example", false}}},
 		"two upstreams, one twice": {[]config.Route{{Host: "*", PathPrefix: "/", Upstream: a}, {Host: "*", PathPrefix: "/api", Upstream: b}, {Host: "x.example", PathPrefix: "/", Upstream: a}}, false, nil, nil,
 			[]site{{a, "", false}, {b, "", false}}},
 	} {
@@ -269,7 +347,8 @@ func TestSites(t *testing.T) {
 		if len(c.known) > 0 {
 			cfg.TLS.ACME.Domains, cfg.Allowlist.WebBotAuth.Authorities = c.known[:1], c.known[1:]
 		}
-		got, routes := sites(&cfg, c.asked)
+		own, visited, routes := sites(&cfg, c.asked)
+		got := slices.Concat(own, visited)
 		if !slices.Equal(got, c.want) {
 			t.Errorf("%s: %v, want %v", name, got, c.want)
 		}
