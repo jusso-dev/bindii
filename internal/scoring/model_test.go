@@ -220,6 +220,18 @@ func (w *plainWindow) check(s *Summary, now int64) string {
 		}
 		several[i] = n >= 4 && to == endpoint(cur)
 	}
+	// Without a hash nothing more is known than how similar they are.
+	changed := func(prev, cur *Event) Change {
+		switch a, b := prev.PayloadHash, cur.PayloadHash; {
+		case a != 0 && a == b:
+			return Same
+		case SignaturesDiffer(prev.PayloadSig, cur.PayloadSig):
+			return Different
+		case a == 0 || b == 0:
+			return Same
+		}
+		return Similar
+	}
 	// Retries after a rejection and after an accepted request share the time
 	// in which only the first counts in full, so they are told apart later.
 	retried := func(afterRejection bool) float64 {
@@ -231,11 +243,13 @@ func (w *plainWindow) check(s *Summary, now int64) string {
 				continue
 			}
 			prev, cur := &w.evs[i-1], &w.evs[i]
-			if time.Duration(w.at[i]-w.at[i-1]).Abs() > 10*time.Second || endpoint(prev) != endpoint(cur) || !SignaturesDiffer(prev.PayloadSig, cur.PayloadSig) || prev.PayloadHash == cur.PayloadHash && cur.PayloadHash != 0 {
+			if time.Duration(w.at[i]-w.at[i-1]).Abs() > 10*time.Second || endpoint(prev) != endpoint(cur) || changed(prev, cur) == Same {
 				continue
 			}
 			weight := 1.0
-			if since := max(w.at[i]-full, full-w.at[i]); full != 0 && since < int64(time.Second) && since < answered-full {
+			if changed(prev, cur) == Similar {
+				weight = 0.1
+			} else if since := max(w.at[i]-full, full-w.at[i]); full != 0 && since < int64(time.Second) && since < answered-full {
 				weight = 0.1
 			} else {
 				full, answered = w.at[i], w.at[i]+int64(cur.Took)

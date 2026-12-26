@@ -4,6 +4,7 @@
 package scoring
 
 import (
+	"cmp"
 	"hash/maphash"
 	"math/bits"
 	"net/url"
@@ -53,7 +54,7 @@ type Event struct {
 	RespBytes   int64
 	bodyBytes   int    // of the body, as far as it was inspected
 	PayloadSig  uint64 // simhash of normalised path, query and body prefix
-	PayloadHash uint64 // exact hash of the same normalised inputs, for distinct counting
+	PayloadHash uint64 // exact hash of the same inputs, for distinct counting
 	SessionKey  string // salted hash of the session cookie or Authorization header, never raw
 	// SessionEstablished reports that the application accepted this
 	// session before (it has drawn a 2xx or 3xx response). Only
@@ -68,7 +69,8 @@ type Event struct {
 	Credentials        bool   // carried a password: basic authentication, or a field for one
 	basic              uint64 // a hash of the user name and password of basic authentication
 	passwordField      bool
-	similar            uint64 // the simhash, whatever the status; see SetStatus
+	guess              uint64 // a hash of the user name and the password or code alone, or 0
+	formRefused        bool   // see SetAnswer
 
 	// Derived attributes used by detectors.
 	Encoding      EncodingFlags // encoding indicators seen in path, query and body
@@ -91,64 +93,74 @@ func (ev *Event) SetBasicAuth(user, password string) {
 	ev.basic = maphash.String(basicSeed, user+"\x00"+password)
 }
 
-// PayloadID tells payloads apart, also that of a request that was accepted from
-// that of one that was refused: their signatures are made in different ways, see
-// SetStatus.
-type PayloadID struct {
-	Sig  uint64 // Event.PayloadSig
-	hash uint32 // of Event.PayloadHash, or 0
-}
-
-// PayloadID returns that of the event.
-func (ev *Event) PayloadID() PayloadID {
-	return PayloadID{ev.PayloadSig, uint32(ev.PayloadHash ^ ev.PayloadHash>>32)} // #nosec G115 -- a hash
-}
-
-// Differs reports whether two payloads are materially different.
-func (p PayloadID) Differs(q PayloadID) bool {
-	return (p.hash == 0 || p.hash != q.hash) && SignaturesDiffer(p.Sig, q.Sig)
-}
-
 // SetStatus completes the event with the response. What a 401 judges is the
 // credentials. With basic authentication, a client whose password has expired
 // sends the same ones again and again, whatever else it has to say, and is not
 // trying anything out.
-//
-// The simhash of a payload hardly changes if most of it stays the same, as when
-// a long text is saved every few seconds while the application is down. Whoever
-// tries something out can use that, and hide it among other fields. So with a
-// password, or if the application refuses a request for what is in it (4xx),
-// any other payload is another signature.
 func (ev *Event) SetStatus(status int) {
 	ev.Status = status
-	switch {
-	case ev.basicRefused():
-		ev.PayloadSig, ev.PayloadHash = ev.basic, ev.basic
-	case ev.PayloadHash == 0: // no text
-	case status >= 400 && status < 500 || ev.passwordField || ev.basic != 0 && signIn.MatchString(ev.Path):
-		ev.PayloadSig = maphash.Comparable(basicSeed, ev.PayloadHash)
-	default:
-		ev.PayloadSig = ev.similar
+	if ev.basicRefused() {
+		ev.PayloadSig, ev.PayloadHash, ev.guess = ev.basic, ev.basic, ev.basic
 	}
+}
+
+// judged reports whether the answer says that a password or a code is wrong, if
+// there was one.
+func (ev *Event) judged() bool {
+	switch ev.Status {
+	case 400, 401, 402, 403, 422:
+		return true
+	}
+	return ev.formRefused
 }
 
 func (ev *Event) basicRefused() bool {
 	return ev.Status == 401 && ev.basic != 0 && !ev.passwordField && !signIn.MatchString(ev.Path)
 }
 
-// SetAnswerType tells what the application answered with. If it is a document or
-// data, what was asked for is no asset, whatever the end of its name: some
-// applications ignore it, and others answer with their start page to
-// everything. Call it after SetStatus.
-func (ev *Event) SetAnswerType(contentType string) {
+// SetAnswer tells what the application answered with: the fields Content-Type and
+// Location. Call it after SetStatus.
+//
+// If the answer is a document or data, what was asked for is no asset, whatever
+// the end of its name: some applications ignore it, and others answer with their
+// start page to everything.
+//
+// Many applications answer a wrong password with 200 and the form again, or send
+// the visitor back to it. If it is right, they send them somewhere else. What
+// else is in the form does not matter then: there may be a field to sign in on
+// every page.
+func (ev *Event) SetAnswer(contentType, location string) {
+	mt := MediaType(contentType)
+	if ev.guess != 0 && ev.Method == "POST" && (ev.ContentType == "application/x-www-form-urlencoded" || ev.ContentType == "multipart/form-data") &&
+		(ev.Status == 200 && (mt == "text/html" || mt == "application/xhtml+xml") || ev.Status >= 301 && ev.Status <= 303 && ev.sentBack(location)) {
+		ev.formRefused, ev.PayloadSig, ev.PayloadHash = true, ev.guess, ev.guess
+	}
 	if !ev.IsAsset || ev.Status < 200 || ev.Status >= 300 {
 		return
 	}
-	switch mt := MediaType(contentType); {
+	switch {
 	case mt == "text/html", mt == "application/xhtml+xml", mt == "text/xml", mt == "application/xml", mt == "text/csv",
 		mt == "application/json" && !strings.HasSuffix(ev.Path, ".map"), strings.HasSuffix(mt, "+json"):
 		ev.IsAsset = false
 	}
+}
+
+// failed matches what is in the address that a visitor is sent to if they could
+// not sign in.
+var failed = regexp.MustCompile(`(?i)(error|fail|invalid|incorrect|denied)`)
+
+// sentBack reports whether a redirect leads back to where the request went, or
+// says that something is wrong.
+func (ev *Event) sentBack(location string) bool {
+	if location == "" || len(location) > MaxRawPath {
+		return false
+	}
+	to, err := url.Parse(location)
+	if err != nil {
+		return false
+	}
+	path, _ := NormalisePath(cmp.Or(to.EscapedPath(), ev.RawPath))
+	return strings.TrimSuffix(path, "/") == strings.TrimSuffix(ev.Path, "/") || failed.MatchString(to.EscapedPath()+"?"+to.RawQuery)
 }
 
 // loaded reports an asset that is there. A page loads hundreds of scripts and
@@ -172,7 +184,7 @@ func (ev *Event) Together(at time.Time, took, limit time.Duration) bool {
 var (
 	passwordFields = []string{"passw", "passcode", "passphrase", "pwd", "mot_de_passe", "motdepasse", "kennwort", "contrase", "senha",
 		"wachtwoord", "haslo", "heslo", "parola", "salasana", "losenord", "lozinka"}
-	codeFields = []string{"pin", "otp", "pass"}
+	codeFields = []string{"pin", "otp", "pass", "pw", "cvv", "cvc"}
 )
 
 // maxSignInText is how much of a request is searched for such a field. Forms
@@ -185,7 +197,8 @@ func hasPasswordField(text string) bool {
 	if text == "" {
 		return false
 	}
-	text = strings.ToLower(text[:min(len(text), maxSignInText)])
+	written := text[:min(len(text), maxSignInText)]
+	text = lowerASCII(written)
 	has := func(names []string, code bool) bool {
 		for _, name := range names {
 			for from := 0; ; {
@@ -194,7 +207,7 @@ func hasPasswordField(text string) bool {
 					break
 				}
 				from += i + len(name)
-				if isFieldName(text, from-len(name), from, code) {
+				if isFieldName(text, written, from-len(name), from, code) {
 					return true
 				}
 			}
@@ -204,9 +217,21 @@ func hasPasswordField(text string) bool {
 	return has(passwordFields, false) || has(codeFields, true)
 }
 
+// lowerASCII leaves every byte in its place.
+func lowerASCII(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c | 0x20
+		}
+	}
+	return string(b)
+}
+
 // isFieldName reports whether text[from:to] is part of the name of a field. A
-// code has to be a word of the name: user_pin and totp, but not pinned.
-func isFieldName(text string, from, to int, code bool) bool {
+// code has to be a word of the name: user_pin, userPin and totp, but not
+// pinned. written is the text before it was put in lower case.
+func isFieldName(text, written string, from, to int, code bool) bool {
 	const longest = 40 // on either side; a client could make this slow otherwise
 	start, end := from, to
 	for start > max(0, from-longest) && inName(text[start-1]) {
@@ -217,7 +242,10 @@ func isFieldName(text string, from, to int, code bool) bool {
 	}
 	if code {
 		before, after := strings.TrimSuffix(text[start:from], "t"), strings.TrimPrefix(text[to:end], "code")
-		if before != "" && isLetter(before[len(before)-1]) || after != "" && isLetter(after[0]) {
+		capital := func(i int) bool {
+			return i > 0 && i < len(written) && written[i] != text[i] && written[i-1] == text[i-1]
+		}
+		if before != "" && isLetter(before[len(before)-1]) && !capital(start+len(before)) || after != "" && isLetter(after[0]) && !capital(end-len(after)) {
 			return false
 		}
 	}
@@ -258,10 +286,12 @@ func (ev *Event) SetText(rawPath, rawQuery string, body []byte) {
 	ev.IsAsset = IsAssetPath(ev.Path)
 	q := sampleQuery(rawQuery)
 	ev.QueryKeys = QueryKeys(q)
-	ev.passwordField = hasPasswordField(q) || hasPasswordField(string(body[:min(len(body), maxSignInText)]))
-	ev.similar, ev.PayloadHash = payload(ev.Path, pathParams(rawPath), q, body, ev.basic, ev.passwordField)
-	if len(q) < len(rawQuery) {
-		ev.PayloadHash = fnvRest(ev.PayloadHash, rawQuery)
+	ev.passwordField = hasPasswordField(plainLetters(q)) || hasPasswordField(plainLetters(string(body[:min(len(body), maxSignInText)]))) ||
+		len(body) > maxSignInText && hasPasswordField(plainLetters(string(body[max(maxSignInText, len(body)-maxTail):])))
+	ev.PayloadSig, ev.PayloadHash, ev.guess = payload(ev.Path, pathParams(rawPath), rawQuery, body, ev.basic, isFile(ev.ContentType))
+	if code := codeInPath(ev.RawPath); code != "" {
+		ev.guess = basicSeedHash(code) ^ ev.guess
+		ev.PayloadHash ^= ev.guess
 	}
 	ev.Credentials = ev.basic != 0 || ev.passwordField
 	ev.EncodingInURL = EncodingIndicators(ev.RawPath, q, nil)
@@ -275,20 +305,22 @@ func (ev *Event) SetText(rawPath, rawQuery string, body []byte) {
 
 // signIn matches the paths where a 401 judges what was sent, whatever that
 // was.
-var signIn = regexp.MustCompile(`(?i)(log-?[io]n|sign-?[io]n|auth|session|token|passw|connexion|anmeld|acceso|ingres|entrar|accedi|inlogg|2fa|mfa|otp|sso|verif|unlock)`)
+var signIn = regexp.MustCompile(`(?i)(log-?[io]n|sign-?[io]n|auth|session|token|passw|connexion|anmeld|acceso|ingres|entrar|accedi|inlogg|2fa|mfa|otp|sso)`)
 
 // Rejected reports that the application turned the request down for what it
 // asked, so that a client can learn from the answer. It cannot when its
 // session has expired (401, unless it sent a password or people sign in there),
-// when it was too slow or too fast (408, 429), when a gateway answers because
+// when it was too slow, too large or too fast (408, 413, 429), when a gateway answers because
 // the application is down (from 502), when the same request worked before or fails
 // for others as well, or when Bindii answered.
 func (ev *Event) Rejected() bool {
 	switch {
-	case ev.ByBindii || ev.Broken || ev.Status < 400 || ev.Status >= 502 || ev.Status == 408 || ev.Status == 429:
+	case ev.formRefused:
+		return !ev.ByBindii
+	case ev.ByBindii || ev.Broken || ev.Status < 400 || ev.Status >= 502 || ev.Status == 408 || ev.Status == 413 || ev.Status == 429:
 		return false
 	case ev.Status == 401:
-		return ev.Credentials || signIn.MatchString(ev.Path)
+		return ev.Credentials || ev.guess != 0 || signIn.MatchString(ev.Path)
 	}
 	return true
 }
@@ -958,218 +990,6 @@ func isAlnum(c byte) bool {
 	return c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
 
-// word is a part of a text between delimiters.
-type word struct {
-	text  string
-	value bool // of the word before, which is its name: a=b, "a":"b"
-}
-
-// tokens splits text on common delimiters, and returns what is left after
-// maxTokens.
-func tokens(s string) (out []word, rest string) {
-	out = make([]word, 0, 16)
-	start, end := -1, 0
-	for i := 0; i <= len(s); i++ {
-		delim := i == len(s)
-		if !delim {
-			switch s[i] {
-			case '/', '?', '&', '=', ',', ';', ' ', '"', '\'', '{', '}', '[', ']', ':', '\n', '\r', '\t', '<', '>', '(', ')':
-				delim = true
-			}
-		}
-		if delim {
-			if start >= 0 {
-				w := word{text: s[start:i]}
-				switch s[end:start] {
-				case "=", `":"`, `": "`, `":`, `": `:
-					w.value = len(out) > 0
-				}
-				out = append(out, w)
-				if len(out) >= maxTokens {
-					return out, s[i:]
-				}
-				start, end = -1, i
-			}
-			continue
-		}
-		if start < 0 {
-			start = i
-		}
-	}
-	return out, ""
-}
-
-// normToken replaces id-like values so cache busters, timestamps and
-// object ids do not change the payload signature. name is the word before.
-func normToken(name string, w word) string {
-	t := w.text
-	switch ph := classify(t); {
-	case ph != "":
-		return ph
-	case isTime(t):
-		return "{time}"
-	case w.value && numbersRequests[strings.ToLower(name)] && isPlain(t):
-		return "{id}"
-	}
-	return strings.ToLower(t)
-}
-
-// takesCodes matches the paths where a code is one that somebody has to know. In
-// other places it may be that of a country or of goods.
-var takesCodes = regexp.MustCompile(signIn.String() + `|(?i)(confirm|activat)`)
-
-// isSecret reports whether a name is that of a field for a password or a code.
-// Every digit counts in its value.
-func isSecret(name string, codes bool) bool {
-	if name == "" {
-		return false
-	}
-	name = strings.ToLower(name[:min(len(name), 40)])
-	return hasPasswordField(name+":") || codes && (strings.HasSuffix(name, "code") || name == "token" || strings.Contains(name, "secret"))
-}
-
-// numbersRequests are names of values that are new with every request, whatever
-// it is about. An application has no use for them but to tell requests apart, or
-// to name a function in the answer.
-var numbersRequests = map[string]bool{
-	"requestid": true, "request_id": true, "request-id": true, "reqid": true, "req_id": true, "x-request-id": true,
-	"correlationid": true, "correlation_id": true, "traceid": true, "trace_id": true, "spanid": true, "span_id": true,
-	"nonce": true, "cachebuster": true, "cache_buster": true, "callback": true, "jsonp": true, "_": true,
-}
-
-// isPlain reports a word of letters, digits, hyphens and underscores.
-func isPlain(t string) bool {
-	for i := range len(t) {
-		if !isAlnum(t[i]) && t[i] != '-' && t[i] != '_' {
-			return false
-		}
-	}
-	return true
-}
-
-// isTime reports a date and a time as tokens leaves them, in ISO format
-// (2026-12-26T08, 07.123Z, 07-05, 20261226T080007Z) or in fractions of seconds
-// since 1970 with their unit (1735200000000ms). Other numbers with a hyphen or
-// a point may be codes, or a part of an address.
-func isTime(t string) bool {
-	digits := func(s string) int {
-		n := 0
-		for n < len(s) && s[n] >= '0' && s[n] <= '9' {
-			n++
-		}
-		return n
-	}
-	n := digits(t)
-	rest := t[n:]
-	switch {
-	case n == 4 && len(rest) >= 6 && rest[0] == '-' && digits(rest[1:]) == 2 && rest[3] == '-' && digits(rest[4:]) == 2:
-		rest = rest[6:]
-		return rest == "" || len(rest) == 3 && rest[0]|0x20 == 't' && digits(rest[1:]) == 2
-	case n == 8 && len(rest) >= 7 && rest[0]|0x20 == 't' && digits(rest[1:]) == 6:
-		return rest[7:] == "" || strings.EqualFold(rest[7:], "z")
-	case n >= 10:
-		return rest == "ms" || rest == "us" || rest == "ns" || rest == "s"
-	case n != 2 || t[:2] > "60" || rest == "":
-		return false
-	}
-	// Seconds, and what follows them. A fraction alone has to be a usual one.
-	exact := false
-	if rest[0] == '.' {
-		n = digits(rest[1:])
-		exact, rest = n == 3 || n == 6 || n == 9, rest[1+n:]
-	}
-	return rest == "" && exact || strings.EqualFold(rest, "z") ||
-		len(rest) == 3 && (rest[0] == '+' || rest[0] == '-') && digits(rest[1:]) == 2 && rest[1:] <= "14"
-}
-
-// Payload fingerprints the normalised path, query and body prefix in two
-// ways. Id-like values are normalised first, so cache busters, timestamps
-// and object ids change neither.
-//
-// sig is a 64-bit simhash: structural or payload mutations move it, and the
-// Hamming distance measures how different two payloads are. hash is exact:
-// any other change gives a new value, for distinct counting.
-func Payload(normPath, rawQuery string, body []byte) (sig, hash uint64) {
-	return payload(normPath, "", rawQuery, body, 0, false)
-}
-
-// payload is Payload with the path parameters that Path leaves out. They
-// have a section and limits of their own, like the query and the body, so
-// that filling one does not push out another. basic is a hash of basic
-// credentials, or 0, and password whether there is a field for one.
-//
-// A token counts once in sig, however often it is there. What comes after
-// the limits counts in hash as it is.
-func payload(normPath, params, rawQuery string, body []byte, basic uint64, password bool) (sig, hash uint64) {
-	var v [64]int32
-	var seen [4 * maxTokens]uint64 // an open hash table, never more than three quarters full
-	add := func(prefix, tok string, weight int32) {
-		x := fnvString(fnvString(fnvOffset, prefix), tok)
-		for i := x; ; i++ {
-			switch p := &seen[i%uint64(len(seen))]; *p {
-			case x:
-				return
-			case 0:
-				*p = x
-			default:
-				continue
-			}
-			break
-		}
-		for i := range v {
-			v[i] += weight * (int32(x>>uint(i)&1)*2 - 1)
-		}
-	}
-	add("p:", normPath, 2)
-	hash = fnvString(fnvOffset, normPath)
-	if basic != 0 {
-		add("a:", strconv.FormatUint(basic, 36), 3) // more than the path: often nothing else differs
-		hash = (hash ^ basic) * fnvPrime
-	}
-	codes := (rawQuery != "" || len(body) > 0) && takesCodes.MatchString(normPath)
-	section := func(prefix, text string) {
-		words, rest := tokens(text)
-		name := ""
-		for _, w := range words {
-			t := normToken(name, w)
-			if (password || codes) && isSecret(name, codes) {
-				t = w.text
-			}
-			name = w.text
-			add(prefix, t, 1)
-			hash = fnvString(fnvByte(hash, 0), t)
-		}
-		hash = fnvRest(hash, rest)
-	}
-	if params != "" {
-		hash = fnvByte(hash, 2)
-		section("m:", params)
-	}
-	q := truncEscaped(rawQuery, maxQueryText)
-	if dq, err := url.QueryUnescape(q); err == nil {
-		q = dq
-	}
-	section("q:", q)
-	if len(body) > 0 {
-		hash = fnvByte(hash, 1)
-		n := min(len(body), maxBodySignature)
-		section("b:", string(body[:n]))
-		hash = fnvRest(hash, string(body[n:]))
-	}
-	for i := range v {
-		if v[i] > 0 {
-			sig |= 1 << uint(i)
-		}
-	}
-	return sig, hash
-}
-
-// PayloadSignature returns the simhash part of Payload.
-func PayloadSignature(normPath, rawQuery string, body []byte) uint64 {
-	sig, _ := Payload(normPath, rawQuery, body)
-	return sig
-}
-
 // FNV-1a, inlined so hashing a token does not allocate.
 const (
 	fnvOffset uint64 = 14695981039346656037
@@ -1177,14 +997,6 @@ const (
 )
 
 func fnvByte(h uint64, c byte) uint64 { return (h ^ uint64(c)) * fnvPrime }
-
-// fnvRest adds text that is only compared as a whole.
-func fnvRest(h uint64, s string) uint64 {
-	if s == "" {
-		return h
-	}
-	return (h ^ maphash.String(basicSeed, s)) * fnvPrime
-}
 
 func fnvString(h uint64, s string) uint64 {
 	for i := 0; i < len(s); i++ {

@@ -91,14 +91,14 @@ func TestEveryGuessChangesThePayload(t *testing.T) {
 	} {
 		missed := 0
 		for n := range 200 {
-			var last uint64
+			var last PayloadID
 			for i, word := range words {
 				ev := Event{Status: 401}
 				set(&ev, n, word)
-				if i > 0 && !SignaturesDiffer(last, ev.PayloadSig) {
+				if i > 0 && last.Change(ev.PayloadID()) != Different {
 					missed++
 				}
-				last = ev.PayloadSig
+				last = ev.PayloadID()
 			}
 		}
 		if missed > 0 {

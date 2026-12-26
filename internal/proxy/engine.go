@@ -424,7 +424,7 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request, next http.Handler
 		if rc.abandoned || rc.FromApp && rw.nobodySaw() {
 			status = 0
 		}
-		rc.resp = ResponseMeta{Status: status, Bytes: rw.bytes, Duration: e.now().Sub(start), Type: rw.Header().Get("Content-Type")}
+		rc.resp = ResponseMeta{Status: status, Bytes: rw.bytes, Duration: e.now().Sub(start), Type: rw.Header().Get("Content-Type"), Location: rw.Header().Get("Location")}
 		if rc.FromApp {
 			rc.resp.Broken = e.broken.note(rc, status, start)
 			rc.resp.Known = e.known.note(rc, status)

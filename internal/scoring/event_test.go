@@ -261,7 +261,13 @@ func TestPayloadIgnoresWhatNumbersRequests(t *testing.T) {
 		{"nonce=&password=summer", "nonce=&password=winter", false},
 		{"user=cook1", "user=cook2", false},
 		{"url=127.0.0.1", "url=169.254.169.254", false},
-		{"day=2026-12-26", "day=2026-12-26'", true}, // see tokens: quotes separate
+		{"day=2026-12-26", "day=2026-12-26'", false},
+		{"q=tea", "q=Tea", false},
+		{"id=1", "id=2", true},
+		{"id=1'", "id=1')", false},
+		{"q=1 order by 3--", "q=1 order by 4--", false},
+		{"q=ascii(substr(x,3,1))>64", "q=ascii(substr(x,3,1))>96", false},
+		{"from=1798272008626&q=rate(x)", "from=1798272013626&q=rate(x)", true},
 		{"day=2026-12-26", "day=2026-12-26x", false},
 	} {
 		if got := hash(c.a, "") == hash(c.b, ""); got != c.same {

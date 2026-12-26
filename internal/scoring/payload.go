@@ -1,0 +1,460 @@
+package scoring
+
+import (
+	"hash/maphash"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+// PayloadID tells how much a payload differs from another one.
+type PayloadID struct {
+	Sig         uint64 // Event.PayloadSig
+	hash, guess uint32 // of Event.PayloadHash, and of Event.guess if the answer is about that
+}
+
+// Change is how much a payload differs from another.
+type Change uint8
+
+// Changes. Most of a similar payload is the same: a long text that is saved
+// every few seconds, the next event for a webhook, the next value of a sensor.
+// But someone who tries things out can surround them with as much that stays the
+// same, so that counts as well, but less.
+const (
+	Same Change = iota
+	Similar
+	Different
+)
+
+// PayloadID returns that of the event.
+func (ev *Event) PayloadID() PayloadID {
+	fold := func(h uint64) uint32 { return uint32(h ^ h>>32) } // #nosec G115 -- a hash
+	id := PayloadID{Sig: ev.PayloadSig, hash: fold(ev.PayloadHash)}
+	if ev.guess != 0 && ev.judged() {
+		id.guess = fold(ev.guess) | 1
+	}
+	return id
+}
+
+// Change compares two payloads. Another password, or the same one for another
+// user, is always different, whatever else is in the request.
+func (p PayloadID) Change(q PayloadID) Change {
+	switch {
+	case p.hash != 0 && p.hash == q.hash:
+		return Same
+	case p.guess != 0 && q.guess != 0 && p.guess != q.guess, SignaturesDiffer(p.Sig, q.Sig):
+		return Different
+	case p.hash == 0 || q.hash == 0: // nothing more is known
+		return Same
+	}
+	return Similar
+}
+
+// word is a part of a text between delimiters.
+type word struct {
+	before string // the delimiters between the last word and this one
+	text   string
+}
+
+// value reports whether the word before is the name of this one: a=b, "a":"b".
+func (w word) value() bool {
+	switch w.before {
+	case "=", `":"`, `": "`, `":`, `": `:
+		return true
+	}
+	return false
+}
+
+// tokens splits text on common delimiters, and returns what is left after
+// maxTokens, or after the last of them.
+func tokens(s string) (out []word, rest string) {
+	out = make([]word, 0, 16)
+	start, end := -1, 0
+	for i := 0; i <= len(s); i++ {
+		delim := i == len(s)
+		if !delim {
+			switch s[i] {
+			case '/', '?', '&', '=', ',', ';', ' ', '"', '\'', '{', '}', '[', ']', ':', '\n', '\r', '\t', '<', '>', '(', ')':
+				delim = true
+			}
+		}
+		if delim {
+			if start >= 0 {
+				out = append(out, word{s[end:start], s[start:i]})
+				start, end = -1, i
+				if len(out) >= maxTokens {
+					break
+				}
+			}
+			continue
+		}
+		if start < 0 {
+			start = i
+		}
+	}
+	return out, s[end:]
+}
+
+// normToken replaces id-like values so cache busters, timestamps and
+// object ids do not change the payload signature. name is the word before.
+func normToken(name string, w word) string {
+	t := w.text
+	id := t
+	if strings.IndexByte(t, '%') >= 0 { // base64 has characters that a form escapes
+		if u, err := url.PathUnescape(t); err == nil {
+			id = strings.TrimRight(u, "=")
+		}
+	}
+	switch ph := classify(id); {
+	case ph != "":
+		return ph
+	case isTime(t):
+		return "{time}"
+	case len(t) >= 18 && strings.HasPrefix(t, "--"): // between the parts of a form
+		return "{boundary}"
+	case w.value() && numbersRequests[strings.ToLower(name)] && isPlain(t):
+		return "{id}"
+	}
+	return t
+}
+
+// numbersRequests are names of values that are new with every request, whatever
+// it is about. An application has no use for them but to tell requests apart, or
+// to name a function in the answer.
+var numbersRequests = map[string]bool{
+	"requestid": true, "request_id": true, "request-id": true, "reqid": true, "req_id": true, "x-request-id": true,
+	"correlationid": true, "correlation_id": true, "traceid": true, "trace_id": true, "spanid": true, "span_id": true,
+	"nonce": true, "cachebuster": true, "cache_buster": true, "callback": true, "jsonp": true, "_": true,
+}
+
+// isPlain reports a word of letters, digits, hyphens and underscores.
+func isPlain(t string) bool {
+	for i := range len(t) {
+		if !isAlnum(t[i]) && t[i] != '-' && t[i] != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+// isTime reports a date and a time as tokens leaves them, in ISO format
+// (2026-12-26T08, 07.123Z, 07-05, 20261226T080007Z) or in fractions of seconds
+// since 1970 with their unit (1735200000000ms). Other numbers with a hyphen or
+// a point may be codes, or a part of an address.
+func isTime(t string) bool {
+	digits := func(s string) int {
+		n := 0
+		for n < len(s) && s[n] >= '0' && s[n] <= '9' {
+			n++
+		}
+		return n
+	}
+	n := digits(t)
+	rest := t[n:]
+	switch {
+	case n == 4 && len(rest) >= 6 && rest[0] == '-' && digits(rest[1:]) == 2 && rest[3] == '-' && digits(rest[4:]) == 2:
+		rest = rest[6:]
+		return rest == "" || len(rest) == 3 && rest[0]|0x20 == 't' && digits(rest[1:]) == 2
+	case n == 8 && len(rest) >= 7 && rest[0]|0x20 == 't' && digits(rest[1:]) == 6:
+		return rest[7:] == "" || strings.EqualFold(rest[7:], "z")
+	case n >= 10:
+		return rest == "ms" || rest == "us" || rest == "ns" || rest == "s"
+	case n != 2 || t[:2] > "60" || rest == "":
+		return false
+	}
+	// Seconds, and what follows them. A fraction alone has to be a usual one.
+	exact := false
+	if rest[0] == '.' {
+		n = digits(rest[1:])
+		exact, rest = n == 3 || n == 6 || n == 9, rest[1+n:]
+	}
+	return rest == "" && exact || strings.EqualFold(rest, "z") ||
+		len(rest) == 3 && (rest[0] == '+' || rest[0] == '-') && digits(rest[1:]) == 2 && rest[1:] <= "14"
+}
+
+// hasSyntax reports whether a text has characters that mean something to a
+// database, a shell or a browser, plain or escaped. Then a small number may be
+// what somebody tries out: ORDER BY 7--.
+func hasSyntax(s string) bool {
+	const chars = "'()<>;|`"
+	if strings.ContainsAny(s, chars) || strings.Contains(s, "--") || strings.Contains(s, "/*") {
+		return true
+	}
+	for i := strings.IndexByte(s, '%'); i >= 0 && i+2 < len(s); {
+		if c, err := strconv.ParseUint(s[i+1:i+3], 16, 8); err == nil && strings.IndexByte(chars, byte(c)) >= 0 {
+			return true
+		}
+		n := strings.IndexByte(s[i+1:], '%')
+		if n < 0 {
+			break
+		}
+		i += 1 + n
+	}
+	return false
+}
+
+// plainLetters decodes escaped letters and digits (%69, \u0069), which need no
+// escape. Whoever writes a name like that has something to hide.
+func plainLetters(s string) string {
+	if strings.IndexByte(s, '%') < 0 && !strings.Contains(s, `\u00`) {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		n := 0 // where the two digits are
+		if s[i] == '%' {
+			n = i + 1
+		} else if s[i] == '\\' && strings.HasPrefix(s[i:], `\u00`) {
+			n = i + 4
+		}
+		if n > 0 && n+2 <= len(s) {
+			if c, err := strconv.ParseUint(s[n:n+2], 16, 8); err == nil && (isAlnum(byte(c)) || c == '_') {
+				b.WriteByte(byte(c))
+				i = n + 1
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+// takesCodes matches the paths where a code is one that somebody has to know. In
+// other places it may be that of a country or of goods.
+var takesCodes = regexp.MustCompile(signIn.String() + `|(?i)(verif|unlock|confirm|activat)`)
+
+// codePath matches the end of a path that is a code: /api/unlock/4711.
+var codePath = regexp.MustCompile(`(?i)(verif|unlock|confirm|activat|otp|2fa|mfa|pin|code)[^/]*/[0-9]{4,10}/?$`)
+
+// codeInPath returns the path if it ends with a code.
+func codeInPath(rawPath string) string {
+	if n := len(strings.TrimSuffix(rawPath, "/")); n == 0 || rawPath[n-1] < '0' || rawPath[n-1] > '9' || !codePath.MatchString(rawPath) {
+		return ""
+	}
+	return rawPath
+}
+
+// isFile reports whether a body is a file that nobody types.
+func isFile(mediaType string) bool {
+	switch mediaType {
+	case "application/octet-stream", "application/zip", "application/gzip", "application/pdf":
+		return true
+	}
+	return strings.HasPrefix(mediaType, "image/") || strings.HasPrefix(mediaType, "video/") || strings.HasPrefix(mediaType, "audio/")
+}
+
+// isSecret reports whether a name is that of a field for a password, a code or
+// what is on a card. Every digit counts in its value.
+func isSecret(name string, codes bool) bool {
+	if name == "" || len(name) > 60 {
+		return false
+	}
+	if hasPasswordField(name + ":") {
+		return true
+	}
+	lower := strings.ToLower(name)
+	return strings.Contains(lower, "cardnum") || strings.Contains(lower, "card_num") || strings.Contains(lower, "ccnum") ||
+		codes && (strings.HasSuffix(lower, "code") || strings.HasSuffix(lower, "token") || strings.Contains(lower, "secret"))
+}
+
+// isUser reports whether a name is that of a field for whoever signs in.
+func isUser(name string) bool {
+	if name == "" || len(name) > 60 {
+		return false
+	}
+	name = strings.ToLower(name)
+	switch name {
+	case "log", "id", "uid", "name":
+		return true
+	}
+	for _, s := range []string{"user", "login", "mail", "account", "phone", "member"} {
+		if strings.Contains(name, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// fields follows the names of the values in a text.
+type fields struct {
+	last string // the word before
+	list string // the field of a JSON array: "otp":["4","8"]
+	part string // the field of a part of a multipart form
+	in   bool   // its value has begun
+	file bool   // it is a file
+}
+
+// next returns the name of the field that a word is a value of, or nothing.
+func (f *fields) next(w word) (name string) {
+	list := ""
+	switch {
+	case f.in && strings.Contains(w.before, "\n") && strings.HasPrefix(w.text, "--"):
+		f.part, f.in, f.file = "", false, false // the next part
+	case f.in:
+		name = f.part
+	case f.part != "" && (strings.Contains(w.before, "\r\n\r\n") || strings.Contains(w.before, "\n\n")):
+		name, f.in = f.part, true
+	case w.before == `="` && strings.EqualFold(f.last, "name"):
+		f.part = w.text
+	case f.part != "" && strings.EqualFold(w.text, "filename"):
+		f.file = true
+	case w.value(), w.before == ">": // <pin>4711</pin>
+		name = f.last
+	case w.before == `":["`, w.before == `":[`, w.before == `": ["`, w.before == `": [`:
+		name, list = f.last, f.last
+	case f.list != "" && strings.Trim(w.before, `", `) == "":
+		name, list = f.list, f.list
+	}
+	f.last, f.list = w.text, list
+	return name
+}
+
+// isMeasure reports a number that may have a point and a unit: 21.5, 37ms.
+func isMeasure(t string) bool {
+	i := 0
+	for i < len(t) && (t[i] >= '0' && t[i] <= '9' || t[i] == '.' && i > 0) {
+		i++
+	}
+	return i > 0 && len(t)-i <= 3 && !isDotted(t) && strings.Trim(lowerASCII(t[i:]), "abcdefghijklmnopqrstuvwxyz%") == ""
+}
+
+// maxTail is how much of the end of a long text is read, too. It has no more
+// words than maxTokens.
+const maxTail = 2 * maxTokens
+
+// minSecret is the shortest that a password or a code is. The pin of a connector
+// is shorter.
+const minSecret = 4
+
+// Payload fingerprints the normalised path, query and body prefix in two
+// ways. Id-like values are normalised first, so cache busters, timestamps
+// and object ids change neither.
+//
+// sig is a 64-bit simhash: structural or payload mutations move it, and the
+// Hamming distance measures how different two payloads are. hash is exact:
+// any other change gives a new value, for distinct counting.
+func Payload(normPath, rawQuery string, body []byte) (sig, hash uint64) {
+	sig, hash, _ = payload(normPath, "", rawQuery, body, 0, false)
+	return sig, hash
+}
+
+// payload is Payload with the path parameters that Path leaves out. They
+// have a section and limits of their own, like the query and the body, so
+// that filling one does not push out another. basic is a hash of basic
+// credentials, or 0. guess is a hash of the user name and the password or code
+// alone, or 0 without the latter.
+//
+// Numbers with a unit, case, and what is between the tokens do not count in sig,
+// nor does the content of a file. In hash they do, and so does what comes after
+// the limits, as it is. It has a seed: nobody can choose payloads that have the
+// same, or learn a password from it.
+func payload(normPath, params, rawQuery string, body []byte, basic uint64, file bool) (sig, hash, guess uint64) {
+	var v [64]int32
+	add := func(prefix, tok string, weight int32) {
+		x := fnvString(fnvString(fnvOffset, prefix), tok)
+		for i := range v {
+			v[i] += weight * (int32(x>>uint(i)&1)*2 - 1)
+		}
+	}
+	var h maphash.Hash
+	h.SetSeed(basicSeed)
+	add("p:", normPath, 2)
+	_, _ = h.WriteString(normPath)
+	if basic != 0 {
+		add("a:", strconv.FormatUint(basic, 36), 3) // more than the path: often nothing else differs
+		_ = h.WriteByte(0)
+		_, _ = h.WriteString(strconv.FormatUint(basic, 36))
+	}
+	codes := (rawQuery != "" || len(body) > 0) && takesCodes.MatchString(normPath)
+	secret, credentials := 0, basicSeedHash("")
+	credential := func(name, value string) bool {
+		is := isSecret(name, codes)
+		if is {
+			secret += len(value)
+		}
+		if is || isUser(name) {
+			credentials = credentials*fnvPrime ^ basicSeedHash(name+"\x00"+value)
+		}
+		return is
+	}
+	// A password may be at the end of a long form.
+	end := func(text string) {
+		words, _ := tokens(plainLetters(text[max(0, len(text)-maxTail):]))
+		var f fields
+		for _, w := range words {
+			credential(f.next(w), w.text)
+		}
+	}
+	section := func(prefix, text string) {
+		_ = h.WriteByte(0)
+		_, _ = h.WriteString(prefix)
+		words, rest := tokens(text)
+		literal := hasSyntax(text)
+		var f fields
+		for _, w := range words {
+			last := f.last
+			name := f.next(w)
+			t := normToken(last, w)
+			if content := prefix == "b:" && file || f.in && f.file; !content {
+				if isMeasure(t) {
+					add(prefix, "{int}", 1)
+				} else {
+					add(prefix, strings.ToLower(t), 1)
+				}
+			}
+			// Longer numbers are times.
+			if credential(name, w.text) || literal && t == "{int}" && len(w.text) < 10 {
+				t = w.text
+			}
+			_, _ = h.WriteString(w.before)
+			_ = h.WriteByte(1)
+			_, _ = h.WriteString(t)
+			_ = h.WriteByte(1)
+		}
+		_, _ = h.WriteString(rest)
+		if len(words) == maxTokens {
+			end(rest)
+		}
+	}
+	if params != "" {
+		section("m:", params)
+	}
+	sample := sampleQuery(rawQuery)
+	q := truncEscaped(sample, maxQueryText)
+	if dq, err := url.QueryUnescape(q); err == nil {
+		q = dq
+	}
+	if q != "" {
+		section("q:", q)
+	}
+	if len(sample) < len(rawQuery) {
+		_, _ = h.WriteString(rawQuery)
+		end(rawQuery)
+	}
+	if n := min(len(body), maxBodySignature); n > 0 {
+		section("b:", plainLetters(string(body[:n])))
+		if len(body) > n {
+			_, _ = h.Write(body[n:])
+			end(string(body[max(n, len(body)-maxTail):]))
+		}
+	}
+	for i := range v {
+		if v[i] > 0 {
+			sig |= 1 << uint(i)
+		}
+	}
+	if secret < minSecret {
+		credentials = 0
+	}
+	return sig, max(h.Sum64(), 1), credentials
+}
+
+func basicSeedHash(s string) uint64 { return maphash.String(basicSeed, s) }
+
+// PayloadSignature returns the simhash part of Payload.
+func PayloadSignature(normPath, rawQuery string, body []byte) uint64 {
+	sig, _ := Payload(normPath, rawQuery, body)
+	return sig
+}

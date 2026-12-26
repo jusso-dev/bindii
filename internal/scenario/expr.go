@@ -3,11 +3,13 @@
 package scenario
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"math"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 
@@ -62,7 +64,8 @@ type Evt struct {
 	Status         int
 	RespBytes      int
 	PayloadSig     int
-	PayloadChanged bool // payload differs materially from the group's previous one to the same endpoint
+	PayloadChanged bool // payload differs from the group's previous one to the same endpoint
+	PayloadSimilar bool // it does, but most of it is the same
 	OftenRejected  bool // the application often rejects what the group sends to the endpoint
 	SessionKey     string
 	MatchedRule    string
@@ -163,8 +166,8 @@ var vmPool = sync.Pool{New: func() any { return &vm.VM{} }}
 type Filter struct {
 	src  string
 	prog *vm.Program
-	// UsesHistory reports a reference to evt.PayloadChanged or
-	// evt.OftenRejected (found in the AST, so string literals do not count).
+	// UsesHistory reports a reference to one of historyFields (found in the
+	// AST, so string literals do not count).
 	UsesHistory bool
 }
 
@@ -175,6 +178,9 @@ func (f *Filter) String() string {
 	}
 	return f.src
 }
+
+// historyFields are those that depend on what the group sent before.
+var historyFields = []string{"PayloadChanged", "PayloadSimilar", "OftenRejected"}
 
 // CompileFilter compiles a boolean expression. Empty means always true.
 func CompileFilter(src string) (*Filter, error) {
@@ -265,7 +271,7 @@ func (g *guard) Visit(node *ast.Node) {
 		return
 	}
 	if m, ok := (*node).(*ast.MemberNode); ok {
-		if p, ok := m.Property.(*ast.StringNode); ok && (p.Value == "PayloadChanged" || p.Value == "OftenRejected") {
+		if p, ok := m.Property.(*ast.StringNode); ok && (slices.Contains(historyFields, p.Value)) {
 			g.usesHistory = true
 		}
 	}
@@ -330,7 +336,7 @@ func (f *Filter) match(in input) (bool, error) {
 }
 
 // FromEvent converts a scoring event to the expression event, without what
-// depends on earlier ones (PayloadChanged and OftenRejected).
+// depends on earlier ones (historyFields).
 func FromEvent(ev *scoring.Event, score float64) Evt {
 	c := ev.Client
 	// String inputs are truncated once here, so a filter's cost depends on
@@ -343,7 +349,7 @@ func FromEvent(ev *scoring.Event, score float64) Evt {
 	}
 	e := Evt{
 		Time: ev.Time.Unix(), TimeMs: ev.Time.UnixMilli(), Method: tr(ev.Method), Host: tr(ev.Host), Path: tr(ev.Path), RawPath: tr(ev.RawPath),
-		QueryKeys: ev.QueryKeys, Status: ev.Status, RespBytes: int(ev.RespBytes), PayloadSig: int(ev.PayloadSig),
+		QueryKeys: ev.QueryKeys, Status: ev.Status, RespBytes: int(ev.RespBytes), PayloadSig: int(cmp.Or(ev.PayloadHash, ev.PayloadSig)), // #nosec G115 -- a hash
 		SessionKey: ev.SessionKey, MatchedRule: ev.MatchedRule, Decoy: ev.Decoy, Rejected: ev.Rejected(), KnownEndpoint: ev.Known,
 		IDValue:  int(ev.IDValue),
 		Encoding: ev.Encoding.String(), Evasion: ev.Evasion().String(), ContentType: ev.ContentType, IsAsset: ev.IsAsset, BrowserLike: ev.BrowserLike,

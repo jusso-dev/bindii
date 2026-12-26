@@ -30,7 +30,7 @@ func TestDisguisedAsAssets(t *testing.T) {
 	} {
 		ev := Event{Method: "GET", Status: c.status}
 		ev.SetText(c.path, "", nil)
-		ev.SetAnswerType(c.answer)
+		ev.SetAnswer(c.answer, "")
 		if ev.IsAsset != c.asset {
 			t.Errorf("%s answered with %d %q: asset %t", c.path, c.status, c.answer, ev.IsAsset)
 		}
@@ -41,7 +41,7 @@ func TestDisguisedAsAssets(t *testing.T) {
 	var peak float64
 	for i := range 200 {
 		ev := req(c, "GET", fmt.Sprintf("/users/%c%c.css", 'a'+i%26, 'a'+i/26), "", "", 200)
-		ev.SetAnswerType("application/json")
+		ev.SetAnswer("application/json", "")
 		peak = max(peak, s.step(ev, 100*time.Millisecond).Score)
 	}
 	if peak < 20 {

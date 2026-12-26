@@ -1,0 +1,162 @@
+package scenario
+
+import (
+	"fmt"
+	"math/rand/v2"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jusso-dev/bindii/internal/scoring"
+)
+
+// refusedClient sends requests that are refused, one after another.
+type refusedClient struct {
+	path, contentType string
+	status            int
+	every             time.Duration
+	body              func(i int) string
+}
+
+// firstMatch returns after how many of n requests a scenario acts, or 0.
+func (c refusedClient) firstMatch(t *testing.T, n int, address func(i int) string) int {
+	t.Helper()
+	e := bundled(t)
+	for i := range n {
+		x := ev(address(i), time.Duration(i)*c.every, "/", c.status)
+		x.Method, x.ContentType, x.Client.CorrelationKey, x.Took = "POST", scoring.MediaType(c.contentType), "client", 40*time.Millisecond
+		x.SetText(c.path, "", []byte(c.body(i)))
+		if len(acted(run(e, x))) > 0 {
+			return i + 1
+		}
+	}
+	return 0
+}
+
+const (
+	asJSON = "application/json"
+	asForm = "application/x-www-form-urlencoded"
+)
+
+var kitchen = strings.Fields("kettle teapot saucer mug filter beans sugar spoon tray cup jug lid blue red large small water boil pour stir wait serve taste again")
+
+// Programs go on sending when something is wrong with their token, their licence
+// or the receiver, and each request is a little different from the last.
+func TestProgramsThatAreRefusedMatchNothing(t *testing.T) {
+	r := rand.New(rand.NewPCG(8, 8)) // #nosec G404 -- reproducible
+	text := func(n int) string {
+		var b strings.Builder
+		for range n {
+			b.WriteString(kitchen[r.IntN(len(kitchen))] + " ")
+		}
+		return b.String()
+	}
+	constant := func(n int) string { // members of a JSON object
+		var b strings.Builder
+		for i := range n {
+			fmt.Fprintf(&b, `"%s_%c":"%s",`, kitchen[i%24], 'a'+i/24, kitchen[(i+4)%24])
+		}
+		return b.String()
+	}
+	const part = "--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n%s\r\n--b--\r\n"
+	draft := text(400)
+	for name, c := range map[string]refusedClient{
+		"a long text that is saved": {"/api/drafts/12", asJSON, 409, 3 * time.Second, func(int) string {
+			draft += text(6)
+			return `{"title":"Tea","text":"` + draft + `"}`
+		}},
+		"the next event for a webhook": {"/webhooks/payments", asJSON, 400, time.Second, func(i int) string {
+			return fmt.Sprintf(`{"id":"evt_%s%d","type":"charge.succeeded","created":%d,"data":{%s"amount":%d,"customer":"cus_%s%d"}}`,
+				kitchen[i%24], i, 1798272008+i, constant(45), 1000+i*13, kitchen[(i*3)%24], i*7)
+		}},
+		"a batch that is sent again": {"/v1/collect", asJSON, 403, 5 * time.Second, func(i int) string {
+			var b strings.Builder
+			for n := range 60 {
+				fmt.Fprintf(&b, `{"name":"screen_%s","ts":%d,"props":{"ms":%d}},`, kitchen[n%24], 1798272008000+n*911, 100+n)
+			}
+			return fmt.Sprintf(`{"events":[%s{}],"sent_at":%d}`, b.String(), 1798272008626+i*5000)
+		}},
+		"a sensor": {"/api/telemetry", asJSON, 403, 2 * time.Second, func(i int) string {
+			return fmt.Sprintf(`{"device":"d1",%s"temp":%d.%d,"uptime":"%ds","at":"2026-12-26T08:%02d:%02d.123Z"}`, constant(12), 20+i%5, i%10, i*2, i/30, i*2%60)
+		}},
+		"the connectors of a board": {"/api/gpio", asJSON, 401, 200 * time.Millisecond, func(i int) string {
+			return fmt.Sprintf(`{"pin":%d,"value":%d}`, i%16+2, 500+i*3)
+		}},
+		"tickets at a door": {"/api/tickets/verify", asJSON, 409, 3 * time.Second, func(i int) string {
+			return fmt.Sprintf(`{"code":"%d","gate":"north"}`, 4006381000000+i*7919)
+		}},
+		"results of tests": {"/api/results", asJSON, 401, 2 * time.Second, func(i int) string {
+			return fmt.Sprintf(`{"suite":"tea","pass":%d,"fail":%d}`, 100+i*3, i%4)
+		}},
+		"doors, without a session": {"/api/doors/unlock", asJSON, 401, 3 * time.Second, func(i int) string {
+			return fmt.Sprintf(`{"door":"%s","at":%d}`, kitchen[i%24], 1798272008+i)
+		}},
+		"photographs that are too large": {"/api/photos", "multipart/form-data; boundary=b", 413, 2 * time.Second, func(int) string {
+			return fmt.Sprintf(part, text(900))
+		}},
+		"photographs with an old token": {"/api/photos", "multipart/form-data; boundary=b", 403, 2 * time.Second, func(int) string {
+			return fmt.Sprintf(part, text(900))
+		}},
+		"parts of an upload": {"/upload/part", "application/octet-stream", 403, 1500 * time.Millisecond, func(int) string { return text(900) }},
+		"a form with a new token each time": {"/orders", asForm, 422, 5 * time.Second, func(int) string {
+			return fmt.Sprintf("authenticity_token=%x%%2B%x%%3D%%3D&name=Cook&street=Teapot+Lane&town=Saucer&country=AU&item=kettle&colour=blue&note=leave+at+the+door&ship=fast", r.Uint64(), r.Uint64())
+		}},
+	} {
+		if n := c.firstMatch(t, 80, func(int) string { return "203.0.113.9" }); n > 0 {
+			t.Errorf("%s: match after %d", name, n)
+		}
+	}
+	sites := refusedClient{"/api/telemetry", asJSON, 403, 6 * time.Second, func(i int) string {
+		return fmt.Sprintf(`{"device":"d1",%s"temp":%d.%d}`, constant(12), 20+i%5, i%10)
+	}}
+	if n := sites.firstMatch(t, 100, func(i int) string { return fmt.Sprintf("198.51.%d.7", i%10) }); n > 0 {
+		t.Errorf("the same sensor at ten sites: match after %d", n)
+	}
+}
+
+// Whoever tries out passwords or codes can write the names of fields in other
+// ways, and an application can give them any name.
+func TestGuessesMatchUnderAnyName(t *testing.T) {
+	word := func(i int) string { return kitchen[i%24] + kitchen[(i*5+i/24)%24] }
+	pin := func(i int) int { return 1000 + i*7919%9000 }
+	const part = "--b\r\nContent-Disposition: form-data; name=\"%s\"\r\nContent-Type: text/plain\r\n\r\n%d\r\n--b--\r\n"
+	clients := map[string]refusedClient{
+		"escaped in JSON":   {"/check", asJSON, 401, 0, func(i int) string { return fmt.Sprintf(`{"user":"a","p\u0069n":"%d"}`, pin(i)) }},
+		"escaped in a form": {"/account/enter", asForm, 401, 0, func(i int) string { return "user=a&p%61ssword=" + word(i) }},
+		"a part of a form":  {"/check", "multipart/form-data; boundary=b", 401, 0, func(i int) string { return fmt.Sprintf(part, "pin", pin(i)) }},
+		"a box for each digit": {"/api/verify", asJSON, 401, 0, func(i int) string {
+			return `{"otp":["` + strings.Join(strings.Split(fmt.Sprint(pin(i)), ""), `","`) + `"]}`
+		}},
+		"at the end of a long form": {"/account/enter", asForm, 401, 0, func(i int) string {
+			return strings.Repeat("a=b&", 3000) + "user=a&password=" + word(i)
+		}},
+		"numbers of cards": {"/pay", asJSON, 402, 0, func(i int) string {
+			return fmt.Sprintf(`{"cardNumber":"41111111%08d","expiry":"12/28","amount":100}`, i*7919)
+		}},
+	}
+	for _, name := range []string{"userPin", "emailOtp", "mfaToken", "otpValue", "verificationToken", "smsCode", "pw", "cvv", "new-password"} {
+		clients[name] = refusedClient{"/api/verify", asJSON, 401, 0, func(i int) string { return fmt.Sprintf(`{"user":"a","%s":"%06d"}`, name, i*7919) }}
+	}
+	clients["in the path"] = refusedClient{"", asJSON, 403, 0, func(int) string { return "" }}
+	for name, c := range clients {
+		e, first := bundled(t), 0
+		for i := range 40 {
+			path := c.path
+			if path == "" {
+				path = fmt.Sprintf("/api/unlock/%d", pin(i))
+			}
+			// Servers that do not look at the case take any of these.
+			path = "/" + strings.ToUpper(path[1:min(len(path), 1+i%3)]) + path[min(len(path), 1+i%3):]
+			x := ev("203.0.113.9", time.Duration(i)*500*time.Millisecond, "/", c.status)
+			x.Method, x.ContentType, x.Client.CorrelationKey = "POST", scoring.MediaType(c.contentType), "agent"
+			x.SetText(path, "", []byte(c.body(i)))
+			if len(acted(run(e, x))) > 0 {
+				first = i + 1
+				break
+			}
+		}
+		if first == 0 || first > 15 {
+			t.Errorf("%s: first match after %d", name, first)
+		}
+	}
+}

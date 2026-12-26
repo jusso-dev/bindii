@@ -7,6 +7,7 @@ import (
 	"math"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -437,7 +438,7 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, several bool) 
 	}
 
 	gen := shortGen(now)
-	ph := maphash.String(seed, ev.Method+" "+ev.Path)
+	ph := maphash.String(seed, ev.Method+" "+strings.ToLower(ev.Path)) // many servers do not look at the case
 	if !loaded {
 		w.paths.add(ph, gen)
 	}
@@ -501,12 +502,14 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, several bool) 
 		}
 		// Probe-mutate-retry: previous attempt was rejected and the next targets
 		// the same endpoint with a materially different payload, quickly.
-		if prev.pathHash == cur.pathHash && gap <= retryGap && prev.payload.Differs(cur.payload) {
+		if prev.pathHash == cur.pathHash && gap <= retryGap && prev.payload.Change(cur.payload) != Same {
 			// What a page sends at once cannot be a reaction to the answers.
 			// A client could send what it tries out in batches, so it does
-			// count, but less.
+			// count, but less. So does a payload that is much the same.
 			weight := 1.0
-			if w.triedAt != 0 && ev.Together(time.Unix(0, w.triedAt), w.triedTook, atOnce) {
+			if prev.payload.Change(cur.payload) == Similar {
+				weight = 0.1
+			} else if w.triedAt != 0 && ev.Together(time.Unix(0, w.triedAt), w.triedTook, atOnce) {
 				weight = 0.1
 			} else {
 				w.triedAt, w.triedTook = ev.Time.UnixNano(), ev.Took

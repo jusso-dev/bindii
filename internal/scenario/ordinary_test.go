@@ -336,7 +336,7 @@ func TestPaddingHidesNothing(t *testing.T) {
 		}{"passwords": {"/login", "password", 401}, "payloads": {"/api/search", "q", 400}} {
 			for _, where := range []string{"body", "query", "value"} {
 				e, first := bundled(t), 0
-				for i := range 60 {
+				for i := range 250 {
 					x := ev("203.0.113.4", time.Duration(i)*400*time.Millisecond, "/", c.status)
 					x.Method, x.ContentType, x.Client.CorrelationKey = "POST", "application/x-www-form-urlencoded", "agent"
 					tried := c.field + "=" + words[i%17] + words[(i*5+i/17)%17]
@@ -353,10 +353,82 @@ func TestPaddingHidesNothing(t *testing.T) {
 						break
 					}
 				}
-				if first == 0 || first > 20 {
+				// Nobody has a password of thousands of letters. What is much
+				// the same weighs less, or webhooks and sensors would match.
+				limit := 20
+				if what == "payloads" && name != "nothing" || where == "value" {
+					limit = 200
+				}
+				if first == 0 || first > limit {
 					t.Errorf("%s with %s in the %s: first match after %d", what, name, where, first)
 				}
 			}
+		}
+	}
+}
+
+// Many applications answer a wrong password with 200 and the form again, or send
+// the visitor back to it. WordPress, Django and Laravel do.
+func TestGuessingAtAFormMatches(t *testing.T) {
+	const html, form = "text/html; charset=UTF-8", "application/x-www-form-urlencoded"
+	words := strings.Fields("kettle teapot saucer mug filter beans sugar spoon tray cup jug lid")
+	word := func(i int) string { return words[i%12] + words[(i*5+i/12)%12] }
+	const part = "--b\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\n%s\r\n"
+	for name, c := range map[string]struct {
+		path, requestType, answerType, location string
+		status                                  int
+		gap                                     time.Duration
+		body                                    func(i int) string
+		want                                    bool
+	}{
+		"WordPress": {"/wp-login.php", form, html, "", 200, time.Second, func(i int) string {
+			return "log=editor&pwd=" + word(i) + "&wp-submit=Log+In&testcookie=1"
+		}, true},
+		"one password for many users": {"/wp-login.php", form, html, "", 200, time.Second, func(i int) string {
+			return "log=" + word(i) + "&pwd=summer&wp-submit=Log+In"
+		}, true},
+		"a form in parts": {"/account/enter", "multipart/form-data; boundary=b", html, "", 200, time.Second, func(i int) string {
+			return fmt.Sprintf(part+part+"--b--", "email", "a@example.com", "password", word(i))
+		}, true},
+		"back to the form": {"/login", form, html, "https://shop.example/login", 302, time.Second, func(i int) string {
+			return "email=a%40example.com&password=" + word(i)
+		}, true},
+		"back with an error": {"/api/auth/callback/credentials", form, "", "/auth/signin?error=CredentialsSignin", 302, time.Second, func(i int) string {
+			return "username=cook&password=" + word(i)
+		}, true},
+
+		"a class that signs in": {"/login", form, html, "/dashboard", 302, 500 * time.Millisecond, func(i int) string {
+			return "email=" + word(i) + "%40example.com&password=" + word(i+7)
+		}, false},
+		"the program that answers with data": {"/login", "application/json", "application/json", "", 200, 500 * time.Millisecond, func(i int) string {
+			return `{"user":"` + word(i) + `","password":"` + word(i+7) + `"}`
+		}, false},
+		"pages with a field to sign in": {"/catalogue.aspx", form, html, "", 200, time.Second, func(i int) string {
+			return "__VIEWSTATE=" + word(i) + word(i+1) + "&txtUser=&txtPassword=&search=" + word(i)
+		}, false},
+		"the same, filled in by the browser": {"/catalogue.aspx", form, html, "", 200, time.Second, func(i int) string {
+			return "__VIEWSTATE=" + word(i) + word(i+1) + "&txtUser=cook&txtPassword=tea-pot&search=" + word(i)
+		}, false},
+		"a form that is filled in again": {"/register", form, html, "", 200, 3 * time.Second, func(i int) string {
+			return "email=a%40example.com&password=tea-pot&city=" + word(i) + "&csrf=" + word(i+3)
+		}, false},
+		"an administrator who adds people": {"/users/new", form, html, "", 200, 12 * time.Second, func(i int) string {
+			return "username=" + word(i) + "&password=" + word(i+7)
+		}, false},
+		"search": {"/search", form, html, "", 200, 500 * time.Millisecond, func(i int) string { return "q=" + word(i) }, false},
+	} {
+		e, first := bundled(t), 0
+		for i := range 60 {
+			x := ev("203.0.113.4", time.Duration(i)*c.gap, "/", c.status)
+			x.Method, x.ContentType, x.BrowserLike, x.Client.CorrelationKey = "POST", scoring.MediaType(c.requestType), true, "browser"
+			x.SetText(c.path, "", []byte(c.body(i)))
+			x.SetAnswer(c.answerType, c.location)
+			if got := acted(run(e, x)); len(got) > 0 && first == 0 {
+				first = i + 1
+			}
+		}
+		if (first > 0) != c.want || first > 15 {
+			t.Errorf("%s: first match after %d of 60, want any: %t", name, first, c.want)
 		}
 	}
 }

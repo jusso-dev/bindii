@@ -156,9 +156,9 @@ func (e *Engine) Process(ev *scoring.Event, score float64) []Match {
 	defer e.mu.Unlock()
 	set := e.set.Load()
 	past := e.sigs.history(ev, &base)
-	// Scenarios differ only in PayloadChanged and OftenRejected (they depend
-	// on the groupby field), so few inputs are built per event, not one each.
-	var inputs [4]input
+	// Scenarios differ only in what depends on the groupby field (PayloadChanged,
+	// PayloadSimilar and OftenRejected), so few inputs are built per event, not one each.
+	var inputs [8]input
 	k := len(set.list)
 	off := int(n % uint64(max(k, 1)))
 	for i := 0; i < k; i++ {
@@ -178,7 +178,7 @@ func (e *Engine) Process(ev *scoring.Event, score float64) []Match {
 		in := &inputs[h.index()]
 		if in.evt == nil {
 			evt := base
-			evt.PayloadChanged, evt.OftenRejected = h.changed, h.rejected
+			evt.PayloadChanged, evt.PayloadSimilar, evt.OftenRejected = h.changed, h.similar, h.rejected
 			*in = newInput(&evt)
 		}
 		m, ok := e.evalSafe(s, st, ev, *in)
@@ -354,7 +354,10 @@ func (g *group) weightWithin(s *Scenario, x hit) int {
 }
 
 // weigh returns the weight of a new distinct value.
-func (g *group) weigh(s *Scenario, ev *scoring.Event) int {
+func (g *group) weigh(s *Scenario, ev *scoring.Event, e *Evt) int {
+	if s.Burst > 0 && e.PayloadSimilar {
+		return weightBurst
+	}
 	if s.Burst > 0 && !g.counted.IsZero() && ev.Together(g.counted, g.countedTook, time.Duration(s.Burst)) {
 		return weightBurst
 	}
@@ -596,7 +599,7 @@ func (st *scenState) process(s *Scenario, ev *scoring.Event, in input) (Match, b
 				return Match{}, false
 			}
 			g.hits = appendCapped(g.hits, hit{at: now, h: dh}, limit)
-			weight = g.weigh(s, ev)
+			weight = g.weigh(s, ev, in.evt)
 		}
 		g.took(s, ev.Client.IP, now, weight)
 		g.level += float64(weight) / weightFull
@@ -615,7 +618,7 @@ func (st *scenState) process(s *Scenario, ev *scoring.Event, in input) (Match, b
 			}
 			fresh := !containsHash(g.hits, dh)
 			if fresh {
-				x.weight = g.weigh(s, ev)
+				x.weight = g.weigh(s, ev, in.evt)
 				g.took(s, ev.Client.IP, now, x.weight)
 			}
 			if s.Burst > 0 {

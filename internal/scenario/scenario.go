@@ -417,7 +417,7 @@ func compileNode(file string, n *yaml.Node) (*Scenario, Errors) {
 	}
 	if usesHistory {
 		if !historyGroupable(def.GroupBy) {
-			add("filter", "evt.PayloadChanged and evt.OftenRejected need groupby on evt.Client.IP, evt.Client.CorrelationKey, evt.SessionKey, evt.Client.Prefix or evt.Client.JA4")
+			add("filter", "evt.PayloadChanged, evt.PayloadSimilar and evt.OftenRejected need groupby on evt.Client.IP, evt.Client.CorrelationKey, evt.SessionKey, evt.Client.Prefix or evt.Client.JA4")
 		}
 	}
 	if len(def.Labels) > MaxLabels {

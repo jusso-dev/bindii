@@ -13,7 +13,7 @@ import (
 
 // sigStore remembers per group value and groupby field what the group sent
 // to its endpoints and how it fared, shared by all scenarios, so
-// evt.PayloadChanged and evt.OftenRejected do not force every scenario to
+// evt.PayloadChanged and the like do not force every scenario to
 // create per-group state for every event. It is bounded by an LRU.
 type sigStore struct {
 	max  int
@@ -37,17 +37,21 @@ type endpointSig struct {
 
 // history is what an event looks like next to those of its group before it.
 type history struct {
-	changed  bool // the payload differs materially from the one before
+	changed  bool // the payload differs from the one before
+	similar  bool // but not much
 	rejected bool // the application often rejects the group here
 }
 
-// index numbers the four kinds of history.
+// index numbers the eight kinds of history.
 func (h history) index() (i int) {
 	if h.changed {
 		i |= 1
 	}
 	if h.rejected {
 		i |= 2
+	}
+	if h.similar {
+		i |= 4
 	}
 	return i
 }
@@ -74,7 +78,8 @@ func (e *sigEntry) seen(endpoint uint64, payload scoring.PayloadID, rejected boo
 	switch {
 	case i >= 0:
 		share = e.last[i].rejected
-		h = history{changed: e.last[i].payload.Differs(payload), rejected: share >= oftenRejected}
+		change := e.last[i].payload.Change(payload)
+		h = history{changed: change != scoring.Same, similar: change == scoring.Similar, rejected: share >= oftenRejected}
 	case len(e.last) < maxEndpoints:
 		e.last = append(e.last, endpointSig{})
 		i = len(e.last) - 1
@@ -98,7 +103,7 @@ func (s *sigStore) endpoint(ev *scoring.Event) uint64 {
 	var h maphash.Hash
 	h.SetSeed(s.seed)
 	_, _ = h.WriteString(ev.Method)
-	for seg := range strings.SplitSeq(ev.Path, "/") {
+	for seg := range strings.SplitSeq(strings.ToLower(ev.Path), "/") { // many servers do not look at the case
 		_ = h.WriteByte('/')
 		id := seg == "{int}" || seg == "{uuid}" || seg == "{hex}" || seg == "{b64}"
 		if !id && plainName(seg) {
