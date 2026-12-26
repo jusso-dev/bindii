@@ -452,6 +452,12 @@ func (c *Client) Flush(ctx context.Context, force bool) error {
 		err = c.register(ctx, now)
 	}
 	if err == nil {
+		c.mu.Lock()
+		paused := c.paused
+		c.mu.Unlock()
+		if paused { // while the node was registering
+			return nil
+		}
 		err = c.post(ctx, "/signals", pending.Raw)
 	}
 	c.mu.Lock()

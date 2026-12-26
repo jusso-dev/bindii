@@ -509,3 +509,41 @@ func TestQueueMergedWithoutPathsStaysValid(t *testing.T) {
 		t.Errorf("score %v, want the highest, 81", got[0].Score)
 	}
 }
+
+// Sharing is switched off while an upload is on its way: the node registers
+// first, and the service takes its time.
+func TestPausedDuringAnUpload(t *testing.T) {
+	registering, goOn, sent := make(chan struct{}), make(chan struct{}), make(chan string, 9)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		if r.URL.Path == "/nodes" {
+			close(registering)
+			<-goOn
+		} else {
+			sent <- r.URL.Path
+		}
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	c, err := NewClient(Options{Endpoint: srv.URL, NodeKeyFile: filepath.Join(dir, "k"), QueueFile: filepath.Join(dir, "q"), ShareSignals: true, HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Report(Observation{IP: "203.0.113.7", Decoy: "/.env", Evidence: EvidenceDecoyHit, ObservedAt: time.Now()})
+	done := make(chan error, 1)
+	go func() { done <- c.Flush(t.Context(), true) }()
+	select {
+	case <-registering:
+	case err := <-done:
+		t.Fatalf("nothing to send: %v", err)
+	}
+	c.SetPaused(true)
+	close(goOn)
+	if err := <-done; err != nil || len(sent) > 0 {
+		t.Errorf("%d uploads after sharing was switched off, %v", len(sent), err)
+	}
+	c.SetPaused(false)
+	if err := c.Flush(t.Context(), true); err != nil || len(sent) != 1 {
+		t.Errorf("%d uploads after it was switched on again, %v", len(sent), err)
+	}
+}

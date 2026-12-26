@@ -121,8 +121,10 @@ func New(opts Options) (*Bindii, error) {
 			return nil, err
 		}
 		b.prov = config.NewStatic(snap)
+		for _, w := range snap.Warnings { // those of a file have been logged
+			log.Warn("configuration warning", "component", "config", "warning", w)
+		}
 	}
-	b.warn(b.prov.Current())
 
 	b.engine = proxy.NewEngine(proxy.SettingsFromConfig(b.prov.Current().Config()), log)
 	ident, err := proxy.NewIdentityServiceWith(b.prov.Current().Config(), log, proxy.IdentityOptions{Secret: opts.CorrelationSecret, NoCreate: true})
@@ -180,7 +182,6 @@ func New(opts Options) (*Bindii, error) {
 				case <-ctx.Done():
 					return
 				case s := <-snaps:
-					b.warn(s)
 					b.engine.Apply(proxy.SettingsFromConfig(s.Config()))
 					b.setTrusted(s.Config())
 					b.ident.Apply(s.Config())
@@ -197,13 +198,6 @@ func New(opts Options) (*Bindii, error) {
 	}
 	started = true
 	return b, nil
-}
-
-// warn logs what is valid in a configuration but hardly ever meant.
-func (b *Bindii) warn(s *config.Snapshot) {
-	for _, w := range s.Warnings {
-		b.log.Warn("configuration warning", "warning", w)
-	}
 }
 
 func (b *Bindii) setTrusted(c *config.Config) {

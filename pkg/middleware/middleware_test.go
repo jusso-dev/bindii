@@ -356,8 +356,8 @@ func TestWarnsAboutTheConfiguration(t *testing.T) {
 		if err := b.Close(t.Context()); err != nil {
 			t.Error(err)
 		}
-		if !strings.Contains(out.String(), "allowlist.paths") {
-			t.Errorf("%s: no warning in %q", name, out.String())
+		if n := strings.Count(out.String(), "allowlist.paths"); n != 1 {
+			t.Errorf("%s: %d warnings in %q", name, n, out.String())
 		}
 	}
 }
