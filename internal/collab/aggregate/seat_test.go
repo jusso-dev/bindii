@@ -42,3 +42,36 @@ func TestNewNodeCannotTakeAnEstablishedSeat(t *testing.T) {
 		}
 	}
 }
+
+// Reports add up. One more must not take an address off the feed.
+func TestAFurtherReportNeverHidesAnAddress(t *testing.T) {
+	const ip = "203.0.113.50"
+	for name, second := range map[string]bool{"honeypot and a new node": false, "and an established node next to the new one": true} {
+		a, c := setup(t)
+		if err := newNode(t, a, 64500, true).send(t, a, c, ip, collab.EvidenceDecoyHit); err != nil {
+			t.Fatal(err)
+		}
+		if err := newNode(t, a, 64501, false).send(t, a, c, ip, collab.EvidenceCanaryReuse); err != nil {
+			t.Fatal(err)
+		}
+		if second {
+			est := newNode(t, a, 64501, false) // the same network, and once contradicted
+			a.mu.Lock()
+			x := a.nodes[est.id]
+			x.RegisteredAt = x.RegisteredAt.Add(-15 * 24 * time.Hour)
+			x.confirmed, x.contradicted = a.cfg.Established, 1
+			a.adjustLocked(x)
+			ok := a.established(x)
+			a.mu.Unlock()
+			if !ok {
+				t.Fatal("not established")
+			}
+			if err := est.send(t, a, c, ip, collab.EvidenceScoreThreshold); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !published(a.Publish(), ip) {
+			t.Errorf("%s: not published", name)
+		}
+	}
+}
