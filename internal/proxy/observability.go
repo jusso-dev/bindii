@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
+	"os"
 	"runtime"
 	"strconv"
 	"strings"
@@ -138,7 +139,8 @@ func NewObservabilityService(cfg *config.Config, s *Server, o ObservabilityOptio
 		_ = ob.Close(context.Background())
 		return nil, err
 	}
-	wo := observe.WebhookOptions{AllowedHosts: oc.Alerts.AllowedHosts, PrivateHosts: oc.Alerts.PrivateHosts, HTTPClient: o.WebhookClient,
+	host, _ := os.Hostname() // of several instances, which one
+	wo := observe.WebhookOptions{Instance: host, AllowedHosts: oc.Alerts.AllowedHosts, PrivateHosts: oc.Alerts.PrivateHosts, HTTPClient: o.WebhookClient,
 		Log: func(msg string, args ...any) { ob.log.Warn(msg, args...) }}
 	ob.hooks = observe.NewWebhooks(wo, targets)
 	ob.alerts = observe.NewAlertManager(ob.hooks.Send, oc.Alerts.RepeatInterval.D(), func() string { return s.gate.Mode() }, o.Now)
@@ -679,8 +681,13 @@ func (o *ObservabilityService) onAlert(a observe.Alert) {
 			o.alerts.Update(observe.Condition{Rule: "rollback_triggered", Firing: true, Severity: "critical", Summary: a.Message})
 		}
 	case "rollback_resumed":
-		o.alerts.Update(observe.Condition{Rule: "rollback_triggered", Firing: false, Summary: "enforcement resumed: " + a.Message})
+		o.alerts.Update(observe.Condition{Rule: "rollback_triggered", Firing: false, Summary: a.Message})
 	}
+}
+
+// rollbackMessage says that enforcement is off, why, and what to do about it.
+func rollbackMessage(reason string) string {
+	return "Bindii stopped enforcing: " + reason + ". To enforce again: bindii rollout resume"
 }
 
 // Start begins the periodic rule evaluation.
@@ -744,7 +751,11 @@ func (o *ObservabilityService) EvaluateRules() {
 		open := st.CircuitOpen || tripped
 		c := observe.Condition{Rule: "circuit_breaker_open", Firing: open, Severity: "high"}
 		if open {
-			c.Summary = "the inspection circuit breaker opened: requests pass without inspection (fail open)"
+			c.Summary = "Inspection failed too often and is suspended for a while. Until then requests pass without it"
+			if o.s.engine.Settings().FailClosed {
+				c.Severity = "critical"
+				c.Summary = "Inspection failed too often and is suspended for a while. Until then Bindii refuses all requests (inspection.fail_mode: closed)"
+			}
 		}
 		o.alerts.Update(c)
 	} else {
@@ -754,9 +765,9 @@ func (o *ObservabilityService) EvaluateRules() {
 		// The event alone would be announced once, and lost if the receiver
 		// happened to be down.
 		st := o.s.gate.Breaker.State()
-		c := observe.Condition{Rule: "rollback_triggered", Firing: st.Tripped, Severity: "critical", Summary: "enforcement resumed"}
+		c := observe.Condition{Rule: "rollback_triggered", Firing: st.Tripped, Severity: "critical", Summary: "Enforcement resumed"}
 		if st.Tripped {
-			c.Summary = "automatic rollback is active; nothing is enforced until it is resumed: " + observe.Sanitise(st.Reason, 256)
+			c.Summary = rollbackMessage(observe.Sanitise(st.Reason, 256))
 		}
 		o.alerts.Update(c)
 	} else {

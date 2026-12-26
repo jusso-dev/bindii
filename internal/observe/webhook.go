@@ -34,6 +34,7 @@ type Notification struct {
 	StartedAt time.Time      `json:"started_at"`
 	EndedAt   time.Time      `json:"ended_at,omitzero"`
 	Summary   string         `json:"summary"`
+	Instance  string         `json:"instance,omitempty"` // the host name of the Bindii that sends it
 	Mode      string         `json:"mode,omitempty"`
 	Details   map[string]any `json:"details,omitempty"`
 	// Campaign details (campaign_detected).
@@ -56,6 +57,8 @@ type WebhookOptions struct {
 	// AllowedHosts restricts destinations ("host" or "*.suffix"); empty
 	// allows any host that resolves to a public address.
 	AllowedHosts []string
+	// Instance names this Bindii in every notification.
+	Instance string
 	// AllowPrivate permits private and loopback destinations (tests).
 	AllowPrivate bool
 	// PrivateHosts may resolve to private addresses (on-premises SOAR and
@@ -213,6 +216,7 @@ func publicAddr(a netip.Addr) bool {
 // Send queues n for every target at or above its minimum severity. It
 // never blocks.
 func (w *Webhooks) Send(n Notification) {
+	n.Instance = w.o.Instance
 	for _, t := range *w.targets.Load() {
 		min := t.MinSeverity
 		if min == "" {
@@ -347,6 +351,9 @@ func Payload(format string, n Notification) ([]byte, string) {
 	}
 	title = Sanitise(title, 512)
 	var lines []string
+	if n.Instance != "" {
+		lines = append(lines, "instance: "+Sanitise(n.Instance, 128))
+	}
 	if n.Mode != "" {
 		lines = append(lines, "mode: "+n.Mode)
 	}

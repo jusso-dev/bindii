@@ -339,6 +339,62 @@ func TestRuleDisableResolvesAndBreakerTripAlerts(t *testing.T) {
 	}
 }
 
+// Whoever is woken by an alert has to be able to trust it. With fail_mode:
+// closed nothing passes while inspection is suspended, and the alert said the
+// opposite.
+func TestAlertsSayWhatHappens(t *testing.T) {
+	var sent []observe.Notification
+	cfg := testDefaults()
+	cfg.State.DataDir = t.TempDir()
+	cfg.Upstream.URL = "http://127.0.0.1:1"
+	srv, err := NewServer(newTestProvider(t, cfg), NewEngine(SettingsFromConfig(&cfg), quietLog()), quietLog())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = srv.obs.Close(context.Background()) }()
+	o := srv.obs
+	o.alerts = observe.NewAlertManager(func(n observe.Notification) { sent = append(sent, n) }, time.Hour, nil, nil)
+	last := func() string {
+		if len(sent) == 0 {
+			return "nothing sent"
+		}
+		n := sent[len(sent)-1]
+		return n.Severity + " " + n.Status + ": " + n.Summary
+	}
+	for _, c := range []struct {
+		closed bool
+		want   string
+	}{{false, "high firing: Inspection failed too often and is suspended for a while. Until then requests pass without it"},
+		{true, "critical firing: Inspection failed too often and is suspended for a while. Until then Bindii refuses all requests (inspection.fail_mode: closed)"}} {
+		s := srv.engine.Settings()
+		s.FailClosed = c.closed
+		srv.engine.Apply(s)
+		srv.engine.breaker.trips.Add(1)
+		if o.EvaluateRules(); last() != c.want {
+			t.Errorf("fail closed %t: %q", c.closed, last())
+		}
+		o.EvaluateRules() // resolved
+	}
+
+	srv.gate.Breaker.Restore(rollout.State{Tripped: true, TrippedAt: time.Now(), Reason: "12.4% of requests would be stopped"})
+	for how, tell := range map[string]func(){
+		"at once": func() {
+			o.onAlert(observe.Alert{Name: "rollback_tripped", Fields: map[string]any{}, Message: rollbackMessage("12.4% of requests would be stopped")})
+		},
+		"when the rules are asked": o.EvaluateRules,
+	} {
+		o.alerts = observe.NewAlertManager(func(n observe.Notification) { sent = append(sent, n) }, time.Hour, nil, nil)
+		if tell(); last() != "critical firing: Bindii stopped enforcing: 12.4% of requests would be stopped. To enforce again: bindii rollout resume" {
+			t.Errorf("rollback, %s: %q", how, last())
+		}
+	}
+	srv.gate.Breaker.Restore(rollout.State{})
+	o.onAlert(observe.Alert{Name: "rollback_resumed", Message: "Enforcement resumed (operator)"})
+	if last() != "critical resolved: Enforcement resumed (operator)" {
+		t.Errorf("resumed: %q", last())
+	}
+}
+
 // Repeat triggers by the same client count: a client looping through an
 // enforcing agentic scenario adds to the campaign each time, while the
 // decision it creates is not counted again.

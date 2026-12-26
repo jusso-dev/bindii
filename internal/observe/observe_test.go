@@ -277,7 +277,7 @@ func TestWebhookFormatsRetriesDedupAndResolve(t *testing.T) {
 	rec := &receiver{fail: 1}
 	srv := httptest.NewTLSServer(rec)
 	defer srv.Close()
-	hooks := NewWebhooks(WebhookOptions{HTTPClient: srv.Client(), Retries: 3}, []WebhookTarget{
+	hooks := NewWebhooks(WebhookOptions{HTTPClient: srv.Client(), Retries: 3, Instance: "edge-1"}, []WebhookTarget{
 		{Name: "generic", URL: srv.URL + "/g?token=secret", Format: "generic", MinSeverity: "medium"},
 		{Name: "slack", URL: srv.URL + "/s", Format: "slack"},
 		{Name: "teams", URL: srv.URL + "/t", Format: "teams", MinSeverity: "critical"},
@@ -310,8 +310,11 @@ func TestWebhookFormatsRetriesDedupAndResolve(t *testing.T) {
 		}
 	}
 	if generic["severity"] != "high" || generic["status"] != "firing" || generic["mode"] != "shadow" ||
-		generic["top_asns"].([]any)[0] != 64500.0 {
+		generic["top_asns"].([]any)[0] != 64500.0 || generic["instance"] != "edge-1" {
 		t.Fatalf("generic payload: %v", generic)
+	}
+	if txt, _ := slack["text"].(string); !strings.Contains(txt, "\ninstance: edge-1\nmode: shadow\n") {
+		t.Fatalf("slack does not say where it comes from: %q", txt)
 	}
 	if txt, _ := slack["text"].(string); !strings.Contains(txt, "&lt;@here&gt;") || strings.Contains(txt, "<@here>") {
 		t.Fatalf("slack escaping: %q", txt)

@@ -228,7 +228,7 @@ Alerts are delivered to webhooks:
 | `feed_update_failed` | a feed source has failed to update for `feed_update_failed_for` | medium |
 | `bouncer_missing` | a bouncer that has connected stops calling the Decision API for `bouncer_missing_for` | high |
 | `decision_database_unavailable` | Bindii started without its decision database, which it could not open ([operator-guide.md](operator-guide.md), Damaged state). Always on | critical |
-| `circuit_breaker_open` | the inspection circuit breaker opens (requests pass uninspected), including when it opened and closed again between two evaluations | high |
+| `circuit_breaker_open` | the inspection circuit breaker opens, including when it opened and closed again between two evaluations. Requests pass uninspected then, or get a 503 with `inspection.fail_mode: closed` | high, or critical with `fail_mode: closed` |
 
 A campaign alert summarises the top scenarios, ASNs and JA4 fingerprints, and the decoys the campaign's clients requested. Decoy hits appear in the summary but do not count towards the thresholds. Window membership uses the time Bindii saw each decision, so a backdated decision cannot hide or stretch the window. Rules are evaluated every 15 seconds. The campaign detector keeps a fixed-size ring of the most recent 100,000 observations, filled off the request path, so its memory and cost do not grow with the attack.
 
@@ -236,6 +236,7 @@ Delivery rules:
 - **Deduplication.** An alert notifies once when it starts firing, then at most once per `repeat_interval` while it keeps firing. A `resolved` notification is sent when the condition clears. Each webhook receives only alerts at or above its `min_severity`.
 - **Retries.** Delivery is asynchronous, with a queue and worker per webhook, so a slow or dead endpoint never delays the others. Each delivery gets up to three attempts with exponential backoff. Client errors other than 429 are not retried.
 - **Payloads.** `generic` (below), `slack` (`{"text": ...}`, with `<`, `>` and `&` escaped so attacker text cannot mention users or add links) and `teams` (an Adaptive Card message, with markdown escaped so attacker text cannot add links or formatting).
+- **Several instances.** `instance` is the host name of the Bindii that sends the alert (in Kubernetes, the pod's name).
 - **Turning rules off.** If a rule is turned off by a reload, or a feed source or bouncer is removed, any alert it has firing is resolved.
 
 ```json
@@ -245,6 +246,7 @@ Delivery rules:
   "status": "firing",
   "started_at": "2026-12-21T03:00:00Z",
   "summary": "74 clients triggered agentic scenarios 312 times in 10m0s",
+  "instance": "edge-1",
   "mode": "shadow",
   "top_scenarios": ["bindii/agentic-probe-mutate-retry"],
   "top_asns": [64500],

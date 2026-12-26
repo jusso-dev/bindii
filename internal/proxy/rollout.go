@@ -875,7 +875,7 @@ func (g *RolloutGate) onBreaker(ev rollout.Event) {
 			"reason", ev.Reason, "mode", mode, "window_requests", ev.Rates.WindowTotal, "would_be_rate", ev.Rates.WindowRate,
 			"baseline_rate", ev.Rates.BaselineRate)
 		observe.DefaultAlerts.Emit(observe.Alert{Time: ev.Time, Name: "rollback_tripped", Severity: "critical", Component: "rollout",
-			Message: "Automatic rollback forced shadow mode: " + ev.Reason,
+			Message: rollbackMessage(ev.Reason),
 			Fields: map[string]any{"mode": mode, "would_be_rate": ev.Rates.WindowRate, "baseline_rate": ev.Rates.BaselineRate,
 				"window_requests": ev.Rates.WindowTotal, "canary_percent": g.settings.Load().percent}})
 	} else {
