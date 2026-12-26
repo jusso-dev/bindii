@@ -1,6 +1,7 @@
 package deception
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -95,5 +96,59 @@ func TestCanariesShowNothing(t *testing.T) {
 				break
 			}
 		}
+	}
+}
+
+// Whether a canary is still recognised at the end of its time must not depend
+// on whether someone has asked before, or on a restart.
+func TestCanaryLastsAsLongAsConfigured(t *testing.T) {
+	start := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+	for _, ttl := range []time.Duration{time.Hour, 90 * time.Minute, 168 * time.Hour} {
+		for minute := range 60 {
+			now := start.Add(time.Duration(minute) * time.Minute)
+			registry := func() *Registry {
+				r := NewRegistryWithSecret(100, ttl, []byte("a secret"))
+				r.now = func() time.Time { return now }
+				return r
+			}
+			r := registry()
+			issued := now
+			c := r.Issue("/.env", scoring.Key{Kind: scoring.KeyIP, Val: "203.0.113.7"})
+			for _, after := range []time.Duration{ttl - time.Second, ttl, ttl + time.Second, ttl + 30*time.Minute, ttl + 2*time.Hour} {
+				now = issued.Add(after)
+				_, first := r.Lookup(c.Value)
+				_, second := r.Lookup(c.Value)
+				_, restarted := registry().Lookup(c.Value)
+				if first != second || first != restarted || after <= ttl && !first || after >= ttl+2*time.Hour && first {
+					t.Fatalf("issued at %s for %s, %s later: %t, %t, after a restart %t", issued.Format("15:04"), ttl, after, first, second, restarted)
+				}
+			}
+		}
+	}
+}
+
+// Made-up canaries take time to check, and a thousand fit into a request. One
+// that is known is found behind any number of them.
+func TestMadeUpCanariesAreNotAllChecked(t *testing.T) {
+	r := NewRegistryWithSecret(100, time.Hour, []byte("a secret"))
+	s := &Service{Canaries: r}
+	s.matcher.Store(NewMatcher(nil))
+	real := r.Issue("/.env", scoring.Key{Kind: scoring.KeyIP, Val: "203.0.113.7"})
+	other := NewRegistryWithSecret(100, time.Hour, []byte("a secret")).Issue("/.env", scoring.Key{Kind: scoring.KeyIP, Val: "203.0.113.7"})
+	madeUp := func(n int) (parts []string) {
+		for i := range n {
+			parts = append(parts, r.tag+strings.Repeat("A", canaryLen-2)+string(rune('A'+i/26%26))+string(rune('A'+i%26)))
+		}
+		return parts
+	}
+	find := func(parts []string) bool {
+		_, ok := s.CheckCanaries(func(Canary) bool { return false }, parts...)
+		return ok
+	}
+	if !find(append(madeUp(600), real.Value)) {
+		t.Error("a known canary hides behind made-up ones")
+	}
+	if !find(append(madeUp(maxSeals-1), other.Value)) || find(append(madeUp(maxSeals), other.Value)) {
+		t.Errorf("not %d values are checked", maxSeals)
 	}
 }

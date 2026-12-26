@@ -232,14 +232,25 @@ func (s *Service) ServeDecoy(w http.ResponseWriter, r *http.Request, d *Decoy, k
 	_, _ = w.Write(body) // #nosec G705 -- template output with sanitised inputs
 }
 
+// maxSeals is how many values of one request are checked for being a canary
+// that the registry does not know. More than a thousand made-up ones fit into
+// the headers, and would use up the time there is to inspect the request.
+const maxSeals = 32
+
 // CheckCanaries scans request text (path, query, headers, inspected body)
 // for canary values. It returns the first issued canary found that is not
 // the client's own: own reports whether a canary was issued to the client
 // presenting it. A client's own canaries never hide one it was not given.
 func (s *Service) CheckCanaries(own func(Canary) bool, parts ...string) (Canary, bool) {
+	seals := 0
 	for _, p := range parts {
 		for _, v := range s.Canaries.Find(p) {
-			if c, ok := s.Canaries.Lookup(v); ok && !own(c) {
+			c, ok := s.Canaries.known(v)
+			if !ok && seals < maxSeals {
+				seals++
+				c, ok = s.Canaries.open(v)
+			}
+			if ok && !own(c) {
 				if c.Sealed {
 					c.Decoy = s.decoyOf(c)
 				}

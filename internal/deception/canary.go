@@ -176,7 +176,8 @@ func (r *Registry) seal(at time.Time, key scoring.Key, decoy string) string {
 	return b32.EncodeToString(raw)[:canaryLen]
 }
 
-// open checks the seal of a canary, and returns what is in it.
+// open checks the seal of a canary, and returns what is in it. It takes two
+// HMACs, so not under the lock, and see maxSeals.
 func (r *Registry) open(value string) (Canary, bool) {
 	raw, err := b32.DecodeString(strings.TrimPrefix(value, r.tag) + "A") // the length has to be possible
 	if err != nil || len(value) != tagLen+canaryLen || len(raw) != sealBytes+7 {
@@ -203,7 +204,8 @@ func (r *Registry) open(value string) (Canary, bool) {
 		age = 0 // the clock of another replica is ahead
 	}
 	c.IssuedAt = time.Unix((now-age)*3600, 0)
-	return c, time.Duration(age)*time.Hour <= r.ttl
+	// It was issued within that hour, so it may be almost an hour younger.
+	return c, time.Duration(age-1)*time.Hour < r.ttl
 }
 
 // derive returns a keyed hash for one purpose.
@@ -231,11 +233,19 @@ func (r *Registry) Own(c Canary, keys []scoring.Key) bool {
 // Lookup returns the canary for value if it was issued and has not
 // expired.
 func (r *Registry) Lookup(value string) (Canary, bool) {
+	if c, ok := r.known(value); ok {
+		return c, true
+	}
+	return r.open(value)
+}
+
+// known returns a canary that the registry has.
+func (r *Registry) known(value string) (Canary, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	el, ok := r.m[value]
 	if !ok {
-		return r.open(value)
+		return Canary{}, false
 	}
 	c := el.Value.(*Canary)
 	if r.now().Sub(c.IssuedAt) > r.ttl {
