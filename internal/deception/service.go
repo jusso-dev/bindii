@@ -240,11 +240,24 @@ func (s *Service) CheckCanaries(own func(Canary) bool, parts ...string) (Canary,
 	for _, p := range parts {
 		for _, v := range s.Canaries.Find(p) {
 			if c, ok := s.Canaries.Lookup(v); ok && !own(c) {
+				if c.Sealed {
+					c.Decoy = s.decoyOf(c)
+				}
 				return c, true
 			}
 		}
 	}
 	return Canary{}, false
+}
+
+// decoyOf returns the path of the decoy that a sealed canary comes from.
+func (s *Service) decoyOf(c Canary) string {
+	for _, d := range s.Decoys() {
+		if s.Canaries.short("decoy", d.Path, decoyBits) == c.decoy {
+			return d.Path
+		}
+	}
+	return "unknown"
 }
 
 // RecordCanaryReuse records a canary presented by a client.
@@ -254,7 +267,11 @@ func (s *Service) RecordCanaryReuse(c Canary, keys []scoring.Key, r *http.Reques
 	cc := c
 	h := Hit{Kind: HitCanaryReuse, Decoy: c.Decoy, Keys: keys, Action: st.HitAction, Duration: st.HitDuration, Canary: &cc, Shadow: shadow,
 		Time: time.Now(), Method: Sanitise(r.Method, 16), Path: Sanitise(r.URL.EscapedPath(), 256), UserAgent: Sanitise(r.UserAgent(), 256)}
-	s.log.Warn("canary reuse", "decoy", c.Decoy, "issued_to", c.IssuedTo.Val, "presented_by", keyVal(keys), "path", h.Path)
+	to := c.IssuedTo.Val
+	if c.Sealed {
+		to = "a client before the last restart, or of another instance"
+	}
+	s.log.Warn("canary reuse", "decoy", c.Decoy, "issued_to", to, "issued_at", c.IssuedAt.UTC().Format(time.RFC3339), "presented_by", keyVal(keys), "path", h.Path)
 	s.emit(h)
 }
 

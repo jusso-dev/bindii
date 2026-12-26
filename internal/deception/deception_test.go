@@ -187,8 +187,8 @@ func TestCanaryRegistryBoundedAndTTL(t *testing.T) {
 	if reg.Len() != 10 {
 		t.Fatalf("len %d", reg.Len())
 	}
-	if _, ok := reg.Lookup(first.Value); ok {
-		t.Fatal("evicted canary still found")
+	if c, ok := reg.Lookup(first.Value); !ok || !c.Sealed {
+		t.Fatalf("evicted canary: %+v, %t; a flood must not make Bindii forget it", c, ok)
 	}
 	c := reg.Issue("/.env", scoring.Key{})
 	now = now.Add(2 * time.Hour)

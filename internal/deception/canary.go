@@ -6,6 +6,8 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base32"
+	"encoding/binary"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +21,13 @@ type Canary struct {
 	Decoy    string
 	IssuedTo scoring.Key
 	IssuedAt time.Time
+
+	// Sealed reports that the registry does not know the canary, but its
+	// value proves that it is one of this deployment: another replica issued
+	// it, or this one did before it was restarted. IssuedTo is not known
+	// then, IssuedAt is to the hour, and of the decoy there is a hash.
+	Sealed        bool
+	client, decoy uint32
 }
 
 // CanaryRegistry issues canaries and recognises them when they come back.
@@ -110,20 +119,22 @@ func (r *Registry) IssueN(decoy string, key scoring.Key, n int) Canary {
 
 var b32 = base32.StdEncoding.WithPadding(base32.NoPadding)
 
-// Issue creates a canary value for decoy issued to key. The value is
-// derived from a per-deployment secret plus randomness, so values are
-// unique per client and per request and reveal nothing.
+// Issue creates a canary value for decoy issued to key. Values are unique per
+// client and per request and reveal nothing to anyone without the secret.
 func (r *Registry) Issue(decoy string, key scoring.Key) Canary {
-	nonce := make([]byte, 16)
-	_, _ = rand.Read(nonce)
-	m := hmac.New(sha256.New, r.secret)
-	m.Write(nonce)
-	m.Write([]byte(decoy))
-	m.Write([]byte(key.Val))
-	raw := strings.ToUpper(b32.EncodeToString(m.Sum(nil)))[:canaryLen]
-	c := Canary{Value: r.tag + raw, Decoy: decoy, IssuedTo: key, IssuedAt: r.now()}
+	c := Canary{Decoy: decoy, IssuedTo: key, IssuedAt: r.now()}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	for range 10 {
+		c.Value = r.tag + r.seal(c.IssuedAt, key, decoy)
+		if _, taken := r.m[c.Value]; !taken {
+			break
+		}
+	}
+	if el, taken := r.m[c.Value]; taken { // the same client, decoy and hour
+		r.lru.MoveToFront(el)
+		return *el.Value.(*Canary)
+	}
 	for r.lru.Len() >= r.max {
 		back := r.lru.Back()
 		delete(r.m, back.Value.(*Canary).Value)
@@ -134,6 +145,89 @@ func (r *Registry) Issue(decoy string, key scoring.Key) Canary {
 	return c
 }
 
+// The random-looking part of a canary has 100 bits: 48 that authenticate the
+// other 52, which are encrypted with a key that depends on the first. Two
+// canaries have nothing in common that shows.
+const (
+	sealBytes  = 6
+	hourBits   = 14 // almost two years; canaries live 90 days at most
+	clientBits = 12
+	decoyBits  = 8
+	randomBits = 18
+)
+
+// seal returns the part of a canary after the marker.
+func (r *Registry) seal(at time.Time, key scoring.Key, decoy string) string {
+	var random [4]byte
+	_, _ = rand.Read(random[:])
+	v := uint64(at.Unix()/3600) & (1<<hourBits - 1) // #nosec G115 -- after 1970
+	v = v<<clientBits | uint64(r.short("client", key.Kind.String()+"|"+key.Val, clientBits))
+	v = v<<decoyBits | uint64(r.short("decoy", decoy, decoyBits))
+	v = v<<randomBits | uint64(binary.BigEndian.Uint32(random[:])>>(32-randomBits))
+	var plain [7]byte // 52 bits, and four that are zero
+	for i, x := len(plain)-1, v<<4; i >= 0; i, x = i-1, x>>8 {
+		plain[i] = byte(x) // #nosec G115 -- the lowest byte
+	}
+	mac := r.derive("seal", plain[:])[:sealBytes]
+	raw := append([]byte(nil), mac...)
+	for i, k := range r.derive("mask", mac)[:len(plain)] {
+		raw = append(raw, plain[i]^k)
+	}
+	return b32.EncodeToString(raw)[:canaryLen]
+}
+
+// open checks the seal of a canary, and returns what is in it.
+func (r *Registry) open(value string) (Canary, bool) {
+	raw, err := b32.DecodeString(strings.TrimPrefix(value, r.tag) + "A") // the length has to be possible
+	if err != nil || len(value) != tagLen+canaryLen || len(raw) != sealBytes+7 {
+		return Canary{}, false
+	}
+	mac, plain := raw[:sealBytes], raw[sealBytes:]
+	for i, k := range r.derive("mask", mac)[:len(plain)] {
+		plain[i] ^= k
+	}
+	plain[len(plain)-1] &= 0xf0
+	if !hmac.Equal(mac, r.derive("seal", plain)[:sealBytes]) {
+		return Canary{}, false
+	}
+	v := uint64(0)
+	for _, b := range plain {
+		v = v<<8 | uint64(b)
+	}
+	v >>= 4 + randomBits
+	c := Canary{Value: value, Sealed: true, decoy: uint32(v & (1<<decoyBits - 1))} // #nosec G115 -- masked
+	c.client = uint32(v >> decoyBits & (1<<clientBits - 1))                        // #nosec G115 -- masked
+	now := r.now().Unix() / 3600
+	age := (now - int64(v>>(decoyBits+clientBits))) & (1<<hourBits - 1) // #nosec G115 -- 14 bits
+	if age == 1<<hourBits-1 {
+		age = 0 // the clock of another replica is ahead
+	}
+	c.IssuedAt = time.Unix((now-age)*3600, 0)
+	return c, time.Duration(age)*time.Hour <= r.ttl
+}
+
+// derive returns a keyed hash for one purpose.
+func (r *Registry) derive(purpose string, data []byte) []byte {
+	m := hmac.New(sha256.New, r.secret)
+	m.Write([]byte("bindii-canary-" + purpose + "\x00"))
+	m.Write(data)
+	return m.Sum(nil)
+}
+
+func (r *Registry) short(purpose, s string, bits int) uint32 {
+	return binary.BigEndian.Uint32(r.derive(purpose, []byte(s))) >> (32 - bits)
+}
+
+// Own reports whether a canary was issued to one of these keys.
+func (r *Registry) Own(c Canary, keys []scoring.Key) bool {
+	return slices.ContainsFunc(keys, func(k scoring.Key) bool {
+		if c.Sealed {
+			return r.short("client", k.Kind.String()+"|"+k.Val, clientBits) == c.client
+		}
+		return k == c.IssuedTo
+	})
+}
+
 // Lookup returns the canary for value if it was issued and has not
 // expired.
 func (r *Registry) Lookup(value string) (Canary, bool) {
@@ -141,7 +235,7 @@ func (r *Registry) Lookup(value string) (Canary, bool) {
 	defer r.mu.Unlock()
 	el, ok := r.m[value]
 	if !ok {
-		return Canary{}, false
+		return r.open(value)
 	}
 	c := el.Value.(*Canary)
 	if r.now().Sub(c.IssuedAt) > r.ttl {

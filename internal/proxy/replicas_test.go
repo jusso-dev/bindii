@@ -52,3 +52,36 @@ func TestReplicasShareChallenges(t *testing.T) {
 		}
 	}
 }
+
+// Someone gets a planted secret from one replica, and tries it at another from
+// another address.
+func TestReplicasRecogniseCanaries(t *testing.T) {
+	up := httptest.NewServer(http.NotFoundHandler())
+	defer up.Close()
+	secret := filepath.Join(t.TempDir(), "shared.key")
+	if err := os.WriteFile(secret, []byte("a secret that all replicas have"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	replica := func() (*Server, string) {
+		cfg := deceptionConfig(t, up.URL, config.ModeEnforce)
+		cfg.Identity.Correlation.SecretFile = secret
+		srv, _ := startServer(t, cfg)
+		return srv, "http://" + srv.Addrs()[0].String()
+	}
+	a, atA := replica()
+	b, atB := replica()
+	var planted []string
+	waitFor(t, func() bool {
+		_, body := getAs(t, atA, "/.env", "203.0.113.21", nil)
+		planted = a.Deception().Svc.Canaries.Find(body)
+		return len(planted) > 0
+	})
+	getAs(t, atB, "/?key="+planted[0], "203.0.113.21", nil) // whose it is
+	if n := b.Deception().Svc.Stats().CanaryReuse; n != 0 {
+		t.Errorf("the client it was issued to counts as another: %d", n)
+	}
+	getAs(t, atB, "/?key="+planted[0], "198.51.100.99", nil)
+	if n := b.Deception().Svc.Stats().CanaryReuse; n != 1 {
+		t.Errorf("reuse at another replica recorded %d times, want once", n)
+	}
+}

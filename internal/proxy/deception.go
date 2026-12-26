@@ -603,7 +603,9 @@ func (s *deceptionStage) Process(_ context.Context, rc *RequestContext) (Action,
 	if len(rc.bodyPrefix) > 0 {
 		parts = append(parts, string(rc.bodyPrefix))
 	}
-	own := func(c deception.Canary) bool { return sameClient(c, keys) }
+	// An attacker paging through the fake MCP cursor it was given is still
+	// the same client, not a new one.
+	own := func(c deception.Canary) bool { return d.Svc.Canaries.Own(c, keys) }
 	if c, ok := d.Svc.CheckCanaries(own, parts...); ok {
 		shadow := d.shadow()
 		if g := d.gate.Load(); g != nil {
@@ -654,18 +656,6 @@ const annotationChallengePassed = "challenge.passed"
 
 // correlationDecisionMax caps decoy decisions made on a correlation key.
 const correlationDecisionMax = time.Hour
-
-// sameClient reports whether a canary was issued to one of the presenting
-// client's own keys (an attacker paging through the fake MCP cursor it was
-// given is still the same client, not a new one).
-func sameClient(c deception.Canary, keys []scoring.Key) bool {
-	for _, k := range keys {
-		if k == c.IssuedTo {
-			return true
-		}
-	}
-	return false
-}
 
 // shadow reports whether new decisions are recorded as shadow decisions.
 func (d *DeceptionService) shadow() bool {
