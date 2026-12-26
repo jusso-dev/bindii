@@ -3,6 +3,7 @@ package scoring
 import (
 	"bytes"
 	"encoding/binary"
+	"slices"
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -66,9 +67,19 @@ func fromMainframe(body []byte, contentType string) []byte {
 	if readable(contentType) || strings.Contains(lowerASCII(contentType), "utf") || strings.HasSuffix(MediaType(contentType), "form-urlencoded") {
 		return body
 	}
-	out := make([]byte, 0, len(body)+len(body)/8)
+	// Most servers do not care about the character set, so it is what the body looks
+	// like that counts. In EBCDIC, letters and digits have the highest bit, and JSON
+	// and XML begin with something else than in ASCII.
+	text := bytes.TrimLeft(body, "\ufeff \t\r\n")
+	if len(text) == 0 || strings.IndexByte("{[\"<-/", text[0]) >= 0 || !slices.ContainsFunc(body, func(c byte) bool { return c >= 0x80 }) {
+		return body
+	}
+	out := make([]byte, 0, 2*len(body)+len(body)/8)
 	for _, c := range body {
 		out = utf8.AppendRune(out, rune(ebcdic[c]))
+	}
+	if text[0] >= ' ' && text[0] < 0x7f { // it could be either
+		out = append(append(out, '\n'), body...)
 	}
 	return out
 }

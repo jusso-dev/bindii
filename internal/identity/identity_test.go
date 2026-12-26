@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -545,5 +546,60 @@ func TestEmbedded(t *testing.T) {
 		if got := resolve("same-origin", "no-cors", dest); got.Part() != "" {
 			t.Errorf("%q: %q", dest, got.Part())
 		}
+	}
+}
+
+// Not everything that a page of another site makes a browser send has a mark that
+// says so.
+func TestEmbeddedWithoutTheMark(t *testing.T) {
+	for name, c := range map[string]struct {
+		header map[string]string
+		want   bool
+	}{
+		"a WebSocket of this site":       {map[string]string{"Upgrade": "websocket", "Origin": "https://shop.example"}, false},
+		"with a port":                    {map[string]string{"Upgrade": "WebSocket", "Origin": "http://SHOP.example"}, false},
+		"a WebSocket of another site":    {map[string]string{"Upgrade": "websocket", "Origin": "https://kittens.example"}, true},
+		"from a frame with a sandbox":    {map[string]string{"Upgrade": "websocket", "Origin": "null"}, true},
+		"a program without an origin":    {map[string]string{"Upgrade": "websocket"}, false},
+		"a WebSocket that says so":       {map[string]string{"Upgrade": "websocket", "Origin": "https://shop.example", "Sec-Fetch-Site": "same-origin"}, false},
+		"a form from another site":       {map[string]string{"Origin": "https://kittens.example"}, false}, // an API that programs of others use
+		"loaded in advance":              {map[string]string{"Sec-Fetch-Site": "none", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document", "Sec-Purpose": "prefetch"}, true},
+		"and shown in advance":           {map[string]string{"Sec-Fetch-Site": "none", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document", "Sec-Purpose": "prefetch;prerender"}, true},
+		"in advance, by the site":        {map[string]string{"Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document", "Sec-Purpose": "prefetch"}, false},
+		"an address that somebody types": {map[string]string{"Sec-Fetch-Site": "none", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document", "Sec-Fetch-User": "?1"}, false},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "https://shop.example/", nil)
+		for k, v := range c.header {
+			req.Header.Set(k, v)
+		}
+		if got := embedded(req); got != c.want {
+			t.Errorf("%s: %t", name, got)
+		}
+	}
+}
+
+// What was decided on a fingerprint applies with the mark, too, and one that
+// everybody has is as popular with it.
+func TestOwnKeyOfEmbedded(t *testing.T) {
+	r := NewResolver(ResolverOptions{TrustedProxies: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}, ForwardedHeaders: []string{"x_forwarded_for"}, IncludeUserAgent: true}, nil,
+		NewCorrelator([]byte("secret"), 24*time.Hour, 3, time.Hour, 100))
+	resolve := func(ip string, embedded bool) Client {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.RemoteAddr = "10.0.0.1:1"
+		req.Header.Set("X-Forwarded-For", ip)
+		if embedded {
+			req.Header.Set("Sec-Fetch-Site", "cross-site")
+		}
+		return r.Resolve(req)
+	}
+	own, marked := resolve("192.0.2.1", false), resolve("192.0.2.1", true)
+	if own.OwnKey != "" || marked.OwnKey != own.CorrelationKey || marked.CorrelationKey == own.CorrelationKey || marked.CommonKey {
+		t.Errorf("own %+v, marked %+v", own, marked)
+	}
+	for i := range 5 {
+		resolve(fmt.Sprintf("192.0.2.%d", i+1), false)
+	}
+	if c := resolve("192.0.2.1", true); !c.CommonKey {
+		t.Error("a browser that everybody has is none with the mark")
 	}
 }

@@ -11,6 +11,8 @@ import (
 
 	"github.com/jusso-dev/bindii/internal/config"
 	"github.com/jusso-dev/bindii/internal/decision"
+	"github.com/jusso-dev/bindii/internal/identity"
+	"github.com/jusso-dev/bindii/internal/scoring"
 )
 
 const chrome = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/%d.0.0.0 Safari/537.36"
@@ -40,6 +42,10 @@ func embeddingServer(t *testing.T) (srv *Server, send func(ip, path string, vers
 				req.Header.Set(name, fetch[i])
 			}
 		}
+		for _, more := range fetch[min(4, len(fetch)):] { // other headers
+			name, value, _ := strings.Cut(more, ": ")
+			req.Header.Set(name, value)
+		}
 		resp, err := c.Do(req)
 		if err != nil {
 			return "", err
@@ -56,7 +62,10 @@ func embeddingServer(t *testing.T) (srv *Server, send func(ip, path string, vers
 func TestPagesOfOthersDoNotGetTheirVisitorsHeld(t *testing.T) {
 	srv, send := embeddingServer(t)
 	picture, frame := []string{"cross-site", "no-cors", "image"}, []string{"cross-site", "navigate", "iframe"}
-	for i, how := range [][]string{picture, frame, {"cross-site", "navigate", "document"}} { // the last one: sent on without a click
+	for i, how := range [][]string{picture, frame, {"cross-site", "navigate", "document"}, // sent on without a click
+		{"none", "navigate", "document", "", "Sec-Purpose: prefetch"},                                    // loaded in advance
+		{"", "", "", "", "Upgrade: websocket", "Connection: Upgrade", "Origin: https://kittens.example"}, // Chromium marks no WebSocket
+	} {
 		for _, ip := range []string{fmt.Sprintf("203.0.113.%d", 10+i), fmt.Sprintf("2001:470:1:%d::1", 10+i)} {
 			_, _ = send(ip, "/.env", 142, how...)
 			_, _ = send(ip, "/.git/config", 142, how...)
@@ -137,4 +146,51 @@ func TestWhoClaimsToBeEmbeddedIsHeld(t *testing.T) {
 		b, err := send("203.0.113.67", "/shop", 100, "cross-site", "no-cors", "image")
 		return err != nil || b != "kettles"
 	})
+}
+
+// Whoever is held for a fingerprint is not let in for claiming that another site
+// is to blame. Feeds and operators name the fingerprint as it is without that.
+func TestClaimIsNoWayOut(t *testing.T) {
+	srv, send := embeddingServer(t)
+	keys := make(chan string, 1)
+	srv.Engine().AddObserver(ObserverFunc(func(rc *RequestContext) {
+		select {
+		case keys <- rc.Client.CorrelationKey:
+		default:
+		}
+	}))
+	picture := []string{"cross-site", "no-cors", "image"}
+	_, _ = send("198.51.100.1", "/shop", 142)
+	key := <-keys
+	for _, d := range []decision.Decision{{Scope: decision.ScopeCorrelation, Value: key}, {Scope: decision.ScopeClient, Value: "198.51.100.3|" + key}, {Scope: decision.ScopeClient, Value: "2001:470:1:9::/64|" + key}} {
+		d.Action, d.Origin, d.CreatedAt, d.ExpiresAt = "block", decision.OriginManual, time.Now(), time.Now().Add(time.Hour)
+		added, err := srv.Deception().DecisionStore().Add(t.Context(), d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ip := "198.51.100.3"
+		if strings.Contains(d.Value, "/64") {
+			ip = "2001:470:1:9::7"
+		}
+		for _, fetch := range [][]string{nil, picture} {
+			if b, _ := send(ip, "/shop", 142, fetch...); b == "kettles" {
+				t.Errorf("%s %s: let in with %v", d.Scope, d.Value, fetch)
+			}
+		}
+		if _, err := srv.Deception().DecisionStore().Delete(t.Context(), added.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	intel := &IntelSet{Correlation: map[string]string{"own": "feed"}, Weight: 10}
+	for _, c := range []struct {
+		client identity.Client
+		want   float64
+	}{
+		{identity.Client{CorrelationKey: "own"}, 30}, {identity.Client{CorrelationKey: "x", OwnKey: "own", Embedded: true}, 30},
+		{identity.Client{CorrelationKey: "x", OwnKey: "own", Embedded: true, CommonKey: true}, 20}, {identity.Client{CorrelationKey: "x"}, 20},
+	} {
+		if got := intel.apply(c.client, scoring.Result{Score: 20}, 40).Score; got != c.want {
+			t.Errorf("%+v scores %.0f with the feed, want %.0f", c.client, got, c.want)
+		}
+	}
 }

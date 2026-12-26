@@ -107,7 +107,7 @@ func (r *Resolver) Resolve(req *http.Request) Client {
 		stackFP = StackFingerprint(req, wireOrder)
 	}
 	c.UserAgent = truncate(req.Header.Get("User-Agent"), MaxUserAgent)
-	c.Embedded = embedded(req.Header)
+	c.Embedded = embedded(req)
 	c.Picture = !c.Embedded && picture(req.Header)
 
 	if r.enricher != nil {
@@ -126,14 +126,17 @@ func (r *Resolver) Resolve(req *http.Request) Client {
 		if o.IncludeAcceptLanguage {
 			lang = normaliseLanguage(req.Header.Get("Accept-Language"))
 		}
-		if c.Embedded {
+		common := false
+		if c.Embedded { // and what is popular without the mark is with it
+			c.OwnKey = r.correlator.Key(c.JA4, c.H2Fingerprint, stackFP, ua, lang)
+			common = r.correlator.ObserveInputs(c.OwnKey, c.JA4+"|"+c.H2Fingerprint+"|"+stackFP+"|"+ua+"|"+lang, c.IP)
 			lang += "|" + Embedded
 		}
 		// The key uses the stack fingerprint, which stays constant for a
 		// client across request types and keep-alive requests, rather than
 		// HeaderFP, which varies per request.
 		c.CorrelationKey = r.correlator.Key(c.JA4, c.H2Fingerprint, stackFP, ua, lang)
-		c.CommonKey = r.correlator.ObserveInputs(c.CorrelationKey, c.JA4+"|"+c.H2Fingerprint+"|"+stackFP+"|"+ua+"|"+lang, c.IP)
+		c.CommonKey = r.correlator.ObserveInputs(c.CorrelationKey, c.JA4+"|"+c.H2Fingerprint+"|"+stackFP+"|"+ua+"|"+lang, c.IP) || common
 	}
 	return c
 }

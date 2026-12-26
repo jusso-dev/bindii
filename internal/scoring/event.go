@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jusso-dev/bindii/internal/identity"
 )
@@ -125,12 +126,36 @@ func (ev *Event) SetHeaders(header http.Header) {
 
 // asciiMade matches names of character sets in which ASCII letters are what they
 // are, or no name at all.
-var asciiMade = regexp.MustCompile(`(?i)utf-?[78]|ascii|8859|latin|125[0-8]$|koi8|euc|jis|932|936|949|950|gb|big5|hz|2022|874|tis|mac|none|default|binary|^\W*$`)
+var asciiMade = regexp.MustCompile(`(?i)utf[-_]?[78]|ascii|8859|latin|125[0-8]$|koi8|euc|jis|932|936|949|950|gb|big5|hz|2022|874|tis|mac|none|default|binary|^\W*$`)
 
-// readable reports whether the text of a body can be read here. Some servers read
-// a form in whatever character set it says, even those of mainframes, in which
-// the names of its fields say nothing to us. No browser sends such a form, so
-// whoever does has something to hide, and all of it may be the password.
+// wideForm matches the character sets with more than one byte for each letter.
+var wideForm = regexp.MustCompile(`(?i)(utf|ucs|unicode)[-_]?(16|32|2|4)`)
+
+// hidesNames reports whether a form that says it is in an unusual character set
+// has a field whose name cannot be read. Some servers read forms in whatever
+// character set they say, even those of mainframes, in which the names say nothing
+// to us. No browser sends such a form, so whoever does has something to hide, and
+// all of it may be the password. Programs that name a character set that does not
+// exist send what others do.
+func hidesNames(form []byte, contentType string) bool {
+	if wideForm.MatchString(contentType) {
+		return len(form) > 0
+	}
+	n := 0
+	for field := range strings.SplitSeq(string(form), "&") {
+		if n++; n > 500 { // nobody reads so many
+			return true
+		}
+		name, _, _ := strings.Cut(field, "=")
+		if name, err := url.QueryUnescape(name); err == nil && name != "" && !utf8.ValidString(name) && !strings.ContainsAny(lowerASCII(name), "abcdefghijklmnopqrstuvwxyz") {
+			return true
+		}
+	}
+	return false
+}
+
+// readable reports whether the text of a body can be read here, by what the
+// content type says about it.
 func readable(contentType string) bool {
 	text := lowerASCII(contentType[:min(len(contentType), 256)])
 	for {
@@ -424,7 +449,7 @@ func (ev *Event) SetText(rawPath, rawQuery string, body []byte) {
 	}
 	object := newObjectID(ev.Path, ev.RawPath)
 	ev.PayloadSig, ev.PayloadHash, ev.credentials = payload(ev.Path, pathParams(rawPath), rawQuery, body, ev.basic, ev.ContentType, ev.boundary, &object)
-	if ev.unreadable && ev.isForm() && len(body) > 0 {
+	if ev.unreadable && ev.isForm() && hidesNames(body, ev.fullType) {
 		h := hash32(string(body))
 		ev.credentials = credentials{all: uint64(h), password: h, users: [maxUsers]uint32{1}}
 		ev.passwordField = true

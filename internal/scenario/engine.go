@@ -901,10 +901,12 @@ func (g *group) host(s *Scenario, a netip.Addr, now time.Time) netip.Prefix {
 }
 
 // part returns which part of a host's requests a match is for. What pages of other
-// sites make a browser send counts apart anyway. A picture on a page of this one is
-// a request like others, except where a single one is enough for a decision.
+// sites make a browser send counts apart if the scenario counts by address or
+// fingerprint. A picture on a page of this one is a request like others, except
+// where a single one is enough for a decision.
 func part(s *Scenario, ev *scoring.Event) string {
-	if ev.Client.Embedded || s.Type == TypeTrigger {
+	apart := s.GroupBy == "" || s.GroupBy == "evt.Client.IP" || s.GroupBy == "evt.Client.CorrelationKey"
+	if s.Type == TypeTrigger || ev.Client.Embedded && apart {
 		return ev.Client.Part()
 	}
 	return ""

@@ -3,8 +3,11 @@ package scenario
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/jusso-dev/bindii/internal/identity"
 )
 
 const perAddressYAML = `
@@ -89,5 +92,24 @@ func TestNewAddressAndBrowserEachTime(t *testing.T) {
 	one, many := first("2001:470:7:7::1", word, stay), first("2001:470:7:7::1", word, move)
 	if one == 0 || many != one {
 		t.Errorf("held after %d requests from one address, and after %d from as many of a /64", one, many)
+	}
+}
+
+// A decision by address is for some of its requests only if nothing else counted.
+// A scenario that counts sessions has others among them.
+func TestPartOfAnAddress(t *testing.T) {
+	for groupby, want := range map[string]string{"evt.Client.IP": identity.Embedded, "evt.Client.CorrelationKey": identity.Embedded, "evt.SessionKey": ""} {
+		e := engineWith(t, mustParse(t, strings.Replace(perAddressYAML, "distinct:", "groupby: "+groupby+"\ndistinct:", 1)))
+		var got []string
+		for i := range 5 {
+			x := ev("203.0.113.9", time.Duration(i)*time.Second, fmt.Sprintf("/x%c", 'a'+i), 404)
+			x.SessionKey, x.Client.Embedded = "s", groupby != "evt.SessionKey" || i == 4
+			for _, m := range run(e, x) {
+				got = append(got, m.Part)
+			}
+		}
+		if len(got) != 1 || got[0] != want {
+			t.Errorf("%s: %q, want %q", groupby, got, want)
+		}
 	}
 }

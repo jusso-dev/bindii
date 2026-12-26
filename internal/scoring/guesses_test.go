@@ -528,3 +528,43 @@ func TestFormsNobodyCanRead(t *testing.T) {
 		}
 	}
 }
+
+// Programs name character sets that do not exist. What they send can be read.
+func TestFormsWithAWrongCharset(t *testing.T) {
+	for _, form := range []string{"q=kettle", "q=%E6%97%A9&page=2", "%E5%90%8D=%E6%97%A9", "search%5Bq%5D=tea", "a%20b=1"} {
+		for _, name := range []string{"undefined", "utf_8", "ansi", "cp437", "ibm037"} {
+			ev := req(client("203.0.113.9", "x"), "POST", "/search", "", "", 200)
+			ev.ContentType = asForm
+			ev.SetHeaders(http.Header{"Content-Type": {asForm + "; charset=" + name}})
+			if ev.SetText("/search", "", []byte(form)); ev.Credentials {
+				t.Errorf("%q in %s is a password", form, name)
+			}
+		}
+	}
+}
+
+func TestFormWithTooManyNamesToRead(t *testing.T) {
+	ev := req(client("203.0.113.9", "x"), "POST", "/login", "", "", 200)
+	ev.ContentType = asForm
+	ev.SetHeaders(http.Header{"Content-Type": {asForm + "; charset=ibm037"}})
+	if ev.SetText("/login", "", []byte(strings.Repeat("&", 1000)+"%A4=%81&%97=%82")); !ev.Credentials {
+		t.Error("the names after the thousandth field are hidden")
+	}
+}
+
+// The session of somebody who is signed in says nothing about what pages of other
+// sites make the browser send, with the cookie if that is allowed.
+func TestSessionOfEmbedded(t *testing.T) {
+	s := newSim(t)
+	own := client("203.0.113.9", "x")
+	other := client("203.0.113.9", "y")
+	other.Embedded = true
+	lure := req(other, "GET", "/.env", "", "", 200)
+	lure.Decoy, lure.ByBindii, lure.SessionKey = true, true, "s"
+	s.step(lure, time.Second)
+	ev := req(own, "GET", "/", "", "", 200)
+	ev.SessionKey = "s"
+	if r := s.step(ev, time.Second); r.Score > 0 {
+		t.Errorf("%+v", r)
+	}
+}

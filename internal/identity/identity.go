@@ -5,6 +5,7 @@ package identity
 import (
 	"net/http"
 	"net/netip"
+	"strings"
 )
 
 // Client is the resolved identity of the party sending a request. Fields
@@ -31,6 +32,9 @@ type Client struct {
 	// Embedded reports a request that a page of another site has made the
 	// browser send, without a click. Whoever is behind it does not know.
 	Embedded bool
+	// OwnKey is the correlation key without that. What was decided on it applies all
+	// the same, because anybody can claim the other.
+	OwnKey string
 	// Picture reports a request for a picture, a sound or a video on a page of this
 	// site. Where people write for others, that can be any address they like.
 	Picture bool
@@ -70,9 +74,20 @@ func picture(h http.Header) bool {
 // without a click. Browsers say so, and pages cannot change that. Anybody else can
 // claim it, so it is no excuse: it only makes another client of the same address,
 // that all such requests belong to.
-func embedded(h http.Header) bool {
-	return h.Get("Sec-Fetch-Site") == "cross-site" &&
-		(h.Get("Sec-Fetch-Mode") != "navigate" || h.Get("Sec-Fetch-Dest") != "document" || h.Get("Sec-Fetch-User") != "?1")
+func embedded(r *http.Request) bool {
+	h := r.Header
+	opened := h.Get("Sec-Fetch-Mode") == "navigate" && h.Get("Sec-Fetch-Dest") == "document" && h.Get("Sec-Fetch-User") == "?1"
+	switch h.Get("Sec-Fetch-Site") {
+	case "cross-site":
+		return !opened
+	case "none": // Chromium says so for what a page of another site has it load in advance
+		return !opened && strings.HasPrefix(h.Get("Sec-Purpose"), "prefetch")
+	case "": // and for a WebSocket only where the page is from, or null for a frame with a sandbox
+		origin := h.Get("Origin")
+		_, from, _ := strings.Cut(origin, "://")
+		return origin != "" && strings.EqualFold(h.Get("Upgrade"), "websocket") && !strings.EqualFold(from, r.Host)
+	}
+	return false
 }
 
 // IP source values.

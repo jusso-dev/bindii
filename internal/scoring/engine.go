@@ -13,6 +13,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/jusso-dev/bindii/internal/identity"
 )
 
 // Weights are the points each detector contributes at full strength.
@@ -276,7 +278,9 @@ func (e *Engine) keysFor(ev *Event, s *Settings) []Key {
 		case KeyCorrelation:
 			v = ev.Client.CorrelationKey
 		case KeySession:
-			v = ev.SessionKey
+			if v = ev.SessionKey; v != "" && ev.Client.Embedded {
+				v += "|" + identity.Embedded // the user of the session does not know of it
+			}
 		case KeyPrefix:
 			if ev.Client.Prefix.IsValid() {
 				v = ev.Client.Prefix.String()

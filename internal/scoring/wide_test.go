@@ -81,6 +81,18 @@ func TestTextOfMainframes(t *testing.T) {
 			t.Errorf("%s: %q", contentType, got)
 		}
 	}
+	// Most servers do not care about the name, so it must not hide anything.
+	for _, body := range []string{`{"p":"kettle"}`, "\n [1]", `"kettle"`, "<a/>", "--b\r\n", "/* tea */ {}", "\ufeff{}", "query { kettles }", "p: kettle", "42", ""} {
+		for _, name := range []string{"ibm037", "undefined", "utf_8", "x"} {
+			if got := string(Text([]byte(body), "application/json; charset="+name)); got != body {
+				t.Errorf("%q, %s: %q", body, name, got)
+			}
+		}
+	}
+	// What can be read either way is read both ways.
+	if got := string(Text([]byte("query { früh kettle }"), "text/plain; charset=ibm037")); !strings.Contains(got, "kettle") {
+		t.Errorf("%q", got)
+	}
 	for i, c := range "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" {
 		if n := strings.IndexByte(ebcdic, byte(c)); n < 0x81 || n > 0xf9 { // #nosec G115 -- ASCII
 			t.Errorf("%d: %c is at %x", i, c, n)
@@ -102,10 +114,11 @@ func FuzzText(f *testing.F) {
 		if string(body) != before {
 			t.Error("the body itself was changed")
 		}
-		if len(out) > 2*len(body)+8 {
+		if len(out) > 3*len(body)+8 {
 			t.Errorf("%d bytes became %d", len(body), len(out))
 		}
-		if string(out) != before && !utf8.Valid(out) {
+		read, _ := bytes.CutSuffix(out, append([]byte("\n"), body...)) // read both ways
+		if string(out) != before && !utf8.Valid(read) {
 			t.Errorf("%q", out)
 		}
 	})

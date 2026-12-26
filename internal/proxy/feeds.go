@@ -40,7 +40,9 @@ func (s *IntelSet) apply(c identity.Client, res scoring.Result, challenge float6
 	src, ok := s.JA4[c.JA4]
 	kind := "ja4"
 	if !ok && c.CorrelationKey != "" && !c.CommonKey {
-		src, ok = s.Correlation[c.CorrelationKey]
+		if src, ok = s.Correlation[c.CorrelationKey]; !ok && c.OwnKey != "" {
+			src, ok = s.Correlation[c.OwnKey]
+		}
 		kind = "correlation"
 	}
 	if !ok || s.Shadow[src] {

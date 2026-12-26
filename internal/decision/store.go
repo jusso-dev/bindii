@@ -885,11 +885,13 @@ func (s *Store) Match(c identity.Client, session string, now time.Time, skip Ski
 			}
 		}
 	}
-	if c.CorrelationKey != "" && !c.CommonKey {
-		consider(s.byValue[scopeValue{ScopeCorrelation, c.CorrelationKey}])
-	}
-	if len(s.hosts) > 0 && ip.IsValid() && c.CorrelationKey != "" {
-		consider(s.byValue[scopeValue{ScopeClient, ClientValue(ip, c.CorrelationKey)}])
+	for _, key := range [...]string{c.CorrelationKey, c.OwnKey} {
+		if key != "" && !c.CommonKey {
+			consider(s.byValue[scopeValue{ScopeCorrelation, key}])
+		}
+		if key != "" && len(s.hosts) > 0 && ip.IsValid() {
+			consider(s.byValue[scopeValue{ScopeClient, ClientValue(ip, key)}])
+		}
 	}
 	if part := c.Part(); part != "" && len(s.hosts) > 0 && ip.IsValid() {
 		consider(s.byValue[scopeValue{ScopeClient, ClientValue(ip, part)}])

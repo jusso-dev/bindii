@@ -105,7 +105,11 @@ function clientName(d) {
     case "correlation": return "Fingerprint " + d.value;
     case "ja4": return "JA4 " + d.value;
     case "session": return "Session " + d.value;
-    case "client": { const [ip, key] = String(d.value).split("|"); return ip + " with fingerprint " + key; }
+    case "client": {
+      const [ip, key] = String(d.value).split("|");
+      const part = { embedded: ", what pages of other sites have it send", pictures: ", pictures only" }[key];
+      return ip + (part || " with fingerprint " + key);
+    }
   }
   return d.value;
 }
