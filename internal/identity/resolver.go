@@ -78,8 +78,12 @@ func (r *Resolver) Resolve(req *http.Request) Client {
 	}
 	c.IP, c.IPSource = ClientIPFrom(peer, peerSrc, req.Header, o.TrustedProxies, o.ForwardedHeaders)
 
+	// What was captured from the connection of a proxy that forwards requests
+	// is about the proxy: its handshake, and the headers of whoever was the
+	// first on a connection that it keeps for everyone.
+	own := c.IPSource != SourceXForwardedFor && c.IPSource != SourceForwarded
 	var wireOrder []string
-	if hasCI {
+	if hasCI && own {
 		c.JA4 = ci.JA4()
 		c.H2Fingerprint = ci.H2Fingerprint()
 		wireOrder = ci.HeaderOrder()
@@ -90,7 +94,8 @@ func (r *Resolver) Resolve(req *http.Request) Client {
 	if o.JA4Header != "" {
 		// A trusted load balancer's header is authoritative: when the LB
 		// re-encrypts to Bindii, the locally captured JA4 is the LB's own
-		// handshake, not the client's.
+		// handshake, not the client's, also if it does not say for whom the
+		// request is.
 		if v := req.Header.Get(o.JA4Header); v != "" && inPrefixes(tcpPeer, o.TrustedProxies) && ValidJA4(v) {
 			c.JA4 = v
 			c.JA4Raw = ""

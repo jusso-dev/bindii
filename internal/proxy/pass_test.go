@@ -1,0 +1,217 @@
+package proxy
+
+import (
+	"bufio"
+	"crypto/tls"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jusso-dev/bindii/internal/config"
+	"github.com/jusso-dev/bindii/internal/decision"
+)
+
+// passServer has an application behind it, and a challenge for an address.
+func passServer(t *testing.T, ip string, change func(*config.Config)) (*Server, *clientRecorder) {
+	t.Helper()
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "app") }))
+	t.Cleanup(up.Close)
+	cfg := identityConfig(t, up.URL)
+	cfg.Mode = config.ModeEnforce
+	cfg.Scoring.Enabled = false
+	cfg.Challenge.Difficulty = 8
+	change(&cfg)
+	srv, rec := startServer(t, cfg)
+	if _, err := srv.Deception().DecisionStore().Add(t.Context(), decision.Decision{Scope: decision.ScopeIP, Value: ip, Action: "challenge",
+		Origin: decision.OriginManual, ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	return srv, rec
+}
+
+var nonceField = regexp.MustCompile(`name="nonce" value="([^"]+)"`)
+
+// solution is the form that the page posts for a visitor.
+func solution(t *testing.T, page string) string {
+	t.Helper()
+	m := nonceField.FindStringSubmatch(page)
+	if m == nil {
+		t.Fatalf("no challenge in %.200q", page)
+	}
+	return url.Values{"nonce": {m[1]}, "counter": {solve(m[1], 8)}, "return": {"/"}}.Encode()
+}
+
+// wire is one HTTP/1.1 connection, with headers in the order they are given.
+type wire struct {
+	t *testing.T
+	c net.Conn
+	r *bufio.Reader
+}
+
+func dialWire(t *testing.T, addr string) *wire {
+	t.Helper()
+	c, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	return &wire{t, c, bufio.NewReader(c)}
+}
+
+func (w *wire) send(line, headers, body string) (*http.Response, string) {
+	w.t.Helper()
+	_ = w.c.SetDeadline(time.Now().Add(10 * time.Second))
+	if body != "" {
+		headers += fmt.Sprintf("Content-Type: application/x-www-form-urlencoded\nContent-Length: %d\n", len(body))
+	}
+	_, _ = io.WriteString(w.c, line+" HTTP/1.1\r\nHost: shop.example\r\n"+strings.ReplaceAll(headers, "\n", "\r\n")+"\r\n"+body)
+	resp, err := http.ReadResponse(w.r, nil)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return resp, string(b)
+}
+
+const (
+	chromeUA  = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36"
+	chromeH1  = "Connection: keep-alive\nUser-Agent: " + chromeUA + "\nAccept: text/html\nAccept-Encoding: gzip\nAccept-Language: en-AU\n"
+	firefoxH1 = "User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:146.0) Gecko/20100101 Firefox/146.0\nAccept: text/html\nAccept-Language: en-AU\nAccept-Encoding: gzip\nConnection: keep-alive\n"
+)
+
+// A browser has several connections. The ones it opens after the challenge
+// begin with a request that has a cookie, the pass.
+func TestPassHoldsOnANewConnection(t *testing.T) {
+	srv, _ := passServer(t, "127.0.0.1", func(*config.Config) {})
+	addr := srv.Addrs()[0].String()
+	first := dialWire(t, addr)
+	_, page := first.send("GET /", chromeH1, "")
+	resp, _ := first.send("POST "+challengePath, chromeH1, solution(t, page))
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("solution: %d", resp.StatusCode)
+	}
+	cookie := "Cookie: " + strings.SplitN(resp.Header.Get("Set-Cookie"), ";", 2)[0] + "\n"
+	for name, w := range map[string]*wire{"first connection": first, "second connection": dialWire(t, addr)} {
+		if resp, body := w.send("GET /", chromeH1+cookie, ""); body != "app" {
+			t.Errorf("%s: %d %.60q", name, resp.StatusCode, body)
+		}
+	}
+	if resp, _ := dialWire(t, addr).send("GET /", "User-Agent: python-requests/2.32\nAccept: */*\n"+cookie, ""); resp.StatusCode != http.StatusForbidden {
+		t.Errorf("the pass is good for a script: %d", resp.StatusCode)
+	}
+}
+
+// A load balancer keeps connections and sends the requests of any visitor on
+// any of them. What the first request on one looked like, or how the load
+// balancer does TLS, says nothing about the others.
+func TestVisitorsShareTheConnectionsOfALoadBalancer(t *testing.T) {
+	srv, rec := passServer(t, "203.0.113.9", func(c *config.Config) { c.Server.TrustedProxies = []string{"127.0.0.1"} })
+	addr := srv.Addrs()[0].String()
+	from := func(ip string) string { return "X-Forwarded-For: " + ip + "\n" }
+	var conns []*wire
+	for i, first := range []string{chromeH1, firefoxH1, "Accept: */*\nUser-Agent: curl/8.17\n", "Cookie: a=b\n" + firefoxH1} {
+		w := dialWire(t, addr)
+		w.send("GET /", first+from(fmt.Sprintf("198.51.100.%d", i+1)), "")
+		conns = append(conns, w)
+	}
+	_, page := conns[0].send("GET /", chromeH1+from("203.0.113.9"), "")
+	resp, _ := conns[1].send("POST "+challengePath, chromeH1+from("203.0.113.9"), solution(t, page))
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Errorf("solution on another connection: %d", resp.StatusCode)
+	}
+	cookie := "Cookie: " + strings.SplitN(resp.Header.Get("Set-Cookie"), ";", 2)[0] + "\n"
+	keys := map[string]bool{}
+	for i, w := range conns {
+		n := rec.count()
+		if resp, body := w.send("GET /", chromeH1+cookie+from("203.0.113.9"), ""); body != "app" {
+			t.Errorf("connection %d: %d %.60q", i+1, resp.StatusCode, body)
+		}
+		c := rec.after(t, n)
+		keys[c.CorrelationKey] = true
+	}
+	if len(keys) != 1 {
+		t.Errorf("one visitor has %d correlation keys, depending on the connection", len(keys))
+	}
+}
+
+// Behind a load balancer that encrypts again, the TLS handshake is its own.
+func TestHandshakeOfALoadBalancerIsNobodys(t *testing.T) {
+	for _, header := range []string{"", "X-JA4"} {
+		srv, rec := passServer(t, "203.0.113.9", func(c *config.Config) {
+			c.Server.TrustedProxies = []string{"127.0.0.1"}
+			c.Identity.JA4Header = header
+		})
+		const real = "t13d1516h2_8daaf6152771_02713d6af862"
+		lb := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, ForceAttemptHTTP2: true}} // #nosec G402 -- test
+		req, _ := http.NewRequest(http.MethodGet, "https://"+srv.Addrs()[1].String()+"/", nil)
+		req.Header.Set("X-Forwarded-For", "198.51.100.1")
+		req.Header.Set("X-JA4", real)
+		n := rec.count()
+		resp, err := lb.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		want := map[string]string{"": "", "X-JA4": real}[header]
+		if c := rec.after(t, n); c.JA4 != want || c.H2Fingerprint != "" || c.IP.String() != "198.51.100.1" {
+			t.Errorf("header %q: JA4 %q, HTTP/2 %q", header, c.JA4, c.H2Fingerprint)
+		}
+	}
+}
+
+// A browser opens a WebSocket on a connection of its own, which it does not
+// offer HTTP/2 on. Its handshake has another JA4.
+func TestPassHoldsForAWebSocket(t *testing.T) {
+	srv, _ := passServer(t, "127.0.0.1", func(*config.Config) {})
+	base := "https://" + srv.Addrs()[1].String()
+	client := func(c *tls.Config) *http.Client {
+		c.InsecureSkipVerify = true
+		return &http.Client{Transport: &http.Transport{TLSClientConfig: c, ForceAttemptHTTP2: c.NextProtos == nil},
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	}
+	page := client(&tls.Config{}) // #nosec G402 -- test
+	do := func(c *http.Client, method, path, body, cookie string) (*http.Response, string) {
+		t.Helper()
+		req, _ := http.NewRequest(method, base+path, strings.NewReader(body))
+		req.Header.Set("User-Agent", chromeUA)
+		if body != "" {
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		}
+		if cookie != "" {
+			req.Header.Set("Cookie", cookie)
+		}
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		b, _ := io.ReadAll(resp.Body)
+		return resp, string(b)
+	}
+	resp, body := do(page, http.MethodGet, "/", "", "")
+	if resp.ProtoMajor != 2 {
+		t.Fatalf("the page came over %s", resp.Proto)
+	}
+	resp, _ = do(page, http.MethodPost, challengePath, solution(t, body), "")
+	cookie := strings.SplitN(resp.Header.Get("Set-Cookie"), ";", 2)[0]
+	socket := client(&tls.Config{NextProtos: []string{"http/1.1"}})                                                                  // #nosec G402 -- test
+	script := client(&tls.Config{MaxVersion: tls.VersionTLS12, CipherSuites: []uint16{tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384}}) // #nosec G402 -- test
+	for name, c := range map[string]struct {
+		client *http.Client
+		want   string
+	}{"page": {page, "app"}, "WebSocket": {socket, "app"}, "script that has copied the user agent and the cookie": {script, ""}} {
+		if _, body := do(c.client, http.MethodGet, "/", "", cookie); (body == "app") != (c.want == "app") {
+			t.Errorf("%s: %.60q", name, body)
+		}
+	}
+}

@@ -221,8 +221,10 @@ func TestPassOutlivesPopularity(t *testing.T) {
 		if ch.Passed(r, client("203.0.113.61", "k1", common)) {
 			t.Errorf("common %t: the pass is good for another address", common)
 		}
-		if !common && ch.Passed(r, client("203.0.113.60", "k2", false)) {
-			t.Error("the pass is good for another fingerprint")
+		script := client("203.0.113.60", "k1", common)
+		script.UserAgent = "python-requests/2.32"
+		if ch.Passed(r, script) {
+			t.Error("the pass is good for a script at the same address")
 		}
 	}
 }

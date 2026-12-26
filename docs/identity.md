@@ -28,7 +28,9 @@ Fingerprints can be forged with tools such as uTLS. Bindii treats them as correl
 
 Capture happens in a listener wrapper that records the first bytes of each TLS connection while passing them through unchanged. Recording stops once the ClientHello is complete; it is parsed straight away and the bytes are released, unless `identity.debug_capture` is on, which also exposes `JA4Raw`. Parsing errors produce an empty fingerprint and never affect the connection.
 
-For plain HTTP, `JA4` is empty. Behind a TLS-terminating load balancer, set `identity.ja4_header` (for example `X-JA4`): the header is accepted only when the immediate TCP peer is a trusted proxy and the value is syntactically valid JA4, and it then takes precedence over the locally captured JA4 (which would be the load balancer's own handshake if it re-encrypts). The header is stripped from every request before forwarding, including requests that skip inspection.
+For plain HTTP, `JA4` is empty. If the client's address comes from a forwarding header, everything that belongs to the connection (its handshake, the HTTP/2 preface and the order of headers) is that of the proxy, which sends the requests of many clients on it. Bindii uses none of it then.
+
+Behind a TLS-terminating load balancer, set `identity.ja4_header` (for example `X-JA4`): the header is accepted only when the immediate TCP peer is a trusted proxy and the value is syntactically valid JA4, and it then takes precedence over the locally captured JA4. The header is stripped from every request before forwarding, including requests that skip inspection.
 
 JA4 is BSD 3-Clause licensed; see [licensing.md](licensing.md).
 
@@ -43,9 +45,9 @@ Capture above `crypto/tls` relies on `net/http` (Go 1.27 and later) detecting TL
 `HeaderFP` is the first 12 hex characters of SHA-256 over the HTTP version and the header names (never values):
 
 - **HTTP/1.x:** names in wire order, taken from the raw request head of the first request on each connection. Go canonicalises header names into a map that does not preserve order, so the order is read from the captured bytes. Only the first request head on each connection is captured; every request on the connection uses that order (later requests are not re-sniffed).
-- **HTTP/2, and HTTP/1.x where the head was not captured (for example in middleware mode):** the sorted set of header names (presence only), because order is not available. For HTTP/2 the pseudo-header order is covered by `H2Fingerprint`.
+- **HTTP/2, and HTTP/1.x where the head was not captured (for example in middleware mode, or behind a proxy that forwards requests):** the sorted set of header names (presence only), because order is not available. For HTTP/2 the pseudo-header order is covered by `H2Fingerprint`.
 
-`HeaderFP` varies with request type (a page, a fetch and an image carry different headers), so it is a per-request signal for logs and detectors and is **not** used in the correlation key. The key uses a stack fingerprint instead: the HTTP major version plus the relative wire order of a fixed core set (`host`, `connection`, `accept`, `accept-encoding`, `accept-language`, `user-agent`, `cookie`) from the connection's captured request. Where wire order is unavailable (HTTP/2, middleware) it is just the version, and the key is driven by JA4, the HTTP/2 fingerprint, user agent and language.
+`HeaderFP` varies with request type (a page, a fetch and an image carry different headers), so it is a per-request signal for logs and detectors and is **not** used in the correlation key. The key uses a stack fingerprint instead: the HTTP major version plus the relative wire order of a fixed core set (`host`, `connection`, `accept`, `accept-encoding`, `accept-language`, `user-agent`) from the connection's captured request. Where wire order is unavailable (HTTP/2, behind a proxy, middleware) it is just the version, and the key is driven by JA4, the HTTP/2 fingerprint, user agent and language.
 
 This is Bindii's own format. It is not JA4H.
 

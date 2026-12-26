@@ -85,16 +85,17 @@ func HeaderFingerprint(r *http.Request, wireOrder []string) string {
 
 // stackHeaders is a fixed set of headers that browsers and HTTP libraries
 // send on most requests. Their relative order reflects the client's HTTP
-// stack rather than the request type.
+// stack rather than the request type. Cookies are not among them: whether
+// there is one depends on what the site has set before.
 var stackHeaders = map[string]bool{
 	"host": true, "connection": true, "accept": true, "accept-encoding": true,
-	"accept-language": true, "user-agent": true, "cookie": true,
+	"accept-language": true, "user-agent": true,
 }
 
 // StackFingerprint returns a header signal that stays constant for a client
 // across request types: the HTTP major version plus the relative wire order
 // of the stackHeaders it sends on the connection's captured request. Where
-// wire order is not available (HTTP/2, embedded middleware), only the
+// wire order is not available (HTTP/2, behind a proxy, embedded middleware), only the
 // version is used, so the key is driven by JA4, the HTTP/2 fingerprint,
 // user agent and language. It feeds the correlation key; HeaderFP remains
 // the per-request fingerprint for logs and detectors.

@@ -79,9 +79,9 @@ challenge:
 
 The challenge page is served with status 403 and is fully self-contained: no third-party CAPTCHA, no external resources, and a strict Content Security Policy that allows only its own inline script, by hash. It works like this:
 
-1. The page carries a nonce signed with the deployment secret and bound to the client's IP and correlation key, valid for five minutes.
+1. The page carries a nonce signed with the deployment secret and bound to the client (see 3), valid for five minutes.
 2. The browser's JavaScript finds a counter whose SHA-256 over the nonce and counter has the configured number of leading zero bits. At the default 16 bits that is about 65,000 hashes, well under a second, and the page submits itself. Browsers offer their own SHA-256 only on pages that come over HTTPS; on others the page computes it in JavaScript, which takes a little longer.
-3. Bindii verifies the solution without any stored state and sets a pass cookie (HttpOnly, SameSite=Lax, and Secure over HTTPS) bound to the same client.
+3. Bindii verifies the solution without any stored state and sets a pass cookie (HttpOnly, SameSite=Lax, and Secure over HTTPS) bound to the same client: its address (an IPv6 host's /64), and the TLS ciphers it offers or, without TLS, the kind and version of its browser. All connections of a browser have these in common, also the one for a WebSocket.
 4. The browser returns to the original page. Only same-site relative paths are accepted as return targets.
 
 A valid pass lets the client through challenge decisions for `pass_duration`. Tarpit and block decisions still apply: when a client with a pass matches both a challenge and a block, the block is enforced.

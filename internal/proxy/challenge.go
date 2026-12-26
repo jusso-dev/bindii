@@ -67,29 +67,22 @@ func (c *Challenger) Apply(cfg *config.Config) {
 	c.settings.Store(&challengeSettings{difficulty: cfg.Challenge.Difficulty, pass: cfg.Challenge.PassDuration.D(), cookie: cfg.Challenge.CookieName})
 }
 
-// binding ties nonces and passes to the client: its IP and, when it is
-// distinctive, its correlation key.
+// binding ties nonces and passes to the client, by what is the same on all its
+// connections: the address, or an IPv6 host's /64, and the ciphers it offers
+// or, without TLS, the kind of browser. The correlation key will not do. A
+// browser opens a WebSocket on a connection without HTTP/2, which gives it
+// another JA4 and so another key.
 func binding(cl identity.Client) string {
-	b := cl.IP.String()
-	if cl.CorrelationKey != "" && !cl.CommonKey {
-		b += "|" + cl.CorrelationKey
+	browser := identity.NormaliseUserAgent(cl.UserAgent)
+	if a, b, ok := strings.Cut(cl.JA4, "_"); ok && a != "" { // extensions follow, which depend on the protocols offered
+		browser, _, _ = strings.Cut(b, "_")
 	}
-	return b
+	return identity.HostNet(cl.IP).String() + "|" + browser
 }
 
-// boundTo reports whether sig is a MAC of parts for the client. Its
-// correlation key may have become common since, or stopped being it, so both
-// bindings will do: the one without the key is only given to clients whose
-// key is common, or who have none.
+// boundTo reports whether sig is a MAC of parts for the client.
 func (c *Challenger) boundTo(cl identity.Client, sig string, parts ...string) bool {
-	alone, keyed := cl, cl
-	alone.CorrelationKey, keyed.CommonKey = "", false
-	for _, b := range []string{binding(keyed), binding(alone)} {
-		if hmac.Equal([]byte(sig), []byte(c.mac(append(parts[:len(parts):len(parts)], b)...))) {
-			return true
-		}
-	}
-	return false
+	return hmac.Equal([]byte(sig), []byte(c.mac(append(parts[:len(parts):len(parts)], binding(cl))...)))
 }
 
 func (c *Challenger) mac(parts ...string) string {
