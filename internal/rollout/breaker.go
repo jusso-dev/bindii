@@ -245,7 +245,7 @@ func (b *Breaker) RecordStaged(scenario string) {
 // staged, over all requests). It is judged as the live breaker would have
 // judged it: since since by the thresholds of a post-update spike, and over
 // the last window by the ordinary ones, or a spike late in a long trial would
-// disappear in the average.
+// disappear in the average. It is not blamed for what live content does.
 func (b *Breaker) StagedClean(names []string, since time.Time) (bool, string) {
 	set := make(map[string]bool, len(names))
 	for _, n := range names {
@@ -270,6 +270,11 @@ func (b *Breaker) StagedClean(names []string, since time.Time) (bool, string) {
 		total, would, _ := b.sum(span.from, now, nil)
 		staged := b.sumStaged(span.from, now, set)
 		if total < uint64(max(s.MinRequests, 1)) || staged == 0 {
+			continue
+		}
+		// What is live is to blame if it crosses the thresholds by itself, or
+		// makes up nearly all of what does.
+		if bad, _ := abnormal(float64(would)/float64(total), r, s, span.factor); bad || float64(would) > s.ScenarioShare*float64(would+staged) {
 			continue
 		}
 		if bad, why := abnormal(float64(would+staged)/float64(total), r, s, span.factor); bad {

@@ -958,3 +958,62 @@ func TestStagedSpikeLateInTheTrial(t *testing.T) {
 		}
 	}
 }
+
+// While an attack is blocked by what is live, a version on trial that matches
+// next to nothing must not be blamed for it: the attacker could keep a feed
+// that lists them from ever being used.
+func TestStagedFeedSurvivesABurstOfLiveBlocks(t *testing.T) {
+	clock := &fakeClock{t: time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)}
+	b := breakerFor(clock)
+	since := clock.now()
+	for end := since.Add(12 * time.Hour); clock.now().Before(end); clock.add(bucketWidth) {
+		for range 100 {
+			b.Record(false, "")
+		}
+	}
+	b.RecordStaged("feed/new@staged")
+	for end := clock.now().Add(b.Window()); clock.now().Before(end); clock.add(bucketWidth) {
+		for i := range 100 {
+			b.Record(i < 10, "bindii/behaviour-score")
+		}
+		if ok, why := b.StagedClean([]string{"feed/new@staged"}, since); !ok {
+			t.Fatalf("rejected for one match after %s: %s", clock.now().Sub(since), why)
+		}
+	}
+}
+
+// The judge has to tell what a version adds from what goes on without it.
+func TestStagedFeedIsBlamedForItsPartOnly(t *testing.T) {
+	for name, c := range map[string]struct {
+		live, staged int // of 100 requests
+		clean        bool
+	}{
+		"nothing live":                        {0, 6, false},
+		"it tips the balance":                 {3, 5, false},
+		"next to nothing on top of much":      {4, 1, true},
+		"what is live crosses it by itself":   {10, 5, true},
+		"a site that always blocks a little":  {3, 0, true},
+		"little on a site that always blocks": {3, 1, true},
+	} {
+		clock := &fakeClock{t: time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)}
+		b := breakerFor(clock)
+		record := func(d time.Duration, staged int) (clean bool) {
+			clean = true
+			for end := clock.now().Add(d); clock.now().Before(end); clock.add(bucketWidth) {
+				for i := range 100 {
+					b.Record(i < c.live, "live")
+					if i >= c.live && i < c.live+staged {
+						b.RecordStaged("feed/new@staged")
+					}
+				}
+				ok, _ := b.StagedClean([]string{"feed/new@staged"}, clock.t.Add(-time.Hour))
+				clean = clean && ok
+			}
+			return clean
+		}
+		record(2*time.Hour, 0) // the usual rate of the site
+		if got := record(30*time.Minute, c.staged); got != c.clean {
+			t.Errorf("%s: clean = %v, want %v", name, got, c.clean)
+		}
+	}
+}
