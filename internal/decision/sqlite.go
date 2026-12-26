@@ -69,7 +69,8 @@ type DB struct {
 	done    chan struct{}
 	stop    context.CancelFunc
 	failed  atomic.Uint64
-	last    error // of the final flush; read after done is closed
+	failing atomic.Pointer[error] // of the last flush, until one succeeds
+	last    error                 // of the final flush; read after done is closed
 }
 
 // busyTimeout is how long a statement waits for another process's lock.
@@ -243,6 +244,14 @@ func (d *DB) writer(ctx context.Context) {
 // Failed returns the number of failed flushes.
 func (d *DB) Failed() uint64 { return d.failed.Load() }
 
+// Failing returns why the last flush failed, or nil if it did not.
+func (d *DB) Failing() error {
+	if err := d.failing.Load(); err != nil {
+		return *err
+	}
+	return nil
+}
+
 func (d *DB) flush() error {
 	d.mu.Lock()
 	if len(d.pending) == 0 {
@@ -255,6 +264,7 @@ func (d *DB) flush() error {
 	err := d.write(batch)
 	if err != nil {
 		d.failed.Add(1)
+		d.failing.Store(&err)
 		d.log.Error("persisting decisions failed; changes are kept in memory and retried", "error", err.Error())
 		// Requeue what has not been superseded since.
 		d.mu.Lock()
@@ -266,8 +276,10 @@ func (d *DB) flush() error {
 		d.mu.Unlock()
 		// Retry after a pause even if nothing else changes.
 		time.AfterFunc(5*time.Second, d.kick)
+		return err
 	}
-	return err
+	d.failing.Store(nil)
+	return nil
 }
 
 func (d *DB) write(batch map[int64]*Decision) error {

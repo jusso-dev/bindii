@@ -481,6 +481,9 @@ func TestAsyncQueueDropsWhenFull(t *testing.T) {
 	if st.Observed+st.Dropped != 100000 || st.Dropped == 0 {
 		t.Fatalf("observed %d dropped %d", st.Observed, st.Dropped)
 	}
+	if st.LastDrop.Before(start) || st.LastDrop.After(time.Now()) {
+		t.Fatalf("last drop at %v", st.LastDrop)
+	}
 }
 
 func TestSessionKeyNeverRaw(t *testing.T) {

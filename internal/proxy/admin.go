@@ -78,8 +78,10 @@ func (b *AdminBackend) Status(_ context.Context) admin.Status {
 	st.Health["decisions"] = "ok"
 	if b.s.dbErr != nil {
 		st.Health["decisions"] = "degraded: running without the decision database: " + b.s.dbErr.Error()
-	} else if b.s.db != nil && b.s.db.Failed() > 0 {
-		st.Health["decisions"] = fmt.Sprintf("degraded: %d database writes failed", b.s.db.Failed())
+	} else if b.s.db != nil {
+		if err := b.s.db.Failing(); err != nil {
+			st.Health["decisions"] = fmt.Sprintf("degraded: decisions are not being saved (%d failed writes): %v", b.s.db.Failed(), err)
+		}
 	}
 	if b.s.scen != nil {
 		st.Health["scenarios"] = "ok"
@@ -87,8 +89,8 @@ func (b *AdminBackend) Status(_ context.Context) admin.Status {
 			st.Health["scenarios"] = fmt.Sprintf("degraded: %d disabled after panics", len(d))
 		}
 	}
-	if ss := b.s.score.Engine.Stats(); ss.Dropped > 0 {
-		st.Health["scoring"] = fmt.Sprintf("degraded: %d events dropped (queue full)", ss.Dropped)
+	if ss := b.s.score.Engine.Stats(); ss.Dropped > 0 && time.Since(ss.LastDrop) < recentDrop {
+		st.Health["scoring"] = fmt.Sprintf("degraded: %d events dropped (queue full), the last at %s", ss.Dropped, ss.LastDrop.UTC().Format(time.RFC3339))
 	} else {
 		st.Health["scoring"] = "ok"
 	}
@@ -117,6 +119,10 @@ func (b *AdminBackend) Status(_ context.Context) admin.Status {
 	}
 	return st
 }
+
+// recentDrop is how long the status shows that events were dropped. The
+// metrics keep the total.
+const recentDrop = 10 * time.Minute
 
 func orDev(v string) string {
 	if v == "" {
@@ -371,8 +377,10 @@ func (b *AdminBackend) allowReason(c identity.Client) (string, bool) {
 // AllowList implements admin.Backend.
 func (b *AdminBackend) AllowList() admin.AllowList {
 	g := b.s.gate
-	g.dynMu.RLock()
+	g.mu.Lock()
 	a := g.allowCfg
+	g.mu.Unlock()
+	g.dynMu.RLock()
 	rem := len(g.dyn)
 	g.dynMu.RUnlock()
 	cfg := b.s.prov.Current().Config()

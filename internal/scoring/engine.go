@@ -71,6 +71,7 @@ func DefaultSettings() Settings {
 type Stats struct {
 	Observed uint64
 	Dropped  uint64
+	LastDrop time.Time // zero if none was dropped
 	Scored   uint64
 	Store    StoreStats
 }
@@ -84,6 +85,7 @@ type Engine struct {
 	queue    chan Event
 	observed atomic.Uint64
 	dropped  atomic.Uint64
+	lastDrop atomic.Int64 // Unix nanoseconds
 	scored   atomic.Uint64
 	now      func() time.Time
 
@@ -169,7 +171,11 @@ func (e *Engine) Store() *MemStore { return e.store }
 
 // Stats returns counters.
 func (e *Engine) Stats() Stats {
-	return Stats{Observed: e.observed.Load(), Dropped: e.dropped.Load(), Scored: e.scored.Load(), Store: e.store.Stats()}
+	st := Stats{Observed: e.observed.Load(), Dropped: e.dropped.Load(), Scored: e.scored.Load(), Store: e.store.Stats()}
+	if at := e.lastDrop.Load(); at != 0 {
+		st.LastDrop = time.Unix(0, at)
+	}
+	return st
 }
 
 // Close stops the workers after draining queued events.
@@ -193,6 +199,7 @@ func (e *Engine) Enqueue(ev Event) {
 	case e.queue <- ev:
 	default:
 		e.dropped.Add(1)
+		e.lastDrop.Store(time.Now().UnixNano())
 	}
 }
 
