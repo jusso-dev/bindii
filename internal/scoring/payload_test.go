@@ -57,9 +57,12 @@ func TestNamesOfValues(t *testing.T) {
 		"<l><user>cook</user><pin>4711</pin></l>":                "user:cook pin:4711",
 		`<pin nonce="">4711</pin>`:                               "",
 		"{\"x\":\"form-data\",\"name\":\"zz\",\n\n\"pin\":4711}": "x:form-data name:zz pin:4711",
-		"pin 4711": "",
+		"pin 4711":                                                    "",
+		"password=ab/cd,ef;gh&user=cook":                              "password:ab password:cd password:ef password:gh user:cook",
+		`{"password":"ab/(cd)","user":"cook"}`:                        "password:ab password:cd user:cook",
+		"<pin>47/11</pin><user>cook</user>":                           "pin:47 pin:11 user:cook",
 		"--x\r\nContent-Disposition: form-data; name=\"pin\"\n\n4711": "pin:4711",
-		parts: "filename:a.jpg Content-Type:image photo:tea* photo:leaves* note:black note:or note:green",
+		parts: "filename:a.jpg Content-Type:image Content-Type:jpeg photo:tea* photo:leaves* note:black note:or note:green",
 	} {
 		words, _ := tokens(text)
 		f := fields{parts: strings.HasPrefix(text, "--")}
@@ -114,6 +117,29 @@ func TestChangeOfPayload(t *testing.T) {
 	} {
 		if got := c.a.Change(c.b); got != c.want {
 			t.Errorf("%s: %d, want %d", name, got, c.want)
+		}
+	}
+}
+
+// Only a part of a form that names a file is one. Many applications read the
+// others as fields, whatever else is in their head.
+func TestWhatIsAFile(t *testing.T) {
+	const part = "--b\r\nContent-Disposition: form-data; name=\"id\"%s\r\n%s\r\n1' union select %s\r\n--b--\r\n"
+	for _, c := range []struct {
+		disposition, head string
+		file              bool
+	}{
+		{"", "", false}, {`; filename="a.sql"`, "", true}, {"; filename=a.sql", "", true}, {`; filename="a b.sql"`, "Content-Type: text/plain\r\n", true},
+		{`; filename=""`, "", false}, {`; filename=""`, "Content-Type: text/plain\r\n", false}, {"; filename*=x", "", false}, {"; filename", "", false},
+		{"; filename=", "", false}, {"", "X: filename=a.sql\r\n", false}, {"", "X-Name: filename\r\n", false}, {`; x="filename"`, "", false},
+	} {
+		sig := func(sql string) uint64 {
+			ev := &Event{Method: "POST", ContentType: "multipart/form-data"}
+			ev.SetText("/items", "", fmt.Appendf(nil, part, c.disposition, c.head, sql))
+			return ev.PayloadSig
+		}
+		if got := sig("kettle from teapot") == sig("mug,saucer from filter where beans"); got != c.file {
+			t.Errorf("%q, %q: a file %t", c.disposition, c.head, got)
 		}
 	}
 }

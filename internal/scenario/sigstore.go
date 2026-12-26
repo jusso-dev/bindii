@@ -106,7 +106,7 @@ func (e *sigEntry) seen(ev *scoring.Event, endpoint uint64, rejected bool) (h hi
 		}
 	}
 	payload := ev.PayloadID()
-	verdict := e.guesses.Note(ev)
+	verdict, typing := e.guesses.Note(ev), e.guesses.Typing(ev)
 	guess := verdict >= scoring.PerhapsGuess
 	rejected = rejected || guess
 	accepted := ev.Status >= 200 && ev.Status < 300 && !rejected
@@ -115,6 +115,9 @@ func (e *sigEntry) seen(ev *scoring.Event, endpoint uint64, rejected bool) (h hi
 	if i >= 0 {
 		share = e.last[i].rejected
 		change := e.last[i].payload.Change(payload).Tells(float64(share))
+		if typing && change == scoring.Different {
+			change = scoring.Similar
+		}
 		h.changed, h.similar, h.rejected, h.served = change != scoring.Same, change == scoring.Similar, share >= oftenRejected, e.last[i].served
 	}
 	switch {

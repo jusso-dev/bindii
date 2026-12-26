@@ -39,12 +39,42 @@ func hash32(s string) uint32 {
 type Guesses struct {
 	latest [8]struct{ user, users, password uint32 }
 	n      int
-	// typed is the latest of all, while somebody may still be typing.
-	typed struct {
-		password uint32
-		cuts     [12]uint16
-		shorter  bool // it was made shorter, or sent before
+	// typed is the latest of all, while somebody may still be typing, and checked
+	// is that of those that were refused as not good enough.
+	typed, checked typedPassword
+}
+
+type typedPassword struct {
+	users, password uint32
+	cuts            [12]uint16
+	shorter         bool // it was made shorter, or sent before
+}
+
+// goesOn reports whether somebody goes on typing a password, or takes letters
+// back, and remembers the state. Whoever does the former after the latter has
+// another one. Otherwise the start of a list of guesses, before each of them,
+// would do.
+func (t *typedPassword) goesOn(users uint32, c credentials, known bool) bool {
+	last := *t
+	*t = typedPassword{users: users, password: c.password, cuts: c.cuts, shorter: known || last.password == c.password}
+	switch {
+	case last.password == 0 || last.users != users:
+		return false
+	case slices.Contains(last.cuts[:], uint16(c.password)): // #nosec G115 -- a part of a hash
+		t.shorter = true
+		return true
 	}
+	return !last.shorter && slices.Contains(c.cuts[:], uint16(last.password)) // #nosec G115 -- a part of a hash
+}
+
+// Typing reports whether a password is that of somebody who still types it, in a
+// form that is checked at each key. The answer is 400 or 422 as long as the
+// password is not good enough, and that is no guess at another one's.
+func (g *Guesses) Typing(ev *Event) bool {
+	if ev.Status != 400 && ev.Status != 422 || ev.ByBindii || ev.credentials.password == 0 {
+		return false
+	}
+	return g.checked.goesOn(hash32(fmt.Sprint(ev.credentials.users)), ev.credentials, false)
 }
 
 // Verdict is what a password looks like that was not refused with an error.
@@ -75,7 +105,7 @@ func (g *Guesses) Note(ev *Event) Verdict {
 	all := hash32(fmt.Sprint(c.users))
 	var added [maxUsers]uint32
 	verdict := NoGuess
-	known, typing, longer := false, false, false
+	known, longer := false, false
 	for i, user := range c.users {
 		if user == 0 {
 			break
@@ -87,7 +117,7 @@ func (g *Guesses) Note(ev *Event) Verdict {
 			case p.user == user && p.password == c.password:
 				same, latest = true, p.password
 			case p.user == user:
-				typing, latest = typing || p.password == g.typed.password, p.password
+				latest = p.password
 				if verdict = max(verdict, PerhapsGuess); p.users == all {
 					verdict = Guess
 				}
@@ -102,8 +132,7 @@ func (g *Guesses) Note(ev *Event) Verdict {
 		added[i] = user
 		longer = longer || latest != 0 && latest != g.typed.password && slices.Contains(c.cuts[:], uint16(latest)) // #nosec G115 -- a part of a hash
 	}
-	last := g.typed
-	g.typed.password, g.typed.cuts, g.typed.shorter = c.password, c.cuts, known
+	typing := g.typed.goesOn(all, c, known)
 	for _, user := range added {
 		if user != 0 {
 			g.latest[g.n%len(g.latest)] = struct{ user, users, password uint32 }{user, all, c.password}
@@ -112,10 +141,7 @@ func (g *Guesses) Note(ev *Event) Verdict {
 	}
 	// Somebody who types a password, or two who do that at the same time.
 	switch {
-	case typing && slices.Contains(last.cuts[:], uint16(c.password)): // #nosec G115 -- a part of a hash
-		g.typed.shorter = true
-		return NoGuess
-	case typing && !last.shorter && slices.Contains(c.cuts[:], uint16(last.password)), longer: // #nosec G115 -- a part of a hash
+	case typing, longer:
 		return NoGuess
 	case known && (verdict == Sprayed || added == [maxUsers]uint32{}): // the same as before
 		return NoGuess
@@ -137,9 +163,9 @@ type credentialReader struct {
 	}
 	names int
 	// Values of several words are put together again.
-	secrets, passwords, users, others [][]byte
-	elsewhere                         [][]byte // users in the query, if the password is in the body
-	digits                            bool     // on a card: there are three
+	passwords, codeValues, users, others [][]byte
+	elsewhere                            [][]byte // users in the query, if the password is in the body
+	digits                               bool     // on a card: there are three
 }
 
 type fieldKind uint8
@@ -175,9 +201,8 @@ func (r *credentialReader) add(name, value string) (secret bool) {
 	switch r.kind {
 	case fieldPassword:
 		put(&r.passwords)
-		put(&r.secrets)
 	case fieldCode:
-		put(&r.secrets)
+		put(&r.codeValues)
 		lower := lowerASCII(name)
 		r.digits = r.digits || strings.Contains(lower, "cvv") || strings.Contains(lower, "cvc")
 	case fieldUser, fieldMaybeUser:
@@ -190,7 +215,7 @@ func (r *credentialReader) add(name, value string) (secret bool) {
 	case fieldUser:
 		// A button has the name of what it does, and comes after the rest. A box
 		// is on or off.
-		if !more && (isSwitch(value) || len(r.secrets) > 0 && strings.HasSuffix(strings.TrimRight(lowerASCII(name), "]"), "login") && isCaption(value)) {
+		if !more && (isSwitch(value) || len(r.passwords)+len(r.codeValues) > 0 && strings.HasSuffix(strings.TrimRight(lowerASCII(name), "]"), "login") && isCaption(value)) {
 			r.kind = fieldOther
 			return false
 		}
@@ -227,7 +252,13 @@ func (r *credentialReader) kindOf(name string) fieldKind {
 }
 
 func (r *credentialReader) credentials() (c credentials) {
-	secret, letters := joinValues(r.secrets)
+	secrets := slices.Clone(r.passwords)
+	for _, code := range r.codeValues {
+		if canBeGuessed(code) {
+			secrets = append(secrets, code)
+		}
+	}
+	secret, letters := joinValues(secrets)
 	if least := minSecret; letters < least && (!r.digits || letters < least-1) {
 		return c
 	}
@@ -267,6 +298,16 @@ func (r *credentialReader) credentials() (c credentials) {
 		c.cuts[i] = uint16(hash32(password[:len(password)-i-1])) // #nosec G115 -- a part of a hash
 	}
 	return c
+}
+
+// longestCode is more than any code has that somebody types.
+const longestCode = 20
+
+// canBeGuessed tells a code from a token that nobody could guess. When the latter
+// has expired, everybody in an office sends another one that is refused. More
+// digits than that are a code with zeros before it.
+func canBeGuessed(code []byte) bool {
+	return len(code) <= longestCode || len(bytes.Trim(code, "0123456789")) == 0
 }
 
 // joinValues returns different values as one, and how many letters they have.

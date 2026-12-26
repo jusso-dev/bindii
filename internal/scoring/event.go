@@ -534,10 +534,24 @@ func classify(seg string) string {
 		return "{uuid}"
 	case len(seg) >= 16 && isHexRun(seg):
 		return "{hex}"
-	case isBase64(seg) && hasMixedClasses(seg):
+	case isBase64(seg) && hasMixedClasses(seg), isJWT(seg):
 		return "{b64}"
 	}
 	return ""
+}
+
+// isJWT reports a token with claims in it. Nobody can write one that an
+// application takes, and everybody has another one.
+func isJWT(s string) bool {
+	if !strings.HasPrefix(s, "eyJ") || strings.Count(s, ".") < 2 {
+		return false
+	}
+	for i := range len(s) {
+		if !isAlnum(s[i]) && strings.IndexByte(".-_=", s[i]) < 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // placeholder is classify for a path segment, which may be the digest of a

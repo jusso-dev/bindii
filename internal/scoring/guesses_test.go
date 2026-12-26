@@ -2,6 +2,7 @@ package scoring
 
 import (
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -117,6 +118,9 @@ func TestGuesses(t *testing.T) {
 		}},
 		"another field with a user name, new each time": {"POST", "/login", asForm, 200, page, false, []sent{
 			{"log=cook&user2=ann&pwd=kettle", no}, {"log=cook&user2=ben&pwd=teapot", perhaps}, {"user2=cat&log=cook&pwd=saucer", perhaps}, {"user2=cat&log=cook&pwd=filter", guess},
+		}},
+		"passwords with the same start": {"POST", "/login", asForm, 200, page, false, []sent{
+			{"user=cook&password=Company/1", no}, {"user=cook&password=Company/2", guess}, {"user=cook&password=Company,3", guess}, {"user=cook&password=Company;4", guess},
 		}},
 		"a lot of them": {"POST", "/login", asForm, 200, page, false, []sent{
 			{"u1user=a1&u2user=a2&u3user=a3&u4user=a4&u5user=a5&log=cook&pwd=kettle", no}, {"u1user=a1&u2user=b2&u3user=b3&u4user=b4&u5user=b5&log=cook&pwd=teapot", perhaps},
@@ -412,4 +416,37 @@ func FuzzGuesses(f *testing.F) {
 		back.SetStatus(302)
 		back.SetAnswer("", location) // any address is read without a panic
 	})
+}
+
+// A code that somebody could guess is short, or has nothing but digits. A token
+// that has expired is neither, and everybody in an office has another one.
+func TestLongTokensAreNoCodes(t *testing.T) {
+	const jwt, opaque = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhbm4ifQ.c2ln", "q7Xb/2Lk9+ZtR4vWm8sYcNf1HgPd0eAu"
+	for _, c := range []struct {
+		path, contentType, body string
+		want                    bool
+	}{
+		{"/api/token/verify", "application/json", `{"token":"` + jwt + `"}`, false}, {"/auth/refresh", "application/json", `{"token":"` + opaque + `"}`, false},
+		{"/auth/refresh", asForm, "token=" + url.QueryEscape(opaque), false}, {"/api/push/token", "application/json", `{"deviceToken":"` + strings.Repeat("ab12", 16) + `"}`, false},
+		{"/oauth/token", asForm, "grant_type=client_credentials&client_id=portal&client_secret=" + strings.Repeat("k3", 20), false},
+		{"/login/otp", asForm, "token=471100", true}, {"/login/otp", asForm, "code=KTL-471-100", true}, {"/login/otp", asForm, "code=" + strings.Repeat("0", 40) + "4711", true},
+		{"/pay", asForm, "cardNumber=4111+1111+1111+1111", true}, {"/login", asForm, "password=" + strings.Repeat("kettle-", 8), true},
+		{"/login", asForm, "password=kettle&token=" + jwt, true},
+	} {
+		ev := &Event{Method: "POST", ContentType: c.contentType}
+		ev.SetText(c.path, "", []byte(c.body))
+		if ev.SetStatus(401); (ev.Guess() != 0) != c.want {
+			t.Errorf("%s %s: a guess %t", c.path, c.body, !c.want)
+		}
+	}
+	// The token is new each time, and the password the same.
+	guess := func(token string) uint64 {
+		ev := &Event{Method: "POST", ContentType: asForm}
+		ev.SetText("/login", "", []byte("password=kettle&token="+token))
+		ev.SetStatus(401)
+		return ev.Guess()
+	}
+	if guess(jwt) != guess(jwt+"x") {
+		t.Error("another token is another guess")
+	}
 }

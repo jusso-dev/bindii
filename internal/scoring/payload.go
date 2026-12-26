@@ -399,6 +399,9 @@ func (f *fields) next(w word) (name string) {
 	list := ""
 	value, isList := joins(w.before)
 	f.line = f.line && !strings.Contains(w.before, "\n")
+	if f.part != "" && f.line && value && strings.EqualFold(f.last, "filename") && strings.Count(w.before, `"`) < 2 {
+		f.file = true // it has a name, or else many applications read it as a field
+	}
 	switch {
 	case f.in && strings.Contains(w.before, "\n") && strings.HasPrefix(w.text, "--"):
 		f.part, f.head, f.in, f.file = "", false, false, false // the next part
@@ -410,8 +413,6 @@ func (f *fields) next(w word) (name string) {
 		f.head, f.line = true, true
 	case f.head && value && strings.EqualFold(f.last, "name"):
 		f.part = w.text
-	case f.part != "" && f.line && strings.Contains(w.before, ";") && (strings.EqualFold(w.text, "filename") || strings.EqualFold(w.text, "filename*")):
-		f.file = true
 	case value:
 		name = f.last
 		if isList {
@@ -419,7 +420,7 @@ func (f *fields) next(w word) (name string) {
 		}
 	case f.list != "" && strings.Trim(w.before, "\", \t\r\n") == "":
 		name, list = f.list, f.list
-	case f.value != "" && strings.Trim(w.before, " ") == "": // of several words
+	case f.value != "" && !strings.ContainsAny(w.before, "&\"<\r\n"): // of several words, or ab/cd
 		name = f.value
 	}
 	f.last, f.value, f.list = w.text, name, list
