@@ -79,11 +79,30 @@ func TestMachineClientsMatchNothing(t *testing.T) {
 		"chat that opens a big room": {15 * time.Millisecond, false, func(i int) string {
 			return "GET /_matrix/client/v3/rooms/!" + strings.Repeat(string(rune('a'+i%26)), 9) + "KcZotuqLJ" + string(rune('A'+i/26)) + "%3Aexample.org/state/m.room.avatar 404"
 		}},
-		"fast enumeration":         {2 * time.Millisecond, true, func(i int) string { return "GET /" + slug(i) + " 404" }},
-		"enumeration":              {100 * time.Millisecond, true, func(i int) string { return "GET /" + slug(i) + " 404" }},
-		"padded enumeration":       {100 * time.Millisecond, true, func(i int) string { return "GET / 200, GET /" + slug(i) + " 404" }},
-		"enumeration, preflighted": {100 * time.Millisecond, true, func(i int) string { return "GET /" + slug(i) + " 404, OPTIONS /" + slug(i) + " 204" }},
-		"enumeration, cancelled":   {100 * time.Millisecond, true, func(i int) string { return "GET /" + slug(i) + " 404, GET /" + slug(i) + " 0" }},
+		// Build tools ask a company's own repository for what the public ones
+		// have, too.
+		"pip with a second index": {30 * time.Millisecond, false, func(i int) string {
+			return "GET /api/packages/acme/pypi/simple/" + slug(i) + "/ 404"
+		}},
+		"Composer with a second repository": {10 * time.Millisecond, false, func(i int) string {
+			return "GET /p2/open/" + slug(i) + ".json 404, GET /p2/open/" + slug(i) + "~dev.json 404"
+		}},
+		"Go with a second proxy": {20 * time.Millisecond, false, func(i int) string {
+			return "GET /example.net/" + slug(i) + "/@v/list 404, GET /example.net/" + slug(i) + "/@latest 404"
+		}},
+		"Gradle with a second repository": {20 * time.Millisecond, false, func(i int) string {
+			p := "/repository/maven/net/example/" + slug(i) + "/2.1." + strconv.Itoa(i) + "/" + slug(i) + "-2.1." + strconv.Itoa(i)
+			return "GET " + p + ".pom 404, HEAD " + p + ".jar 404"
+		}},
+		"NuGet with a second source": {10 * time.Millisecond, false, func(i int) string {
+			return "GET /repository/nuget/v3/content/" + slug(i) + "/index.json 403"
+		}},
+		"enumeration below a folder": {100 * time.Millisecond, true, func(i int) string { return "GET /files/" + slug(i) + "/ 404" }},
+		"fast enumeration":           {2 * time.Millisecond, true, func(i int) string { return "GET /" + slug(i) + " 404" }},
+		"enumeration":                {100 * time.Millisecond, true, func(i int) string { return "GET /" + slug(i) + " 404" }},
+		"padded enumeration":         {100 * time.Millisecond, true, func(i int) string { return "GET / 200, GET /" + slug(i) + " 404" }},
+		"enumeration, preflighted":   {100 * time.Millisecond, true, func(i int) string { return "GET /" + slug(i) + " 404, OPTIONS /" + slug(i) + " 204" }},
+		"enumeration, cancelled":     {100 * time.Millisecond, true, func(i int) string { return "GET /" + slug(i) + " 404, GET /" + slug(i) + " 0" }},
 		"enumeration at one of two hosts": {100 * time.Millisecond, true, func(i int) string {
 			return "GET /" + slug(i) + " 404, GET /" + slug(i) + " 200 app.example.org"
 		}},

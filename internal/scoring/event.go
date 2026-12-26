@@ -75,6 +75,7 @@ type Event struct {
 	Credentials        bool   // carried a password: basic authentication, or a field for one
 	basic              uint64 // a hash of the user name and password of basic authentication
 	passwordField      bool
+	packageLookup      bool // see packageLookup
 	credentials        credentials
 	numbers            uint64 // see the function of that name
 	tricks             uint64 // see HeaderTricks
@@ -437,6 +438,7 @@ func (ev *Event) SetText(rawPath, rawQuery string, body []byte) {
 	ev.Path, ev.IDValue = NormalisePath(rawPath)
 	ev.RawPath = rawPath[:min(len(rawPath), MaxRawPath)]
 	ev.IsAsset = IsAssetPath(ev.Path)
+	ev.packageLookup = rawQuery == "" && packageLookup(rawPath)
 	q := sampleQuery(rawQuery)
 	ev.QueryKeys = QueryKeys(q)
 	ev.passwordField = hasPasswordField(plainLetters(q)) || hasPasswordField(plainLetters(string(body[:min(len(body), maxSignInText)]))) ||
@@ -480,10 +482,13 @@ var signIn = regexp.MustCompile(`(?i)(login|logon|(^|[^a-z])(log[-_][io]n|sign[-
 // session has expired (401, unless it sent a password or people sign in there),
 // when it was too slow, too large or too fast (408, 413, 429), when a gateway answers because
 // the application is down (from 502), when the same request worked before or fails
-// for others as well, or when Bindii answered.
+// for others as well, when a package repository does not have a package, or when
+// Bindii answered.
 func (ev *Event) Rejected() bool {
 	switch {
 	case ev.ByBindii || ev.Broken || ev.Status < 400 || ev.Status >= 502 || ev.Status == 408 || ev.Status == 413 || ev.Status == 429:
+		return false
+	case ev.packageLookup && (ev.Status == 403 || ev.Status == 404 || ev.Status == 410) && (ev.Method == "GET" || ev.Method == "HEAD"):
 		return false
 	case ev.Status == 401:
 		return ev.Credentials || ev.guess() != 0 || signIn.MatchString(ev.Path)
