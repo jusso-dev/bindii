@@ -827,8 +827,6 @@ func indexHash(hs []hit, h uint64) int {
 	return -1
 }
 
-func containsHash(hs []hit, h uint64) bool { return indexHash(hs, h) >= 0 }
-
 func (st *scenState) fire(s *Scenario, g *group, ev *scoring.Event, groupVal string, now time.Time) (Match, bool) {
 	var took, from []netip.Addr
 	fresh := false // an address took part that the last decision was not for
