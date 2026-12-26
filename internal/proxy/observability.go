@@ -864,13 +864,17 @@ func (o *ObservabilityService) Close(ctx context.Context) error {
 	if o.camp != nil {
 		o.camp.Close()
 	}
+	// Side by side: both wait for others, and the time is limited.
+	var hooks sync.WaitGroup
 	if o.hooks != nil {
-		o.hooks.Close()
+		hooks.Add(1)
+		go func() { defer hooks.Done(); o.hooks.Close() }()
 	}
 	var errs []error
 	if err := o.dlog.Close(); err != nil {
 		errs = append(errs, err)
 	}
+	hooks.Wait()
 	if err := o.tracing.Shutdown(ctx); err != nil {
 		errs = append(errs, err)
 	}

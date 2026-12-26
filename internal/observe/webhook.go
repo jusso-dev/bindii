@@ -82,6 +82,8 @@ type Webhooks struct {
 	// life ends the deliveries that Close no longer waits for.
 	life context.Context
 	end  context.CancelFunc
+	// patience is closeTime, but in tests.
+	patience time.Duration
 	// queues holds one queue and worker per webhook name, so a slow or
 	// dead endpoint (sleeping through retries) never delays the others.
 	qmu    sync.Mutex
@@ -104,7 +106,7 @@ func NewWebhooks(o WebhookOptions, targets []WebhookTarget) *Webhooks {
 	if o.Log == nil {
 		o.Log = func(string, ...any) {}
 	}
-	w := &Webhooks{o: o, stop: make(chan struct{}), queues: map[string]chan delivery{}}
+	w := &Webhooks{o: o, stop: make(chan struct{}), queues: map[string]chan delivery{}, patience: closeTime}
 	w.life, w.end = context.WithCancel(context.Background())
 	w.SetTargets(targets)
 	w.SetHosts(o.AllowedHosts, o.PrivateHosts)
@@ -332,7 +334,7 @@ func (w *Webhooks) Close() {
 	default:
 		close(w.stop)
 	}
-	defer time.AfterFunc(closeTime, w.end).Stop()
+	defer time.AfterFunc(w.patience, w.end).Stop()
 	w.wg.Wait()
 	w.end()
 }
