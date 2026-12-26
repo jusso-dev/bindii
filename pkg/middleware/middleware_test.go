@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"io"
 	"log/slog"
@@ -10,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -332,5 +334,30 @@ func TestDrainLetsShutdownFinish(t *testing.T) {
 	defer cancel()
 	if err := srv.Config.Shutdown(ctx); err != nil {
 		t.Fatalf("shutdown: %v", err)
+	}
+}
+
+// Settings that switch protection off for everyone are pointed out, however
+// the configuration is given.
+func TestWarnsAboutTheConfiguration(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Allowlist.Paths = []string{"/"}
+	file := filepath.Join(t.TempDir(), "bindii.yaml")
+	if err := os.WriteFile(file, []byte("allowlist: {paths: [/]}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, o := range map[string]Options{"struct": {Config: &cfg}, "file": {ConfigPath: file}} {
+		var out bytes.Buffer
+		o.Logger = slog.New(slog.NewTextHandler(&out, nil))
+		b, err := New(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := b.Close(t.Context()); err != nil {
+			t.Error(err)
+		}
+		if !strings.Contains(out.String(), "allowlist.paths") {
+			t.Errorf("%s: no warning in %q", name, out.String())
+		}
 	}
 }

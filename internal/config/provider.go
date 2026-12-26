@@ -43,7 +43,7 @@ func FromConfig(c Config) (*Snapshot, error) {
 	if errs := Validate(&c); len(errs) > 0 {
 		return nil, errs
 	}
-	return &Snapshot{cfg: c, LoadedAt: time.Now()}, nil
+	return &Snapshot{cfg: c, LoadedAt: time.Now(), Warnings: warnings(&c)}, nil
 }
 
 // Reloadable is a Provider backed by a file that can be reloaded. A reload
