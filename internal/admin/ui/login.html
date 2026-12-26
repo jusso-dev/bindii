@@ -4,16 +4,18 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<title>Bindii status: sign in</title>
+<title>Sign in to Bindii</title>
 <link rel="stylesheet" href="app.css">
 </head>
-<body>
+<body class="signin">
 <main>
-  <h1>Bindii status</h1>
-  <p class="muted">Enter the admin token (from <code>admin.token_file</code>) to view the read-only dashboard.</p>
+  <h1>Bindii</h1>
   <form method="post" action="login">
     <label for="token">Admin token</label>
-    <input id="token" name="token" type="password" autocomplete="current-password" required>
+    <input id="token" name="token" type="password" autocomplete="current-password" required autofocus{{if .}} aria-invalid="true" aria-describedby="error"{{end}}>
+    {{- if .}}
+    <p id="error" role="alert">{{.}}</p>
+    {{- end}}
     <button type="submit">Sign in</button>
   </form>
 </main>

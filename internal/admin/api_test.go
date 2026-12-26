@@ -244,6 +244,39 @@ func TestSocketNeedsNoTokenAndNamesPeer(t *testing.T) {
 	}
 }
 
+// Whoever has not signed in sees one page. It had no style, because its
+// stylesheet was for those who have, and did not say that a token was wrong.
+func TestSignInPage(t *testing.T) {
+	_, _, mux, _ := setup(t, true)
+	if w := do(t, mux, http.MethodGet, "/ui/app.css", "", nil); w.Code != http.StatusOK || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/css") {
+		t.Errorf("stylesheet: %d %s", w.Code, w.Header().Get("Content-Type"))
+	}
+	if w := do(t, mux, http.MethodGet, "/ui/app.js", "", nil); w.Code != http.StatusSeeOther {
+		t.Errorf("script: %d", w.Code)
+	}
+	if body := do(t, mux, http.MethodGet, "/ui/login", "", nil).Body.String(); strings.Contains(body, "alert") || strings.Contains(body, "aria-invalid") {
+		t.Errorf("a problem before anything was sent: %s", body)
+	}
+	send := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/ui/login", strings.NewReader("token=nope"))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+	w := send()
+	if w.Code != http.StatusSeeOther {
+		t.Fatalf("a wrong token: %d", w.Code)
+	}
+	if body := do(t, mux, http.MethodGet, w.Header().Get("Location"), "", nil).Body.String(); !strings.Contains(body, `role="alert">Wrong token.`) || !strings.Contains(body, `aria-describedby="error"`) {
+		t.Errorf("a wrong token: %s", body)
+	}
+	if w := send(); w.Code != http.StatusTooManyRequests || !strings.Contains(w.Body.String(), "Wait a second") || !strings.Contains(w.Body.String(), "<form") ||
+		!strings.Contains(w.Header().Get("Content-Security-Policy"), "default-src 'none'") {
+		t.Errorf("a second at once: %d %s", w.Code, w.Body)
+	}
+}
+
 func TestUIHeadersAuthAndReadOnly(t *testing.T) {
 	a, _, mux, _ := setup(t, true)
 	// Unauthenticated: redirected to sign in.

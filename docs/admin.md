@@ -168,15 +168,13 @@ ssh -L 9876:127.0.0.1:9876 server
 ```
 
 The dashboard shows:
-- an overview: mode, health, request and action counts, rollback state;
-- active decisions by origin and action;
-- top scoring clients;
-- live recent detections and decisions;
-- scenario hit counts;
-- decoy, canary and tarpit statistics;
-- feed status.
+- the mode, and how many requests Bindii stopped, or would have stopped;
+- what needs attention, if anything does: an automatic rollback, a component that is not healthy, a feed that cannot be updated, a stolen canary that came back;
+- active decisions, newest first. Hold the pointer over a client for the command that removes its decision;
+- recent detections as they happen, with one row for all that a client was detected for in the same way;
+- the clients with the most detections in 24 hours, the scenarios that have matched or are off, the decoys that were hit, and the feeds.
 
-It refreshes every 10 seconds and receives events live over SSE. When the daemon stops, open dashboard streams are closed, so they never hold up a graceful shutdown.
+A part that has nothing to show is left out. The dashboard refreshes every 10 seconds and receives events live over SSE. When the daemon stops, open dashboard streams are closed, so they never hold up a graceful shutdown.
 
 The dashboard is plain HTML, CSS and JavaScript embedded in the binary, with no CDN or third-party code. It is served with:
 - `Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'` (no inline scripts or styles);

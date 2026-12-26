@@ -4,50 +4,51 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<title>Bindii status</title>
+<title>Bindii</title>
 <link rel="stylesheet" href="app.css">
 <script src="app.js" defer></script>
 </head>
 <body>
 <header>
   <h1>Bindii</h1>
-  <p id="headline" class="muted">Loading</p>
-  <p id="conn" class="muted" aria-live="polite"></p>
+  <p id="conn" role="status"></p>
 </header>
-<main>
-  <section aria-labelledby="h-overview">
-    <h2 id="h-overview">Overview</h2>
-    <dl id="overview" class="grid"></dl>
+<main id="page">
+  <section class="lead" aria-label="Summary">
+    <p id="lead"></p>
+    <p id="breakdown"></p>
+    <ul id="notices" hidden></ul>
   </section>
-  <section aria-labelledby="h-decisions">
+  <p id="empty" hidden>Nothing detected yet. Clients that probe, scan or touch a decoy are listed here, with the reason.</p>
+  <section id="s-decisions" aria-labelledby="h-decisions" hidden>
     <h2 id="h-decisions">Active decisions</h2>
-    <dl id="decision-counts" class="grid"></dl>
-    <table><thead><tr><th>ID</th><th>Scope</th><th>Value</th><th>Action</th><th>Origin</th><th>Scenario</th><th>Expires</th></tr></thead>
-    <tbody id="decisions"></tbody></table>
+    <table class="wide" role="table"><thead role="rowgroup"><tr role="row"><th role="columnheader">Client</th><th role="columnheader">Action</th><th role="columnheader">Reason</th><th role="columnheader">Ends</th></tr></thead>
+    <tbody id="decisions" role="rowgroup"></tbody></table>
   </section>
-  <section aria-labelledby="h-top">
-    <h2 id="h-top">Top detected clients (24h)</h2>
-    <table><thead><tr><th>Client</th><th>Detections</th></tr></thead><tbody id="top-clients"></tbody></table>
+  <section id="s-recent" aria-labelledby="h-recent" hidden>
+    <h2 id="h-recent">Recent detections</h2>
+    <table class="wide" role="table"><thead role="rowgroup"><tr role="row"><th role="columnheader">Client</th><th role="columnheader">Action</th><th role="columnheader">Reason</th><th role="columnheader">Path</th><th role="columnheader" class="num">Requests</th><th role="columnheader">Last seen</th></tr></thead>
+    <tbody id="recent" role="rowgroup"></tbody></table>
   </section>
-  <section aria-labelledby="h-recent">
-    <h2 id="h-recent">Recent detections and decisions</h2>
-    <table><thead><tr><th>Time</th><th>Kind</th><th>Client</th><th>Action</th><th>Outcome</th><th>Scenario</th><th>Path</th></tr></thead>
-    <tbody id="recent"></tbody></table>
-  </section>
-  <section aria-labelledby="h-scenarios">
-    <h2 id="h-scenarios">Scenarios</h2>
-    <table><thead><tr><th>Scenario</th><th>Origin</th><th>Action</th><th>Matches</th></tr></thead><tbody id="scenarios"></tbody></table>
-  </section>
-  <section aria-labelledby="h-deception">
-    <h2 id="h-deception">Decoys and tarpit</h2>
-    <dl id="tarpit" class="grid"></dl>
-    <table><thead><tr><th>Decoy</th><th>Response</th><th>Hits</th><th>State</th></tr></thead><tbody id="decoys"></tbody></table>
-  </section>
-  <section aria-labelledby="h-feeds">
-    <h2 id="h-feeds">Feeds</h2>
-    <table><thead><tr><th>Source</th><th>Version</th><th>Phase</th><th>Verified</th><th>Last check</th><th>Error</th></tr></thead><tbody id="feeds"></tbody></table>
-  </section>
+  <div class="columns">
+    <section id="s-clients" aria-labelledby="h-clients" hidden>
+      <h2 id="h-clients">Most detected clients</h2>
+      <table><thead><tr><th>Client</th><th class="num">Detections</th></tr></thead><tbody id="clients"></tbody></table>
+    </section>
+    <section id="s-scenarios" aria-labelledby="h-scenarios" hidden>
+      <h2 id="h-scenarios">Scenarios</h2>
+      <table><thead><tr><th>Name</th><th class="num">Matches</th></tr></thead><tbody id="scenarios"></tbody></table>
+    </section>
+    <section id="s-decoys" aria-labelledby="h-decoys" hidden>
+      <h2 id="h-decoys">Decoys</h2>
+      <table><thead><tr><th>Path</th><th class="num">Hits</th></tr></thead><tbody id="decoys"></tbody></table>
+    </section>
+    <section id="s-feeds" aria-labelledby="h-feeds" hidden>
+      <h2 id="h-feeds">Feeds</h2>
+      <table><thead><tr><th>Source</th><th>Version</th><th>Checked</th></tr></thead><tbody id="feeds"></tbody></table>
+    </section>
+  </div>
 </main>
-<footer class="muted">Read-only. Manage Bindii with the <code>bindii</code> command.</footer>
+<footer id="about"></footer>
 </body>
 </html>

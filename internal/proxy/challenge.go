@@ -363,13 +363,14 @@ var challengeTmpl = template.Must(template.New("challenge").Parse(`<!DOCTYPE htm
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow"><title>Checking your browser</title>
 <style>body{font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:15vh auto;padding:0 1rem;color:#222;background:#fff}
-@media (prefers-color-scheme: dark){body{background:#111;color:#eee}}</style></head>
+h1{font-size:1.5rem;line-height:1.2;margin:0 0 .5rem}p{margin:0}
+@media (prefers-color-scheme: dark){body{background:#111;color:#eee}}</style><noscript><style>#s{display:none}</style></noscript></head>
 <body><main><h1>Checking your browser</h1>
-<p id="s" role="status" aria-live="polite">This takes about a second and happens automatically. You do not need to do anything.</p>
+<p id="s" role="status">This takes about a second.</p>
 <form id="f" method="post" action="{{.Action}}" data-d="{{.Difficulty}}">
 <input type="hidden" name="nonce" value="{{.Nonce}}"><input type="hidden" name="counter" value="">
 <input type="hidden" name="return" value="{{.Return}}">
-<noscript><p>This check needs JavaScript. Please enable it and reload the page. If you rely on a browser without JavaScript, contact the site owner.</p></noscript>
+<noscript><p>This check needs JavaScript. Turn it on and reload the page, or contact the owner of the site.</p></noscript>
 </form></main><script>{{.Script}}</script></body></html>
 `))
 

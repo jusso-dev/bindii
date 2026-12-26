@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"embed"
 	"encoding/hex"
+	"html/template"
 	"io/fs"
 	"net"
 	"net/http"
@@ -65,6 +66,16 @@ func validSession(token, value string, now time.Time) bool {
 	return subtle.ConstantTimeCompare([]byte(value), []byte(uiSession(token, issued))) == 1
 }
 
+var signInPage = template.Must(template.ParseFS(uiFS, "ui/login.html"))
+
+// signIn writes the sign-in page, with what went wrong if anything did.
+func signIn(w http.ResponseWriter, status int, problem string) {
+	secureHeaders(w.Header())
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	_ = signInPage.Execute(w, problem)
+}
+
 // registerUI serves the read-only dashboard. Over TCP a browser signs in
 // once with the admin token (POST /ui/login), which sets an HttpOnly,
 // SameSite=Strict cookie that is accepted for GET requests only, so the
@@ -73,8 +84,16 @@ func registerUI(mux *http.ServeMux, a *API) {
 	sub, _ := fs.Sub(uiFS, "ui")
 	files := http.FileServerFS(sub)
 	mux.HandleFunc("GET /ui/login", func(w http.ResponseWriter, r *http.Request) {
+		problem := ""
+		if r.URL.Query().Has("failed") {
+			problem = "Wrong token. It is in the file admin.token in Bindii's data directory."
+		}
+		signIn(w, http.StatusOK, problem)
+	})
+	// The sign-in page needs it, too, and there is nothing secret in it.
+	mux.HandleFunc("GET /ui/app.css", func(w http.ResponseWriter, r *http.Request) {
 		secureHeaders(w.Header())
-		http.ServeFileFS(w, r, sub, "login.html")
+		http.ServeFileFS(w, r, sub, "app.css")
 	})
 	mux.HandleFunc("POST /ui/login", func(w http.ResponseWriter, r *http.Request) {
 		secureHeaders(w.Header())
@@ -85,7 +104,7 @@ func registerUI(mux *http.ServeMux, a *API) {
 		}
 		host, _, _ := net.SplitHostPort(r.RemoteAddr)
 		if a.loginFails.blocked(host) {
-			http.Error(w, "too many sign-in attempts; wait a second", http.StatusTooManyRequests)
+			signIn(w, http.StatusTooManyRequests, "Too many attempts. Wait a second, then try again.")
 			return
 		}
 		tok := r.PostForm.Get("token")
@@ -112,7 +131,7 @@ func registerUI(mux *http.ServeMux, a *API) {
 		}
 		name := strings.TrimPrefix(r.URL.Path, "/ui/")
 		switch name {
-		case "", "index.html", "app.css", "app.js":
+		case "", "index.html", "app.js":
 		default:
 			http.NotFound(w, r)
 			return
