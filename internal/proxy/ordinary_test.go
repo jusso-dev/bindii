@@ -179,6 +179,11 @@ func TestChallengedPageIsNotProbing(t *testing.T) {
 	v.srv.Engine().AddObserver(rec)
 	v.srv.Deception().Decisions().Put(DecisionRecord{Key: scoring.Key{Kind: scoring.KeyIP, Val: "203.0.113.5"},
 		Action: ActionChallenge, Reason: "test", Origin: "feed", Expires: time.Now().Add(time.Hour)})
+	for i := range 40 { // endpoints of their own
+		if b, err := v.get("203.0.113.5", firefox, fmt.Sprintf("/api/part-%c%c", 'a'+i/26, 'a'+i%26), 5*time.Second); err != nil || b == "app" {
+			t.Fatalf("not challenged: %q, %v", b, err)
+		}
+	}
 	for range 4 {
 		for _, q := range graphQL {
 			if b, err := v.send("203.0.113.5", firefox, http.MethodPost, "/graphql", q, 5*time.Second); err != nil || b == "app" {

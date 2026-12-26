@@ -1,8 +1,8 @@
 name: bindii/agentic-rapid-enumeration
 description: Many distinct normalised paths in a short window, typical of automated content and object enumeration.
 type: counter
-version: 1
-filter: "!evt.IsAsset && (evt.Status == 404 || evt.Status == 403 || evt.Status == 401)"
+version: 2
+filter: "!evt.IsAsset && (evt.Status == 401 || evt.Rejected && evt.Status in [403, 404])"
 groupby: evt.Client.IP
 distinct: evt.Path
 window: 1m
