@@ -111,12 +111,23 @@ function addRecent(ev) {
   setRows("recent", recent.map((e) => [fmtTime(e.time), e.kind, e.client || "", e.action || "", e.outcome || "", e.scenario || "", e.path || ""]));
 }
 
-function stream() {
-  const es = new EventSource(API + "events/stream", { withCredentials: true });
+// The browser reconnects by itself when the connection is lost, but gives up
+// for good on an answer other than 200, such as a 502 from a proxy while
+// Bindii restarts. Then the page has to, from the last event it has seen.
+const RETRY_MS = 5000;
+
+function stream(last) {
+  const es = new EventSource(API + "events/stream" + (last ? "?after=" + encodeURIComponent(last) : ""), { withCredentials: true });
   for (const kind of ["detection", "decision", "decoy", "removed"]) {
-    es.addEventListener(kind, (m) => { try { addRecent(JSON.parse(m.data)); } catch (_) { /* ignore malformed */ } });
+    es.addEventListener(kind, (m) => {
+      last = m.lastEventId || last;
+      try { addRecent(JSON.parse(m.data)); } catch (_) { /* ignore malformed */ }
+    });
   }
-  es.onerror = () => { document.getElementById("conn").textContent = "live updates paused; retrying"; };
+  es.onerror = () => {
+    document.getElementById("conn").textContent = "live updates paused; retrying";
+    if (es.readyState === EventSource.CLOSED) setTimeout(() => stream(last), RETRY_MS);
+  };
 }
 
 document.addEventListener("DOMContentLoaded", () => {
