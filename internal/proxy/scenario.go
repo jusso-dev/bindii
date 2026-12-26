@@ -106,7 +106,7 @@ func NewScenarioService(cfg *config.Config, pipeline *Engine, score *ScoringServ
 	s.sessionKey = func(rc *RequestContext) string {
 		return score.Engine.SessionKey(sessionToken(rc.Request, score.cookie.Load()))
 	}
-	s.apply(s.Loader.Load())
+	s.Loader.Reload(s.apply)
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
 	s.wg.Add(3)
@@ -197,7 +197,7 @@ func changedScenarios(prev, cur []*scenario.Scenario) []string {
 // Reload re-reads scenario sources with new configuration.
 func (s *ScenarioService) Reload(cfg *config.Config) {
 	s.Loader.SetOptions(LoaderOptionsFromConfig(cfg, s.log))
-	s.apply(s.Loader.Load())
+	s.Loader.Reload(s.apply)
 }
 
 // Observe implements Observer: enqueue the completed event for the
@@ -280,4 +280,4 @@ func (s *ScenarioService) reportStats(ctx context.Context) {
 
 // ReloadNow re-reads scenario sources with the current options (after a
 // feed activation changed the files).
-func (s *ScenarioService) ReloadNow() { s.apply(s.Loader.Load()) }
+func (s *ScenarioService) ReloadNow() { s.Loader.Reload(s.apply) }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -66,7 +67,10 @@ type Loader struct {
 	mu       sync.Mutex
 	opts     LoaderOptions
 	lastGood map[string][]*Scenario // file -> last good scenarios
+	loaded   uint64                 // the fingerprint of the files as last loaded
 	log      *slog.Logger
+
+	applying sync.Mutex // see Reload
 }
 
 // NewLoader returns a loader.
@@ -96,6 +100,7 @@ var actionRank = map[string]int{"log": 0, "challenge": 1, "tarpit": 2, "block": 
 func (l *Loader) Load() LoadReport {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.loaded = fingerprint(l.opts.Sources) // before reading, so that a change meanwhile shows
 	var rep LoadReport
 	byName := map[string]*Scenario{}
 	seenFiles := map[string]bool{}
@@ -220,6 +225,40 @@ func (l *Loader) Load() LoadReport {
 		rep.Loaded = append(rep.Loaded, s)
 	}
 	return rep
+}
+
+// Reload loads the scenarios and applies them, one Reload at a time: what is
+// applied last must be what was loaded last.
+func (l *Loader) Reload(apply func(LoadReport)) {
+	l.applying.Lock()
+	defer l.applying.Unlock()
+	apply(l.Load())
+}
+
+// changed reports whether the files differ from what was last loaded.
+func (l *Loader) changed() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.loaded != fingerprint(l.opts.Sources)
+}
+
+// fingerprint identifies the scenario files of the sources by their names,
+// sizes and times.
+func fingerprint(sources []Source) uint64 {
+	h := fnv.New64a()
+	for _, src := range sources {
+		if src.FS != nil || src.Dir == "" {
+			continue
+		}
+		files, errs, ok := listFiles(src)
+		_, _ = fmt.Fprintln(h, src.Origin, src.Dir, ok, len(errs))
+		for _, f := range files {
+			if st, err := os.Stat(f); err == nil {
+				_, _ = fmt.Fprintln(h, f, st.Size(), st.ModTime().UnixNano())
+			}
+		}
+	}
+	return h.Sum64()
 }
 
 type pathErr struct {
@@ -352,7 +391,9 @@ func readFile(src Source, f string) ([]byte, error) {
 // Watch reloads when files in the source directories change, with a
 // debounce, and calls apply with each report. Directories that do not exist
 // yet (or are added by a configuration reload) are picked up by a periodic
-// rescan, so the first scenario an operator adds after boot is seen.
+// rescan, so the first scenario an operator adds after boot is seen. The
+// rescan also finds changes without an event: those made before watching
+// began, and those the system dropped.
 func (l *Loader) Watch(ctx context.Context, debounce time.Duration, apply func(LoadReport)) error {
 	w, err := fsnotify.NewWatcher()
 	if err != nil {
@@ -397,12 +438,15 @@ func (l *Loader) Watch(ctx context.Context, debounce time.Duration, apply func(L
 		}
 		fire = timer.C
 	}
+	if l.changed() {
+		kick()
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-rescan.C:
-			if arm() {
+			if arm() || l.changed() {
 				kick() // a new directory appeared: load what it holds
 			}
 		case ev, ok := <-w.Events:
@@ -420,7 +464,7 @@ func (l *Loader) Watch(ctx context.Context, debounce time.Duration, apply func(L
 		case <-fire:
 			fire = nil
 			arm()
-			apply(l.Load())
+			l.Reload(apply)
 		}
 	}
 }
