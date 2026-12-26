@@ -250,6 +250,40 @@ func TestClientsOfAnAPIAreNotLookingForOne(t *testing.T) {
 	v.check("203.0.113.6", app, "/inbox", "app")
 }
 
+// Many pages load their settings from /config.json. That fails while the
+// application restarts, or while Bindii challenges the visitor, but only
+// someone who looks for the settings of others asks a site for the file that
+// does not have one.
+func TestPageThatLoadsItsSettingsIsNotLookingForSecrets(t *testing.T) {
+	var up atomic.Bool
+	v := newVisitors(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case !up.Load():
+			w.WriteHeader(http.StatusBadGateway)
+		case r.URL.Path == "/backup.zip":
+			http.NotFound(w, r)
+		default:
+			_, _ = io.WriteString(w, "app")
+		}
+	})
+	v.srv.Deception().Decisions().Put(DecisionRecord{Key: scoring.Key{Kind: scoring.KeyIP, Val: "203.0.113.9"},
+		Action: ActionChallenge, Reason: "test", Origin: "feed", Expires: time.Now().Add(time.Hour)})
+	for _, ip := range []string{"203.0.113.8", "203.0.113.9"} {
+		if _, err := v.get(ip, firefox, "/config.json", 5*time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
+	up.Store(true)
+	v.check("203.0.113.8", firefox, "/config.json", "app")
+	if _, err := v.get("203.0.113.10", firefox, "/backup.zip", 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if n := v.srv.scen.Engine.Stats().MatchesByScenario["bindii/secret-file-recon"]; n != 1 {
+		t.Errorf("looking for a backup matched %d times, want 1", n)
+	}
+}
+
 // During an outage every page fails for everyone, and people try others.
 func TestVisitorsDuringAnOutageAreNotOneAttacker(t *testing.T) {
 	var up atomic.Bool
