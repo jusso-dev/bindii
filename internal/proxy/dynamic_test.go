@@ -3,6 +3,7 @@ package proxy
 import (
 	"math/rand/v2"
 	"net/netip"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -45,6 +46,32 @@ func TestRememberedClientsInsideANetwork(t *testing.T) {
 				t.Fatalf("seed %d: inside %s: %v, want %v", seed, p, got, want)
 			}
 		}
+	}
+}
+
+// A client that is remembered while a network around it is blocked is looked
+// for at once. That must not order all remembered clients again.
+func TestNewRememberedClientIsCheap(t *testing.T) {
+	g := &RolloutGate{now: time.Now, dyn: map[netip.Addr]time.Time{}}
+	for i := range maxRemembered - 50 { // so that some have to go, too
+		g.dyn[netip.AddrFrom4([4]byte{100, byte(i >> 16), byte(i >> 8), byte(i)})] = time.Now().Add(rememberFor - time.Hour)
+	}
+	blocked := netip.MustParsePrefix("203.0.113.0/24")
+	g.dynamicIn(blocked)
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	for i := range 100 {
+		g.noteDynamic(netip.AddrFrom4([4]byte{203, 0, 113, byte(i)}))
+		if n := len(g.dynamicIn(blocked)); n != i+1 {
+			t.Fatalf("%d clients found, want %d", n, i+1)
+		}
+	}
+	runtime.ReadMemStats(&after)
+	if per := (after.TotalAlloc - before.TotalAlloc) / 100; per > 1<<20 {
+		t.Errorf("each new client costs %d bytes", per)
+	}
+	if len(g.dynOrder) != len(g.dyn) || len(g.dyn) != maxRemembered || !slices.IsSortedFunc(g.dynOrder, netip.Addr.Compare) {
+		t.Errorf("%d in order of %d", len(g.dynOrder), len(g.dyn))
 	}
 }
 

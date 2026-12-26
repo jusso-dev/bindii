@@ -90,7 +90,7 @@ type RolloutGate struct {
 
 	dynMu    sync.RWMutex
 	dyn      map[netip.Addr]time.Time // remembered per-request allowlist verdicts
-	dynOrder []netip.Addr             // the addresses in dyn in order, or nil after a change of them
+	dynOrder []netip.Addr             // the addresses in dyn in order, or nil when it has to be made
 	dynDirty bool
 	allowCfg config.Allowlist
 	// allowRules fingerprints the rules in force, as read when they were
@@ -746,8 +746,14 @@ func (g *RolloutGate) noteDynamic(ip netip.Addr) {
 		}
 		delete(g.dyn, evicted)
 	}
-	if !known {
-		g.dynOrder = nil
+	if !known && g.dynOrder != nil {
+		// Kept in order rather than made again: a new client may be inside a
+		// blocked network, which asks for it at once.
+		if i, ok := slices.BinarySearchFunc(g.dynOrder, evicted, netip.Addr.Compare); ok && evicted.IsValid() {
+			g.dynOrder = slices.Delete(g.dynOrder, i, i+1)
+		}
+		i, _ := slices.BinarySearchFunc(g.dynOrder, ip, netip.Addr.Compare)
+		g.dynOrder = slices.Insert(g.dynOrder, i, ip)
 	}
 	g.dyn[ip] = now.Add(rememberFor)
 	g.dynDirty = true
