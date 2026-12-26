@@ -555,6 +555,36 @@ func TestLongLabelsStayApart(t *testing.T) {
 	}
 }
 
+// A record that a crash cut short must not take the next one with it.
+func TestDecisionLogAfterATornRecord(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "decisions.log")
+	if err := os.WriteFile(path, []byte("{\"kind\":\"decision\"}\n{\"kind\":\"dec"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		l, err := NewDecisionLog(DecisionLogOptions{Format: "json", File: path})
+		if err != nil {
+			t.Fatal(err)
+		}
+		l.Log(sampleEvent())
+		l.Log(sampleEvent())
+		if err := l.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, _ := os.ReadFile(path)
+	whole, lines := 0, 0
+	for line := range bytes.Lines(b) {
+		lines++
+		if json.Valid(line) {
+			whole++
+		}
+	}
+	if whole != 5 || lines != 6 {
+		t.Fatalf("%d of %d lines can be read, want 5 of 6:\n%s", whole, lines, b)
+	}
+}
+
 func TestTracingTailSampling(t *testing.T) {
 	exp := tracetest.NewInMemoryExporter()
 	tr, err := NewTracing(context.Background(), TracingOptions{SampleRatio: 0, SpanExporter: exp, Version: "test"})

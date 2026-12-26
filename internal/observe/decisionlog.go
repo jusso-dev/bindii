@@ -23,6 +23,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/jusso-dev/bindii/internal/logging"
 )
 
 // DecisionEvent is one detection or decision for the SIEM log. Every
@@ -520,7 +522,12 @@ func (l *DecisionLog) run() {
 	bw := bufio.NewWriterSize(l.out, 64<<10)
 	flush := time.NewTicker(time.Second)
 	defer flush.Stop()
+	torn := true // the file may end within a record: after a crash, or a write that failed
 	write := func(line []byte) {
+		if torn && l.path != "" && logging.EndsMidLine(l.path) {
+			_ = bw.WriteByte('\n')
+		}
+		torn = false
 		_, err1 := bw.Write(line)
 		err2 := bw.WriteByte('\n')
 		if err1 != nil || err2 != nil {
@@ -528,6 +535,7 @@ func (l *DecisionLog) run() {
 			// bufio errors are sticky: start a fresh buffer so one failed
 			// write does not discard every later record.
 			bw.Reset(l.out)
+			torn = true
 		} else {
 			l.written.Add(1)
 		}
@@ -547,6 +555,7 @@ func (l *DecisionLog) run() {
 			if bw.Flush() != nil {
 				l.errors.Add(1)
 				bw.Reset(l.out)
+				torn = true
 			}
 		case <-l.reopen:
 			_ = bw.Flush()
@@ -562,6 +571,7 @@ func (l *DecisionLog) run() {
 				}
 			}
 			bw = bufio.NewWriterSize(l.out, 64<<10)
+			torn = true
 			l.mu.Unlock()
 		case <-l.done:
 		drain:

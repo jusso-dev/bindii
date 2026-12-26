@@ -67,6 +67,24 @@ type logFile struct {
 	f    *os.File
 }
 
+// EndsMidLine reports whether a file of lines ends within one: a full disk or
+// a crash cut it short. What is appended next must begin with a newline, or it
+// becomes part of the torn line, and both are lost.
+func EndsMidLine(path string) bool {
+	f, err := os.Open(path) // #nosec G304 -- operator supplied path
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
+		return false
+	}
+	var last [1]byte
+	_, err = f.ReadAt(last[:], st.Size()-1)
+	return err == nil && last[0] != '\n'
+}
+
 func (l *logFile) Reopen() error {
 	f, err := os.OpenFile(l.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600) // #nosec G304 -- operator supplied path
 	if err != nil {
