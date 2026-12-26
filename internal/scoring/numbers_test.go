@@ -1,6 +1,10 @@
 package scoring
 
-import "testing"
+import (
+	"fmt"
+	"testing"
+	"time"
+)
 
 // Another number for a database to calculate with is another attempt. The number
 // of a page, the time that a dashboard is about, or the key of an order is not.
@@ -58,5 +62,25 @@ func TestNumbersToCalculateWith(t *testing.T) {
 		if got := c.change.Tells(c.rejected); got != c.want {
 			t.Errorf("%d with %.1f rejected: %d", c.change, c.rejected, got)
 		}
+	}
+}
+
+// The score goes by the answers, too. A page that asks for one order after
+// another is refused each time, and whoever reads a database only now and then.
+func TestScoreOfOtherNumbers(t *testing.T) {
+	score := func(refused func(i int) bool) float64 {
+		s, most := newSim(t), 0.0
+		for i := range 60 {
+			ev := req(client("203.0.113.9", "browser"), "POST", "/graphql", "", fmt.Sprintf(`{"query":"{ order(id: %d) { total } }"}`, 1000+i), 200)
+			if refused(i) {
+				ev.SetStatus(403)
+			}
+			most = max(most, s.step(ev, 700*time.Millisecond).Score)
+		}
+		return most
+	}
+	all, some := score(func(i int) bool { return i >= 4 }), score(func(i int) bool { return i%2 == 0 })
+	if all > 20 || some < 40 {
+		t.Errorf("%.0f points if all are refused, and %.0f if some are", all, some)
 	}
 }

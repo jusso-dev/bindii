@@ -71,7 +71,9 @@ type Evt struct {
 	Outage         bool // it has, answers with a server error now, and fails there for requests that worked before
 	SessionKey     string
 	MatchedRule    string
-	IDValue        int // last numeric path segment (object id), 0 when none
+	IDValue        int  // last numeric path segment (object id), 0 when none
+	Object         int  // see scoring.Event.Object
+	OftenCreates   bool // a good part of what the group sends creates something
 	Decoy          bool
 	Rejected       bool   // see scoring.Event.Rejected
 	KnownEndpoint  bool   // see scoring.Event.Known
@@ -189,7 +191,7 @@ func (f *Filter) String() string {
 }
 
 // historyFields are those that depend on what the group sent before.
-var historyFields = []string{"PayloadChanged", "PayloadSimilar", "OftenRejected"}
+var historyFields = []string{"PayloadChanged", "PayloadSimilar", "OftenRejected", "OftenCreates"}
 
 // CompileFilter compiles a boolean expression. Empty means always true.
 func CompileFilter(src string) (*Filter, error) {
@@ -362,6 +364,7 @@ func FromEvent(ev *scoring.Event, score float64) Evt {
 		SessionKey: ev.SessionKey, MatchedRule: ev.MatchedRule, Decoy: ev.Decoy, Rejected: ev.Rejected(), KnownEndpoint: ev.Known, Guess: int(ev.Guess()), // #nosec G115 -- a hash
 
 		IDValue:  int(ev.IDValue),
+		Object:   int(ev.Object), // #nosec G115 -- a hash
 		Encoding: ev.Encoding.String(), Evasion: ev.Evasion().String(), ContentType: ev.ContentType, IsAsset: ev.IsAsset, BrowserLike: ev.BrowserLike,
 		Score: score,
 		Client: Client{

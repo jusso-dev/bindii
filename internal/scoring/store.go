@@ -458,7 +458,9 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, several bool) 
 	binary.LittleEndian.PutUint64(pb[8:], ph)
 	payload := maphash.Bytes(seed, pb[:])
 	again := w.sigs.has(payload, gen)
-	if !loaded {
+	if last := &w.answered; last.at != 0 && last.pathHash == ph && last.payload.Change(ev.PayloadID()) == OtherNumbers && OtherNumbers.Tells(w.rejectedShare(ph)) == Similar {
+		again = true // as far as anybody can tell
+	} else if !loaded {
 		w.sigs.add(payload, gen)
 	}
 	if rejected && !again {
@@ -566,12 +568,12 @@ func (w *Window) follow(ev *Event, prev, cur *recent, again bool) {
 	}
 }
 
-// rejectedShare returns how many of the latest requests to an endpoint the
+// rejectedShare returns how many of the latest eight requests to an endpoint the
 // application rejected. With fewer than four there is little to go by.
 func (w *Window) rejectedShare(pathHash uint64) float64 {
 	n, rejected := 0, 0
-	for i := range min(w.recentN, recentRing) {
-		if r := &w.recent[i]; r.pathHash == pathHash && !r.held {
+	for i := w.recentN - 1; i >= max(0, w.recentN-recentRing) && n < 8; i-- {
+		if r := &w.recent[i%recentRing]; r.pathHash == pathHash && !r.held {
 			if n++; r.rejected {
 				rejected++
 			}

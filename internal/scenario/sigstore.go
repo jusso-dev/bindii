@@ -27,6 +27,8 @@ type sigStore struct {
 type sigEntry struct {
 	key  string
 	last []endpointSig // latest first, at most maxEndpoints
+	// made is the share of the latest requests that created something.
+	made float32
 	// guesses are those at forms.
 	guesses scoring.Guesses
 }
@@ -48,6 +50,7 @@ type history struct {
 	guess    bool // another password for a user, see scoring.Guesses
 	sprayed  bool // the same password for another user, see scoring.Guesses
 	served   bool // it has accepted a request of the group here before; see Evt.ServedBefore
+	creates  bool // much of what the group sends creates something
 }
 
 // index numbers the kinds of history.
@@ -67,6 +70,9 @@ func (h history) index() (i int) {
 	if h.sprayed {
 		i |= 16
 	}
+	if h.creates {
+		i |= 32
+	}
 	return i
 }
 
@@ -78,6 +84,11 @@ const (
 	// client that has every other request rejected. One that has one in ten
 	// rejected does not get there.
 	oftenRejected = 0.3
+	// madeWeight is that of the latest request in the share of those that create
+	// something, and oftenCreates is what a program reaches with the second thing
+	// that it creates. It looks whether each is there before.
+	madeWeight   = 0.1
+	oftenCreates = 0.15
 )
 
 // maxEndpoints bounds the endpoints remembered for a group. A page makes
@@ -88,6 +99,12 @@ const maxEndpoints = 16
 // it. The first one that an endpoint gets differs from none. What Bindii
 // answered did not get there, and says nothing about how the client fares.
 func (e *sigEntry) seen(ev *scoring.Event, endpoint uint64, rejected bool) (h history) {
+	h.creates = e.made >= oftenCreates
+	if !ev.ByBindii {
+		if e.made *= 1 - madeWeight; ev.Created() {
+			e.made += madeWeight
+		}
+	}
 	payload := ev.PayloadID()
 	guess, sprayed := e.guesses.Note(ev)
 	rejected = rejected || guess
@@ -97,7 +114,7 @@ func (e *sigEntry) seen(ev *scoring.Event, endpoint uint64, rejected bool) (h hi
 	if i >= 0 {
 		share = e.last[i].rejected
 		change := e.last[i].payload.Change(payload).Tells(float64(share))
-		h = history{changed: change != scoring.Same, similar: change == scoring.Similar, rejected: share >= oftenRejected, served: e.last[i].served}
+		h.changed, h.similar, h.rejected, h.served = change != scoring.Same, change == scoring.Similar, share >= oftenRejected, e.last[i].served
 	}
 	switch {
 	case ev.ByBindii:

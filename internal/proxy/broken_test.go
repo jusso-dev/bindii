@@ -226,8 +226,10 @@ func TestBrokenWithNumbersToCalculateWith(t *testing.T) {
 			t.Errorf("error %d among others is not to blame", i)
 		}
 	}
-	if a.ask("198.51.100.2", "POST", "/other", order(1), 500) {
-		t.Error("nothing has worked there")
+	for i := range 3 * inARow {
+		if a.ask("198.51.100.2", "POST", "/other", order(i), 500) {
+			t.Error("nothing has worked there")
+		}
 	}
 	for i := range maxFailing + 100 {
 		word := fmt.Sprintf(`{"q":"%c%c%c (1)"}`, 'a'+i%26, 'a'+i/26%26, 'a'+i/676)

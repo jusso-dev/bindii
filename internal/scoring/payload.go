@@ -437,7 +437,7 @@ const maxTail = 2 * maxTokens
 // Hamming distance measures how different two payloads are. hash is exact:
 // any other change gives a new value, for distinct counting.
 func Payload(normPath, rawQuery string, body []byte) (sig, hash uint64) {
-	sig, hash, _ = payload(normPath, "", rawQuery, body, 0, "")
+	sig, hash, _ = payload(normPath, "", rawQuery, body, 0, "", &objectID{n: -1})
 	return sig, hash
 }
 
@@ -445,13 +445,13 @@ func Payload(normPath, rawQuery string, body []byte) (sig, hash uint64) {
 // have a section and limits of their own, like the query and the body, so
 // that filling one does not push out another. basic is a hash of basic
 // credentials, or 0. c are the user name and the password or code alone, if there
-// is one of the latter.
+// is one of the latter. object gets the numbers in the query and in the body.
 //
 // Numbers with a unit, case, and what is between the tokens do not count in sig,
 // nor does the content of a file. In hash they do, and so does what comes after
 // the limits, as it is. It has a seed: nobody can choose payloads that have the
 // same, or learn a password from it.
-func payload(normPath, params, rawQuery string, body []byte, basic uint64, contentType string) (sig, hash uint64, c credentials) {
+func payload(normPath, params, rawQuery string, body []byte, basic uint64, contentType string, object *objectID) (sig, hash uint64, c credentials) {
 	file := isFile(contentType)
 	var v [64]int32
 	add := func(prefix, tok string, weight int32) {
@@ -487,6 +487,7 @@ func payload(normPath, params, rawQuery string, body []byte, basic uint64, conte
 		for _, w := range words {
 			last := f.last
 			name := f.next(w)
+			object.named(name, w.text)
 			t := normToken(last, w)
 			if content := prefix == "b:" && file || f.in && f.file; !content {
 				if isMeasure(t) {

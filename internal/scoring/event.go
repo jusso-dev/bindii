@@ -84,6 +84,7 @@ type Event struct {
 	EncodingInURL EncodingFlags // those in the path and the query
 	ContentType   string        // request Content-Type media type, lower-case
 	IDValue       int64         // last numeric path segment, 0 when none
+	Object        uint64        // a hash of the endpoint and the numbers that say which object of it is meant, 0 without any
 	IsAsset       bool          // static asset by extension
 	AcceptsHTML   bool          // Accept header prefers text/html
 	BrowserLike   bool          // user agent looks like a browser
@@ -353,7 +354,9 @@ func (ev *Event) SetText(rawPath, rawQuery string, body []byte) {
 	ev.QueryKeys = QueryKeys(q)
 	ev.passwordField = hasPasswordField(plainLetters(q)) || hasPasswordField(plainLetters(string(body[:min(len(body), maxSignInText)]))) ||
 		len(body) > maxSignInText && hasPasswordField(plainLetters(string(body[max(maxSignInText, len(body)-maxTail):])))
-	ev.PayloadSig, ev.PayloadHash, ev.credentials = payload(ev.Path, pathParams(rawPath), rawQuery, body, ev.basic, ev.ContentType)
+	object := newObjectID(ev.Path, ev.RawPath)
+	ev.PayloadSig, ev.PayloadHash, ev.credentials = payload(ev.Path, pathParams(rawPath), rawQuery, body, ev.basic, ev.ContentType, &object)
+	ev.Object = object.sum()
 	ev.numbers = numbers(ev.RawPath, rawQuery, body, ev.ContentType) ^ ev.tricks
 	ev.PayloadHash ^= ev.tricks
 	if code := codeInPath(ev.RawPath); code != "" {

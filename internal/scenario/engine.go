@@ -160,7 +160,7 @@ func (e *Engine) Process(ev *scoring.Event, score float64) []Match {
 	base.Outage = base.maybeBroken() && e.sigs.outage(ev)
 	// Scenarios differ only in what depends on the groupby field (PayloadChanged,
 	// PayloadSimilar and OftenRejected), so few inputs are built per event, not one each.
-	var inputs [32]input
+	var inputs [64]input
 	k := len(set.list)
 	off := int(n % uint64(max(k, 1)))
 	for i := 0; i < k; i++ {
@@ -181,7 +181,7 @@ func (e *Engine) Process(ev *scoring.Event, score float64) []Match {
 		if in.evt == nil {
 			evt := base
 			evt.PayloadChanged, evt.PayloadSimilar, evt.OftenRejected = h.changed, h.similar, h.rejected
-			evt.Rejected, evt.Sprayed = evt.Rejected || h.guess, h.sprayed
+			evt.Rejected, evt.Sprayed, evt.OftenCreates = evt.Rejected || h.guess, h.sprayed, h.creates
 			*in = newInput(&evt)
 		}
 		m, ok := e.evalSafe(s, st, ev, *in)

@@ -131,6 +131,7 @@ var groupFields = map[string]func(*Evt) string{
 	"evt.MatchedRule":           func(e *Evt) string { return e.MatchedRule },
 	"evt.IDValue":               func(e *Evt) string { return itoa(e.IDValue) },
 	"evt.Guess":                 func(e *Evt) string { return itoa(e.Guess) },
+	"evt.Object":                func(e *Evt) string { return itoa(e.Object) },
 }
 
 // payloadField is the one that stands for a payload.
@@ -421,7 +422,7 @@ func compileNode(file string, n *yaml.Node) (*Scenario, Errors) {
 	}
 	if usesHistory {
 		if !historyGroupable(def.GroupBy) {
-			add("filter", "evt.PayloadChanged, evt.PayloadSimilar and evt.OftenRejected need groupby on evt.Client.IP, evt.Client.CorrelationKey, evt.SessionKey, evt.Client.Prefix or evt.Client.JA4")
+			add("filter", "evt.PayloadChanged, evt.PayloadSimilar, evt.OftenRejected and evt.OftenCreates need groupby on evt.Client.IP, evt.Client.CorrelationKey, evt.SessionKey, evt.Client.Prefix or evt.Client.JA4")
 		}
 	}
 	if len(def.Labels) > MaxLabels {

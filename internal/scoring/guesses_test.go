@@ -1,6 +1,7 @@
 package scoring
 
 import (
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -126,8 +127,9 @@ func TestGuesses(t *testing.T) {
 		"the password twice, then once": {"POST", "/register", asForm, 302, "/login", false, []sent{
 			{"email=ann@example.com&password=kettle&password_confirmation=kettle", no}, {"email=ann@example.com&password=kettle", no},
 		}},
-		"a terminal":     {"POST", "/clock", asForm, 302, "/clock", false, []sent{{"account=acme&pin=4711", no}, {"account=acme&pin=4712", no}, {"account=acme&pin=4713", no}}},
-		"without a name": {"POST", "/door", asForm, 302, "/door", false, []sent{{"password=kettle", no}, {"password=teapot", no}}},
+		"the number of a page": {"POST", "/confirm", asForm, 200, page, false, []sent{{"id=1&password=kettle", no}, {"id=1&password=teapot", no}}},
+		"a terminal":           {"POST", "/clock", asForm, 302, "/clock", false, []sent{{"account=acme&pin=4711", no}, {"account=acme&pin=4712", no}, {"account=acme&pin=4713", no}}},
+		"without a name":       {"POST", "/door", asForm, 302, "/door", false, []sent{{"password=kettle", no}, {"password=teapot", no}}},
 		"a list that is searched, with a filled-in box to sign in": {"POST", "/users.aspx", asForm, 200, page, false, []sent{
 			{"txtUser=cook&txtPassword=teapot&FindUser=ann", no}, {"txtUser=cook&txtPassword=teapot&FindUser=ben", no},
 			{"txtUser=dora&txtPassword=kettle&FindUser=", no}, {"txtUser=dora&txtPassword=kettle&FindUser=emil", no}, {"txtUser=dora&txtPassword=saucer&FindUser=emil", guess},
@@ -304,5 +306,31 @@ func TestSearchGuessCostIsBounded(t *testing.T) {
 		again.SearchGuess("", body, false)
 	}); n > 200 {
 		t.Errorf("%.0f allocations for %d bytes", n, len(body))
+	}
+}
+
+// Where a redirect after a form to sign in says that it went wrong.
+func TestLeadsBack(t *testing.T) {
+	for _, c := range []struct {
+		path, referer, location string
+		want                    bool
+	}{
+		{"/enter", "", "/enter", true}, {"/enter", "", "https://shop.example/Enter/?next=%2F", false}, {"/enter", "", "https://shop.example/enter?next=%2F", true},
+		{"/enter", "", "?again=1", true}, {"/enter", "", "/start?error=1", true}, {"/enter", "", "/start?msg=invalid_login", true}, {"/enter", "", "/login", true},
+		{"/enter", "", "/users/sign_in", true}, {"/enter", "", "/wrong-password", true},
+		{"/enter", "https://shop.example/basket?step=2", "/basket?step=2", true}, {"/enter", "https://shop.example/basket?step=2", "/basket?step=3", false},
+		{"/enter", "", "/", false}, {"/enter", "", "/dashboard", false}, {"/enter", "", "/blog/index", false}, {"/enter", "", "/terror/films", false},
+		{"/enter", "", "", false}, {"/enter", "", "http://[::1", false}, {"/enter", "", "/author/ann", false},
+	} {
+		for status, redirect := range map[int]bool{301: true, 302: true, 303: true, 200: false, 201: false, 304: false, 307: false} {
+			ev := &Event{Method: "POST", ContentType: asForm}
+			ev.SetHeaders(http.Header{"Referer": {c.referer}})
+			ev.SetText(c.path, "", []byte("user=cook&password=kettle"))
+			ev.SetStatus(status)
+			ev.SetAnswer("text/plain", c.location)
+			if ev.sentBack != (c.want && redirect) {
+				t.Errorf("%s from %q to %q with %d: %t", c.path, c.referer, c.location, status, ev.sentBack)
+			}
+		}
 	}
 }
