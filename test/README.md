@@ -3,6 +3,7 @@
 Integration tests, the adversarial harness and the load test live here.
 
 - `integration/`: nftables and Nginx bouncer tests (`-tags integration`, needs root).
+- `smoke/`: builds and starts the real programs, as an operator does. CI runs it on Linux, macOS and Windows.
 - `harness/`: the adversarial AI-agent harness. `upstream/` is the dummy app, `actors/` the benign and adversarial actors, `report/` the metrics, `run/` the runner, `profiles/` the traffic profiles and `baselines/` the stored regression baselines. See [docs/benchmarks.md](../docs/benchmarks.md).
 - `bench/`: the oha load test.
 

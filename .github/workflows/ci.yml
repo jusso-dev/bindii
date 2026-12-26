@@ -108,6 +108,35 @@ jobs:
           go test -c -tags integration -o integration.test ./test/integration/
           sudo CI=true ./integration.test -test.v -test.count=1
 
+  platforms:
+    # Bindii is released for macOS and Windows as well. The programs as an
+    # operator starts them, and the tests of the packages that differ there.
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    # Until it is known to be reliable, it reports only.
+    continue-on-error: true
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          check-latest: true
+      - name: Build
+        run: go build ./...
+      - name: Start the programs
+        run: go test -count=1 -v ./test/smoke
+      - name: Packages
+        if: always()
+        run: go test -count=1 ./internal/atomicfile ./internal/config ./internal/decision ./internal/deception ./internal/feeds ./internal/identity ./internal/lifecycle ./internal/observe ./internal/rollout ./internal/scenario ./internal/scoring ./internal/secretfile ./pkg/...
+
   harness:
     # Short adversarial harness run (ci profile, about two minutes)
     # against an in-process Bindii; fails on a recall or false-positive
