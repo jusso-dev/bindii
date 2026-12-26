@@ -503,6 +503,9 @@ decision: {action: log}
 }
 
 func TestBudgetExceeded(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the clock is too coarse")
+	}
 	var list []*Scenario
 	for i := 0; i < 50; i++ {
 		s := mustParse(t, fmt.Sprintf("name: t/s%02d\ntype: trigger\nversion: 1\nfilter: 'entropy(evt.RawPath) >= 0 && evt.RawPath matches \"^/.*$\"'\ndecision: {action: log}\n", i))
@@ -847,8 +850,8 @@ func TestFIFOInFeedDirDoesNotBlock(t *testing.T) {
 }
 
 func TestUnreadableSubdirKeepsLastGood(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root can read anything")
+	if os.Geteuid() == 0 || runtime.GOOS == "windows" {
+		t.Skip("modes keep nobody from reading")
 	}
 	dir := t.TempDir()
 	sub := filepath.Join(dir, "team")

@@ -3,6 +3,7 @@ package scenario
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -60,8 +61,8 @@ func TestLinkedDirectories(t *testing.T) {
 // A linked directory that cannot be read for a moment keeps what was loaded
 // from it, like any other directory.
 func TestUnreadableLinkedDirectoryKeepsScenarios(t *testing.T) {
-	if os.Getuid() == 0 {
-		t.Skip("root may read anything")
+	if os.Getuid() == 0 || runtime.GOOS == "windows" {
+		t.Skip("modes keep nobody from reading")
 	}
 	for _, linked := range []bool{false, true} {
 		dir := t.TempDir()

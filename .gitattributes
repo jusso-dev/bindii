@@ -1,0 +1,4 @@
+# The same line ends on every system: some files are built into the programs, and
+# the tests read the documentation.
+* text=auto eol=lf
+*.bin binary

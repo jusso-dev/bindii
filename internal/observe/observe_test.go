@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -103,6 +104,9 @@ func TestCEFFormatAndEscaping(t *testing.T) {
 }
 
 func TestDecisionLogAsyncReopenAndDrops(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("nobody can rename an open file")
+	}
 	dir := t.TempDir()
 	path := filepath.Join(dir, "decisions.log")
 	l, err := NewDecisionLog(DecisionLogOptions{Format: "json", File: path, Buffer: 4})

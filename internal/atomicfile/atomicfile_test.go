@@ -4,11 +4,12 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
 func TestWrite(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "new", "state.json")
+	path, modes := filepath.Join(t.TempDir(), "new", "state.json"), runtime.GOOS != "windows"
 	for _, want := range []string{"first", "second, longer than the first", ""} {
 		if err := Write(path, []byte(want)); err != nil {
 			t.Fatal(err)
@@ -17,11 +18,11 @@ func TestWrite(t *testing.T) {
 		if err != nil || string(got) != want {
 			t.Fatalf("read %q, %v; want %q", got, err, want)
 		}
-		if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0o600 {
+		if st, err := os.Stat(path); err != nil || modes && st.Mode().Perm() != 0o600 {
 			t.Fatalf("mode %v, %v; want 0600", st.Mode(), err)
 		}
 	}
-	if st, err := os.Stat(filepath.Dir(path)); err != nil || st.Mode().Perm() != 0o700 {
+	if st, err := os.Stat(filepath.Dir(path)); err != nil || modes && st.Mode().Perm() != 0o700 {
 		t.Fatalf("directory mode %v, %v; want 0700", st.Mode(), err)
 	}
 }
@@ -66,6 +67,9 @@ func TestPublishIsNeverSeenHalfWritten(t *testing.T) {
 		default:
 		}
 		got, err := os.ReadFile(path)
+		if err != nil && runtime.GOOS == "windows" {
+			continue // nobody may open it while it is replaced
+		}
 		if err != nil || !bytes.Equal(got, first) && !bytes.Equal(got, second) {
 			t.Fatalf("read %d bytes, %v", len(got), err)
 		}

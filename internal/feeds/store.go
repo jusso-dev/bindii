@@ -178,7 +178,7 @@ func (s *Store) Stage(source string, b *Bundle) (string, error) {
 		}
 	}
 	_ = os.RemoveAll(vdir)
-	if err := os.Rename(tmp, vdir); err != nil {
+	if err := atomicfile.Rename(tmp, vdir); err != nil {
 		return "", err
 	}
 	return vdir, nil
@@ -192,8 +192,12 @@ func (s *Store) Switch(source, version string) {
 	link := filepath.Join(s.dir(source), "current")
 	tmp := link + ".tmp"
 	_ = os.Remove(tmp)
-	if err := os.Symlink(filepath.Join("versions", version), tmp); err != nil || os.Rename(tmp, link) != nil {
-		_ = os.Remove(link)
+	if err := os.Symlink(filepath.Join("versions", version), tmp); err == nil && os.Rename(tmp, link) == nil {
+		return
+	}
+	// Windows does not replace a link to a directory either.
+	if _ = os.Remove(link); os.Rename(tmp, link) != nil {
+		_ = os.Remove(tmp)
 	}
 }
 
@@ -267,11 +271,11 @@ func (s *Store) MirrorScenarios(source string, b *Bundle) error {
 	old := dir + ".old"
 	_ = os.RemoveAll(old)
 	if _, err := os.Stat(dir); err == nil {
-		if err := os.Rename(dir, old); err != nil {
+		if err := atomicfile.Rename(dir, old); err != nil {
 			return err
 		}
 	}
-	if err := os.Rename(tmp, dir); err != nil {
+	if err := atomicfile.Rename(tmp, dir); err != nil {
 		return err
 	}
 	_ = os.RemoveAll(old)

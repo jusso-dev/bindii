@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -88,8 +89,8 @@ func TestSyslogTimestamp(t *testing.T) {
 // If the file cannot be opened again after a rotation, records go on into the
 // one that is open.
 func TestDecisionLogFailedReopen(t *testing.T) {
-	if os.Getuid() == 0 {
-		t.Skip("root may write anywhere")
+	if os.Getuid() == 0 || runtime.GOOS == "windows" {
+		t.Skip("modes keep nobody from writing")
 	}
 	dir := filepath.Join(t.TempDir(), "log")
 	file := filepath.Join(dir, "decisions.log")

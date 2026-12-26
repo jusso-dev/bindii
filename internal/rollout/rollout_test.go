@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -618,7 +619,7 @@ func TestStateAndResumeFiles(t *testing.T) {
 		t.Fatalf("load: %+v %v", got, err)
 	}
 	st, _ := os.Stat(filepath.Join(dir, StateFile))
-	if st.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && st.Mode().Perm() != 0o600 {
 		t.Fatalf("state file mode %v", st.Mode().Perm())
 	}
 	if TakeResume(dir) {

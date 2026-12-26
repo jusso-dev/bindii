@@ -249,6 +249,16 @@ The images `bindii` and `bindii-bouncer-nft` must be public, so anonymous pulls 
 
 If a release fails after its images are pushed (a later attestation, scan or verification step fails), the `latest` tag may point at an image without every attestation. Retag `latest` to the previous release's digest (`docker buildx imagetools create -t ghcr.io/jusso-dev/bindii:latest ghcr.io/jusso-dev/bindii@sha256:<previous>`). Mark the GitHub release as a prerelease or delete it, fix, and tag again. Prerelease tags (`v0.2.0-rc.1`) never move `latest`, so use one to rehearse a release.
 
+## Windows
+
+The releases have `bindii`, `bindii-bouncer-http` and `bindii-bouncer-cloud` for Windows as well (the firewall bouncer is for Linux). They work like on other systems, except for this:
+
+- **Paths:** set `state.data_dir`, and give the configuration with `--config`. The defaults are paths of Linux.
+- **The CLI** talks to `server.admin_listen` with the token in the state directory, because there is no admin socket.
+- **Permissions:** Bindii does not check who may read its files. Restrict the folders to the account that it runs as.
+- **Service:** `bindii serve` is a console program. Start it with a service wrapper or the Task Scheduler. Changes of the configuration are noticed as usual; there is no `SIGHUP`.
+- **Logs:** Windows does not let anybody rename a file that is open, so the decision log cannot be rotated while Bindii runs. Send it to syslog or OTLP instead, or rotate it at a restart.
+
 ## Upgrades and backups
 
 **Upgrades.** Read the release notes and what changes for you ([upgrading.md](upgrading.md)), and verify the release ([verify.md](verify.md)).

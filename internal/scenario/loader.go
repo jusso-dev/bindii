@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -414,7 +415,7 @@ func listFiles(src Source) (out []string, errs []pathErr, ok bool) {
 					} else if rel, err := filepath.Rel(root, real); err != nil || !filepath.IsLocal(rel) || rel == "." {
 						errs = append(errs, pathErr{p, errors.New("the link leads out of the scenario directory, or to it, and is not followed")})
 					} else if !slices.Contains(via, real) && len(via) < maxLinkDepth {
-						walk(p+inside, append(via[:len(via):len(via)], real))
+						walk(into(p, real), append(via[:len(via):len(via)], real))
 					}
 				}
 				return nil
@@ -430,14 +431,21 @@ func listFiles(src Source) (out []string, errs []pathErr, ok bool) {
 	if src.Origin == "feed" {
 		walk(src.Dir, nil)
 	} else {
-		walk(src.Dir+inside, nil) // the directory may be a link itself
+		walk(into(src.Dir, root), nil) // the directory may be a link itself
 	}
 	sort.Strings(out)
 	return out, errs, rootOK
 }
 
-// inside makes WalkDir go into a directory that is reached by a link.
-const inside = string(filepath.Separator) + "."
+// into returns what makes WalkDir go into the directory real, which path may be a
+// link to. Files keep the names that they have by the link. Windows does not go
+// there by that name.
+func into(path, real string) string {
+	if runtime.GOOS == "windows" {
+		return real
+	}
+	return path + string(filepath.Separator) + "."
+}
 
 // maxLinkDepth bounds links to directories within directories reached by one.
 const maxLinkDepth = 8
