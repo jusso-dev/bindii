@@ -85,6 +85,7 @@ say("just started", { mode: "shadow", started_at: iso(now - hour), ...w(0, {}, {
 say("quiet", w(0, null, null), "Enforcing: no requests in the last 24 hours", "");
 say("rolled back", { rollback: { forced_shadow: true }, ...w(394, { block: 37 }, { block: 12 }) }, "Enforcement is off", "37 of 394 requests stopped in the last 24 hours. 12 more would have been stopped");
 check("started an hour ago", run("st = " + JSON.stringify(status({ started_at: iso(now - hour) })) + "; summary(st, now)[0]").replace(/[0-9]{2}:[0-9]{2}$/, "T"), "Enforcing: 0 of 1,394 requests stopped since T");
+check("started yesterday", run("st = " + JSON.stringify(status({ started_at: iso(now - 20 * hour) })) + "; summary(st, now)[0]").replace(/[0-9]{2}:[0-9]{2}$/, "T"), "Enforcing: 0 of 1,394 requests stopped since 25 Dec, T");
 
 ctx.st = status({ rollback: { forced_shadow: true, reason: "block rate 12%" }, inspection: "bypassed", canary_reuse: 2, health: { proxy: "degraded: x", feeds: "degraded: 1 source(s) failing", scenarios: "degraded: a.yaml:1: type", decisions: "degraded: disk is full" } });
 check("notices", run('notices(st, [{ source: "a", last_error: "refused" }, { source: "b" }], { errors: ["a.yaml:1: type"], warnings: ["no such scenario"] }).map((n) => n.map((p) => p.code ? "<" + p.code + ">" : p).join("")).join(" | ")'),

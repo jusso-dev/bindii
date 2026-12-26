@@ -30,11 +30,11 @@ function el(tag, text, cls) {
 function num(n) { return Number(n || 0).toLocaleString("en-AU"); }
 
 // clock is the time of day, with the day unless it is today.
-function clock(t, seconds) {
+function clock(t, seconds, now = Date.now()) {
   const d = new Date(t);
   if (!t || isNaN(d)) return "";
   const time = d.toLocaleTimeString("en-AU", { hour12: false, hour: "2-digit", minute: "2-digit", second: seconds ? "2-digit" : undefined });
-  return d.toDateString() === new Date().toDateString() ? time : d.toLocaleDateString("en-AU", { day: "numeric", month: "short" }) + ", " + time;
+  return d.toDateString() === new Date(now).toDateString() ? time : d.toLocaleDateString("en-AU", { day: "numeric", month: "short" }) + ", " + time;
 }
 
 // span is a length of time in its largest unit.
@@ -60,7 +60,7 @@ function summary(st, now) {
   const w = st.window, rb = st.rollback || {};
   const did = total(w.enforced), would = total(w.would_action);
   const from = Math.max(new Date(w.since), new Date(st.started_at));
-  const period = now - from < (DAY - 600) * 1000 ? "since " + clock(from) : "in the last 24 hours";
+  const period = now - from < (DAY - 600) * 1000 ? "since " + clock(from, false, now) : "in the last 24 hours";
   const requests = num(w.requests) + (w.requests === 1 ? " request" : " requests");
   if (st.inspection) {
     return [st.inspection === "refused" ? "Bindii refuses all requests" : "Requests pass without inspection", num(did) + " of " + requests + " stopped " + period];
