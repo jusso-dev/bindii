@@ -242,4 +242,15 @@ Three of them ask whether a client learns from the errors it gets: `agentic-prob
 | `decoy-hit` | trigger, IP | Any request to a decoy route | None by construction, provided decoys never overlap real content | `deception.decoys` ([deception.md](deception.md)) |
 | `scanner-user-agent` | trigger, IP, log only | Publicly documented default user agents of scanners and agent frameworks (sqlmap, nikto, nuclei, ffuf and similar) | Authorised scans; trivially evaded, so a weak signal only | Leave as log |
 
+### Guessed passwords and codes
+
+A wrong password is a rejection like any other to `agentic-probe-mutate-retry`, `agentic-error-feedback-chase` and `agentic-proxy-rotation`, whatever the application answers: 401, 403 or 422, the form again with 200, or a redirect back to it. What counts as another guess is the user name together with the password, one-time code, PIN or card number ([scoring.md](scoring.md)). About ten in a row are enough, from one client or from several addresses with the same fingerprint. `credential-guessing` is for those who change their fingerprint each time.
+
+Bindii does not replace the limits of the application, because it cannot see everything:
+
+- An API that answers a wrong password with 200 and JSON looks as if it had accepted it.
+- Fields whose names say nothing (`p`, `answer`, a GraphQL variable) are compared like all others. Words still count as different, numbers do not.
+- Guesses that are slower than about one every ten seconds, or that come from many addresses with a fingerprint each, stay below every threshold. Lock accounts, or slow them down, after a few wrong passwords.
+- A client that signs in with an account of its own after every guess is refused less often than the scenarios ask for.
+
 Decisions use the scope that follows the attacker best: correlation keys for behaviour that survives IP rotation, with a challenge for addresses that took no part, and IPs for reconnaissance that is cheap to repeat.
