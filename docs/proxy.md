@@ -72,6 +72,8 @@ Apart from these headers, the application sees the request the client sent, and 
 
 A request may reach the application more than once only if that is safe. When the upstream closes a connection that Bindii has kept open, Go's HTTP client repeats a request without a body (GET, HEAD, OPTIONS, TRACE) on another, as often as that happens, and any request of which nothing had been sent. Bindii does the same for PUT and DELETE, once and on a new connection, unless more of the body than its inspected start had been read (large bodies, and those without a length), and for all of these if the connection was lost because another client went away. A POST or PATCH that was partly sent is never repeated: the client gets a 502.
 
+When a client goes away before the application has answered, as a browser does when its user moves on or a search box looks up the next letter, Bindii cancels the request to the application too. It still counts as a request, but not as an error of the client or the application: its status is recorded as 0.
+
 What HTTP lets a proxy change may change: reason phrases, the case of header names, characters in the path that must be escaped, and repeated `User-Agent` or `TE` headers. Trailers of requests, which HTTP allows a proxy to drop, are dropped: no application should depend on them, and they would pass uninspected.
 
 ## Timeouts

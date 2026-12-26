@@ -62,7 +62,7 @@ Turning features on or off, file paths and endpoints need a restart.
 
 | Metric | Type | Labels |
 | --- | --- | --- |
-| `bindii_requests_total` | counter | `route`, `method`, `status_class` |
+| `bindii_requests_total` | counter | `route`, `method`, `status_class` (`2xx` and so on; `other` when the client went away before there was a response) |
 | `bindii_request_duration_seconds` | histogram | `route` |
 | `bindii_inspection_duration_seconds` | histogram | `stage` |
 | `bindii_inspection_budget_exceeded_total` | counter | |

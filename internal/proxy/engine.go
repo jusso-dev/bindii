@@ -409,6 +409,9 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request, next http.Handler
 		if !completed && !rw.wroteHeader && !rw.hijacked {
 			status = http.StatusInternalServerError
 		}
+		if rc.abandoned {
+			status = 0
+		}
 		rc.resp = ResponseMeta{Status: status, Bytes: rw.bytes, Duration: e.now().Sub(start)}
 		if rw.bytes == 0 {
 			if sz, ok := w.(interface{ Size() int }); ok && sz.Size() > 0 {

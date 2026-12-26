@@ -205,6 +205,16 @@ func newReverseProxy(target *url.URL, tr *http.Transport, preserveHost bool, o R
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			if errors.Is(r.Context().Err(), context.Canceled) {
+				// The client went away while the upstream was at work, as
+				// browsers do when their user moves on. Nothing failed. The
+				// status is for a client that only stopped sending.
+				if rc, ok := FromContext(r.Context()); ok {
+					rc.abandoned = true
+				}
+				writeGeneric(w, http.StatusBadGateway)
+				return
+			}
 			if o.ErrorObserver != nil {
 				o.ErrorObserver(r, err)
 			}
@@ -212,9 +222,7 @@ func newReverseProxy(target *url.URL, tr *http.Transport, preserveHost bool, o R
 			if isTimeout(err) {
 				status = http.StatusGatewayTimeout
 			}
-			if r.Context().Err() == nil {
-				log.Warn("upstream request failed", "component", "proxy", "upstream", target.Host, "method", r.Method, "error", err.Error())
-			}
+			log.Warn("upstream request failed", "component", "proxy", "upstream", target.Host, "method", r.Method, "error", err.Error())
 			writeGeneric(w, status)
 		},
 		ErrorLog: slog.NewLogLogger(log.With("component", "proxy").Handler(), slog.LevelWarn),

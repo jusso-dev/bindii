@@ -73,6 +73,8 @@ type Action struct {
 
 // ResponseMeta describes the response sent to the client.
 type ResponseMeta struct {
+	// Status is 0 when there was none: the client went away before the
+	// upstream answered.
 	Status   int
 	Bytes    int64
 	Duration time.Duration
@@ -115,6 +117,9 @@ type RequestContext struct {
 
 	// FromApp reports that the application answered, not Bindii.
 	FromApp bool
+	// abandoned reports that the client went away before the upstream
+	// answered, so nobody saw a response.
+	abandoned bool
 
 	// Inspection outcome flags.
 	BudgetExceeded bool
