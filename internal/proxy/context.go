@@ -142,6 +142,7 @@ type RequestContext struct {
 	bodyPrefix  []byte
 	bodyRead    bool
 	bodyErr     error
+	late        *keptBody // a body that the stages could not see
 	annotations map[string]any
 }
 

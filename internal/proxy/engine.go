@@ -426,6 +426,7 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request, next http.Handler
 		}
 		rc.resp = ResponseMeta{Status: status, Bytes: rw.bytes, Duration: e.now().Sub(start), Type: rw.Header().Get("Content-Type"), Location: rw.Header().Get("Location")}
 		if rc.FromApp {
+			rc.useKeptBody()
 			rc.resp.Broken = e.broken.note(rc, status, start)
 			rc.resp.Known = e.known.note(rc, status)
 		}
@@ -584,11 +585,14 @@ func (e *Engine) inspect(ctx context.Context, s *Settings, rc *RequestContext) {
 	// (Content-Length > 0): the whole body is already on its way, so the
 	// read cannot stall. Streaming bodies (chunked uploads, gRPC, HTTP/2
 	// streams without a length) are never buffered, so a client waiting on
-	// the server cannot deadlock; body stages then see no body.
-	if r := rc.Request; r != nil && r.ContentLength > 0 {
+	// the server cannot deadlock; body stages then see no body, but observers
+	// do.
+	if r := rc.Request; r != nil && r.ContentLength != 0 {
 		for _, st := range stages {
 			if bs, ok := st.(BodyStage); ok && bs.NeedsBody() {
-				if _, err := rc.InspectBody(); err != nil {
+				if r.ContentLength < 0 {
+					rc.keepBody() // for the observers
+				} else if _, err := rc.InspectBody(); err != nil {
 					rc.InspectErr = err
 					return
 				}
