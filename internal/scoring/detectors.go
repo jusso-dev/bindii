@@ -73,9 +73,11 @@ func ProbeMutateRetry(s *Summary, _ *Event) (float64, string) {
 // PayloadMutation scores high variance of payload signatures combined with
 // volume: many distinct payloads per request against the same key. Whoever
 // saves, records or uploads things sends as many, and the application accepts
-// them, so it takes rejections to score in full.
+// them, so it takes rejections to score in full. What Bindii held adds nothing:
+// a visitor who is asked to pass a challenge may load the page again and again.
 func PayloadMutation(s *Summary, _ *Event) (float64, string) {
-	if s.ShortRequests < 10 {
+	answered := s.ShortRequests - s.ShortHeld
+	if answered < 10 {
 		return 0, ""
 	}
 	// Distinct (endpoint, payload) pairs beyond distinct endpoints are
@@ -85,8 +87,8 @@ func PayloadMutation(s *Summary, _ *Event) (float64, string) {
 		return 0, ""
 	}
 	ratio := variations / float64(s.ShortRequests)
-	rejected := float64(s.ShortRejected) / float64(s.ShortRequests)
-	score := ramp(ratio, 0.2, 0.8) * ramp(float64(s.ShortRequests), 10, 60) * (0.2 + 0.8*ramp(rejected, 0, 0.2))
+	rejected := float64(s.ShortRejected) / float64(answered)
+	score := ramp(ratio, 0.2, 0.8) * ramp(float64(answered), 10, 60) * (0.2 + 0.8*ramp(rejected, 0, 0.2))
 	if score == 0 {
 		return 0, ""
 	}
@@ -96,10 +98,11 @@ func PayloadMutation(s *Summary, _ *Event) (float64, string) {
 // ErrorFeedback scores a high share of rejections combined with encoding,
 // structure, content-type or method changes after them.
 func ErrorFeedback(s *Summary, _ *Event) (float64, string) {
-	if s.ShortRequests < 8 || s.EncodingShifts < 2 {
+	answered := s.ShortRequests - s.ShortHeld
+	if answered < 8 || s.EncodingShifts < 2 {
 		return 0, ""
 	}
-	errShare := float64(s.ShortRejected) / float64(s.ShortRequests)
+	errShare := float64(s.ShortRejected) / float64(answered)
 	score := ramp(errShare, 0.3, 0.8) * sat(s.EncodingShifts-1, 5)
 	if score == 0 {
 		return 0, ""

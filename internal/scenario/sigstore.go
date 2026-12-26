@@ -66,14 +66,19 @@ const (
 const maxEndpoints = 16
 
 // seen records a request to the endpoint and compares it with those before
-// it. The first one that an endpoint gets differs from none.
-func (e *sigEntry) seen(endpoint, sig uint64, rejected bool) (h history) {
+// it. The first one that an endpoint gets differs from none. What Bindii
+// answered did not get there, and says nothing about how the client fares.
+func (e *sigEntry) seen(endpoint, sig uint64, rejected, byBindii bool) (h history) {
 	i := slices.IndexFunc(e.last, func(x endpointSig) bool { return x.endpoint == endpoint })
 	share := float32(0)
-	switch {
-	case i >= 0:
+	if i >= 0 {
 		share = e.last[i].rejected
 		h = history{changed: scoring.SignaturesDiffer(e.last[i].sig, sig), rejected: share >= oftenRejected}
+	}
+	switch {
+	case byBindii:
+		return h
+	case i >= 0:
 	case len(e.last) < maxEndpoints:
 		e.last = append(e.last, endpointSig{})
 		i = len(e.last) - 1
@@ -156,7 +161,7 @@ func (s *sigStore) history(ev *scoring.Event, e *Evt) map[string]history {
 		key := k + "\x00" + v
 		if el, ok := s.m[key]; ok {
 			s.lru.MoveToFront(el)
-			out[k] = el.Value.(*sigEntry).seen(endpoint, ev.PayloadSig, e.Rejected)
+			out[k] = el.Value.(*sigEntry).seen(endpoint, ev.PayloadSig, e.Rejected, ev.ByBindii)
 			continue
 		}
 		for s.lru.Len() >= s.max {
@@ -165,7 +170,7 @@ func (s *sigStore) history(ev *scoring.Event, e *Evt) map[string]history {
 			s.lru.Remove(back)
 		}
 		ent := &sigEntry{key: key}
-		ent.seen(endpoint, ev.PayloadSig, e.Rejected)
+		ent.seen(endpoint, ev.PayloadSig, e.Rejected, ev.ByBindii)
 		s.m[key] = s.lru.PushFront(ent)
 	}
 	return out

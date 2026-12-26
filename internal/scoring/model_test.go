@@ -73,13 +73,19 @@ func (w *plainWindow) distinct(now int64, f func(*Event) []string) (n int, exact
 
 // decayed adds up the transitions f picks, each worth half as much a minute
 // later. f sees an event, the one recorded before it, and the time between.
-func (w *plainWindow) decayed(now int64, f func(prev, cur *Event, gap time.Duration) bool) float64 {
-	sum, clock := 0.0, int64(0)
+//
+// Those that Bindii answered are left out if held is false.
+func (w *plainWindow) decayed(now int64, held bool, f func(prev, cur *Event, gap time.Duration) bool) float64 {
+	sum, clock, p := 0.0, int64(0), -1
 	for i := range w.evs {
 		clock = max(clock, w.at[i]) // time does not run backwards for a late event
-		if i > 0 && f(&w.evs[i-1], &w.evs[i], time.Duration(w.at[i]-w.at[i-1]).Abs()) {
+		if w.evs[i].ByBindii && !held {
+			continue
+		}
+		if p >= 0 && f(&w.evs[p], &w.evs[i], time.Duration(w.at[i]-w.at[p]).Abs()) {
 			sum += math.Exp2(-float64(now-clock) / float64(time.Minute))
 		}
+		p = i
 	}
 	return sum
 }
@@ -118,6 +124,7 @@ func (w *plainWindow) check(s *Summary, now int64) string {
 	same("ShortRejected", s.ShortRejected, count(time.Second, 60, rejected))
 	same("ShortDecoy", s.ShortDecoy, count(time.Second, 60, func(ev *Event) bool { return ev.Decoy }))
 	same("ShortLoaded", s.ShortLoaded, count(time.Second, 60, loaded))
+	same("ShortHeld", s.ShortHeld, count(time.Second, 60, func(ev *Event) bool { return ev.ByBindii }))
 	same("LongRequests", s.LongRequests, count(time.Minute, 30, status(0, 999)))
 	same("LongErrors", s.LongErrors, count(time.Minute, 30, status(400, 999)))
 
@@ -225,13 +232,18 @@ func (w *plainWindow) check(s *Summary, now int64) string {
 	retried := func(afterRejection bool) float64 {
 		sum, clock := 0.0, int64(0)
 		full, answered := int64(0), int64(0) // of the last one that counted in full
+		p := -1                              // the last one that the application answered
 		for i := range w.evs {
 			clock = max(clock, w.at[i]) // time does not run backwards for a late event
-			if i == 0 {
+			if w.evs[i].ByBindii {
 				continue
 			}
-			prev, cur := &w.evs[i-1], &w.evs[i]
-			if time.Duration(w.at[i]-w.at[i-1]).Abs() > 10*time.Second || endpoint(prev) != endpoint(cur) || !SignaturesDiffer(prev.PayloadSig, cur.PayloadSig) {
+			before := p
+			if p = i; before < 0 {
+				continue
+			}
+			prev, cur := &w.evs[before], &w.evs[i]
+			if time.Duration(w.at[i]-w.at[before]).Abs() > 10*time.Second || endpoint(prev) != endpoint(cur) || !SignaturesDiffer(prev.PayloadSig, cur.PayloadSig) {
 				continue
 			}
 			weight := 1.0
@@ -250,7 +262,7 @@ func (w *plainWindow) check(s *Summary, now int64) string {
 		decayed("RetryLoops", s.RetryLoops, retried(true))
 	}
 	decayed("MovedOn", s.MovedOn, retried(false))
-	decayed("EncodingShifts", s.EncodingShifts, w.decayed(now, func(prev, cur *Event, gap time.Duration) bool {
+	decayed("EncodingShifts", s.EncodingShifts, w.decayed(now, false, func(prev, cur *Event, gap time.Duration) bool {
 		if !rejected(prev) || gap > 10*time.Second {
 			return false
 		}
@@ -259,7 +271,7 @@ func (w *plainWindow) check(s *Summary, now int64) string {
 		}
 		return prev.Encoding != cur.Encoding || rejected(cur) && (prev.Method != cur.Method || prev.ContentType != cur.ContentType)
 	}))
-	decayed("SeqWalk", s.SeqWalk, w.decayed(now, func(prev, cur *Event, _ time.Duration) bool {
+	decayed("SeqWalk", s.SeqWalk, w.decayed(now, true, func(prev, cur *Event, _ time.Duration) bool {
 		return endpoint(prev) == endpoint(cur) && prev.IDValue != 0 && cur.IDValue != 0 && (cur.IDValue-prev.IDValue == 1 || prev.IDValue-cur.IDValue == 1)
 	}))
 
