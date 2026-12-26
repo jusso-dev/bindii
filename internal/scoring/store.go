@@ -428,7 +428,12 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, several bool) 
 
 	gen := shortGen(now)
 	ph := maphash.String(seed, ev.Method+" "+ev.Path)
-	w.paths.add(ph, gen)
+	// A page loads hundreds of scripts and pictures. Those that are there are no
+	// sign of anything.
+	loaded := ev.IsAsset && !ev.Decoy && !ev.ByBindii && (ev.Status >= 200 && ev.Status < 300 || ev.Status == 304)
+	if !loaded {
+		w.paths.add(ph, gen)
+	}
 	// Hashed with the seed: anyone can compute PayloadHash, and could choose
 	// payloads that a sketch would take for one.
 	var pb [16]byte
@@ -436,9 +441,11 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, several bool) 
 	binary.LittleEndian.PutUint64(pb[8:], ph)
 	payload := maphash.Bytes(seed, pb[:])
 	again := w.sigs.has(payload, gen)
-	w.sigs.add(payload, gen)
+	if !loaded {
+		w.sigs.add(payload, gen)
+	}
 	if rejected && !again {
-		w.tries.Note(ev)
+		w.tries.Note(ev, ph)
 	}
 	for _, k := range ev.QueryKeys {
 		w.queryKeys.add(maphash.String(seed, k), gen)
@@ -499,7 +506,7 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, several bool) 
 			}
 			if !prev.rejected {
 				w.movedOn += weight
-			} else if !again || w.tries.Several(ev.Time) {
+			} else if !again || w.tries.Several(ev.Time, ph) {
 				w.retryLoops += weight
 			}
 		}

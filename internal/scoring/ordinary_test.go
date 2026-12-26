@@ -286,3 +286,69 @@ func TestDashboardWithoutItsSourceIsNotChallenged(t *testing.T) {
 		}
 	}
 }
+
+// Opening a large application loads hundreds of scripts, and that is no search
+// for anything. Someone who looks for files gets few of them.
+func TestLoadingAnApplicationIsNoEnumeration(t *testing.T) {
+	load := func(s *sim, c identity.Client, files, status int) (res Result) {
+		for i := range files {
+			ev := req(c, "GET", fmt.Sprintf("/assets/chunk-%s-%s.js", string(rune('a'+i%26)), strings.Repeat("x", 1+i/26)), "v=3", "", status)
+			ev.Took = 30 * time.Millisecond
+			res = s.step(ev, 5*time.Millisecond)
+		}
+		return res
+	}
+	points := func(res Result) (n float64) {
+		for _, r := range res.Reasons {
+			if r.Detector == DetEnumeration || r.Detector == DetPayloadMutation {
+				n += r.Contribution
+			}
+		}
+		return n
+	}
+	c := client("198.51.100.79", "browser")
+	for _, status := range []int{200, 304} {
+		if n := points(load(newSim(t), c, 200, status)); n > 0 {
+			t.Errorf("200 scripts answered with %d score %.1f", status, n)
+		}
+	}
+	if n := points(load(newSim(t), c, 200, 404)); n < 15 {
+		t.Errorf("200 scripts that are not there score %.1f", n)
+	}
+	// The rest counts as before, whatever is loaded with it.
+	s := newSim(t)
+	load(s, c, 200, 200)
+	var res Result
+	for i := range 150 {
+		res = s.step(req(c, "GET", fmt.Sprintf("/%s/%s", string(rune('a'+i%26)), strings.Repeat("y", 1+i/26)), "", "", 200), 50*time.Millisecond)
+	}
+	if n := points(res); n < 15 {
+		t.Errorf("150 pages score %.1f", n)
+	}
+}
+
+// A mistyped password, and what else went wrong before, has nothing to do with a
+// dashboard whose source of data is down.
+func TestErrorsElsewhereDoNotCountAgainstADashboard(t *testing.T) {
+	s := newSim(t)
+	c := client("198.51.100.80", "browser")
+	for i, word := range []string{"kettle", "teapot", "saucer", "spoon", "sugar", "beans"} {
+		s.step(req(c, "POST", []string{"/login", "/api/session", "/api/orders"}[i%3], "", `{"value":"`+word+`"}`, 400), 3*time.Second)
+	}
+	var peak Result
+	for i := range 12 * 24 {
+		p := i % 12
+		ev := req(c, "POST", "/api/ds/query", fmt.Sprintf("requestId=SQR%d", i), `{"expr":"rate(`+strings.Repeat("kettle_", p+1)+`total[5m])"}`, 400)
+		ev.Took = 80 * time.Millisecond
+		gap := 3 * time.Millisecond
+		if p == 0 {
+			gap = 5 * time.Second
+		}
+		if res := s.step(ev, gap); res.Score > peak.Score {
+			peak = Result{Score: res.Score, Reasons: slices.Clone(res.Reasons)}
+		}
+	}
+	if peak.Score >= 10 {
+		t.Errorf("scores %.1f: %+v", peak.Score, peak.Reasons)
+	}
+}

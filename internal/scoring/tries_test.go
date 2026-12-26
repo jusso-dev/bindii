@@ -26,10 +26,17 @@ func TestTries(t *testing.T) {
 		now := start
 		for _, at := range c.at {
 			now = start.Add(at)
-			tr.Note(&Event{Time: now, Took: c.took})
+			tr.Note(&Event{Time: now, Took: c.took}, 7)
 		}
-		if got := tr.Several(now); got != c.want {
+		if got := tr.Several(now, 7); got != c.want {
 			t.Errorf("%s: %t (%.2f)", name, got, tr.left(now))
+		}
+		if tr.Several(now, 8) {
+			t.Errorf("%s: counts for another endpoint", name)
+		}
+		tr.Note(&Event{Time: now.Add(time.Second), Took: c.took}, 8)
+		if tr.Several(now, 7) || tr.Several(now, 8) {
+			t.Errorf("%s: an endpoint has what another had", name)
 		}
 	}
 }

@@ -141,8 +141,21 @@ func (w *plainWindow) check(s *Summary, now int64) string {
 		}
 	}
 	userAgent := func(ev *Event) string { return ev.Client.UserAgent }
-	distinct("DistinctPaths", s.DistinctPaths, func(ev *Event) []string { return one(endpoint(ev)) })
-	distinct("DistinctSigs", s.DistinctSigs, func(ev *Event) []string { return one(fmt.Sprint(endpoint(ev), ev.PayloadHash)) })
+	loaded := func(ev *Event) bool { // by a page
+		return ev.IsAsset && !ev.Decoy && !ev.ByBindii && (ev.Status == 200 || ev.Status == 304)
+	}
+	distinct("DistinctPaths", s.DistinctPaths, func(ev *Event) []string {
+		if loaded(ev) {
+			return nil
+		}
+		return one(endpoint(ev))
+	})
+	distinct("DistinctSigs", s.DistinctSigs, func(ev *Event) []string {
+		if loaded(ev) {
+			return nil
+		}
+		return one(fmt.Sprint(endpoint(ev), ev.PayloadHash))
+	})
 	distinct("DistinctQKeys", s.DistinctQKeys, func(ev *Event) []string { return ev.QueryKeys })
 	distinct("DistinctIPs", s.DistinctIPs, func(ev *Event) []string { return one(ev.Client.IP.String()) })
 	distinct("DistinctBadIPs", s.DistinctBadIPs, func(ev *Event) []string {
@@ -171,12 +184,12 @@ func (w *plainWindow) check(s *Summary, now int64) string {
 	again, several := make([]bool, len(w.evs)), make([]bool, len(w.evs))
 	exact, perMinute := true, map[int64]map[string]bool{} // see Distinct.Has
 	var tries []int64                                     // when those came that nothing came together with
-	last, took, alone, latest := int64(0), time.Duration(0), false, int64(0)
+	last, took, alone, latest, to := int64(0), time.Duration(0), false, int64(0), ""
 	for i := range w.evs {
 		cur, minute := &w.evs[i], w.at[i]/int64(time.Minute)
 		for j := range i { // two minutes are kept, and an event looks at its own and the one before
 			m := w.at[j] / int64(time.Minute)
-			if (m == latest || m == latest-1) && (m == minute || m == minute-1) && endpoint(cur) == endpoint(&w.evs[j]) && cur.PayloadHash == w.evs[j].PayloadHash {
+			if (m == latest || m == latest-1) && (m == minute || m == minute-1) && endpoint(cur) == endpoint(&w.evs[j]) && cur.PayloadHash == w.evs[j].PayloadHash && !loaded(&w.evs[j]) {
 				again[i] = true
 			}
 		}
@@ -187,6 +200,9 @@ func (w *plainWindow) check(s *Summary, now int64) string {
 		perMinute[minute][fmt.Sprint(endpoint(cur), cur.PayloadHash)] = true
 		exact = exact && len(perMinute[minute]) <= exactSetMax
 		if rejected(cur) && !again[i] {
+			if to != endpoint(cur) { // each endpoint on its own
+				tries, last, took, alone, to = nil, 0, 0, false, endpoint(cur)
+			}
 			gap := time.Duration(w.at[i] - last).Abs()
 			if last != 0 && (gap < 100*time.Millisecond || gap < time.Second && gap < took) {
 				if alone {
@@ -201,7 +217,7 @@ func (w *plainWindow) check(s *Summary, now int64) string {
 		for _, at := range tries {
 			n += math.Exp2(-float64(max(last, w.at[i])-at) / float64(time.Minute))
 		}
-		several[i] = n >= 4
+		several[i] = n >= 4 && to == endpoint(cur)
 	}
 	// Retries after a rejection and after an accepted request share the time
 	// in which only the first counts in full, so they are told apart later.
@@ -310,9 +326,9 @@ func TestStoreAgainstModel(t *testing.T) {
 				}
 			}
 			ev := Event{Time: now, Method: pick("GET", "GET", "POST", "PUT"), Path: pick("/a", "/b", "/c", "/d/{int}", "/e", "/login"), ByBindii: r.IntN(10) == 0,
-				Status: []int{0, 200, 200, 302, 401, 404, 404, 500, 503}[r.IntN(9)], Decoy: r.IntN(20) == 0, ContentType: pick("text/plain", "application/json"),
+				Status: []int{0, 200, 200, 302, 304, 401, 404, 404, 500, 503}[r.IntN(10)], Decoy: r.IntN(20) == 0, ContentType: pick("text/plain", "application/json"),
 				Encoding: EncodingFlags(r.IntN(3)), PayloadSig: []uint64{0, 1, 0xff, 0xffff}[r.IntN(4)], PayloadHash: r.Uint64N(12) * 0x9e3779b97f4a7c15,
-				IDValue: r.Int64N(4), SessionKey: pick("", "s1", "s2", "s3", "s4", "s5", "s6", "s7"), SessionEstablished: r.IntN(2) == 0,
+				IDValue: r.Int64N(4), IsAsset: r.IntN(6) == 0, SessionKey: pick("", "s1", "s2", "s3", "s4", "s5", "s6", "s7"), SessionEstablished: r.IntN(2) == 0,
 				Client: identity.Client{IP: netip.AddrFrom4([4]byte{192, 0, 2, byte(r.IntN(5))}), UserAgent: pick("", "ua1", "ua2", "ua3")}}
 			ev.RawPath = strings.Replace(ev.Path, "{int}", strconv.Itoa(r.IntN(40)), 1)
 			for range r.IntN(3) {
