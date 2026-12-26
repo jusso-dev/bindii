@@ -22,15 +22,17 @@ type respWriter struct {
 	// reports that it was when the response began.
 	client context.Context
 	unseen bool
-	// body, if set, is told that the response has begun.
+	// body, if set, is told that the response begins.
 	body *timedBody
 }
 
 // begin notes that the response begins, with this status unless one is set.
 func (rw *respWriter) begin(status int) {
-	rw.unseen = rw.clientGone()
-	if rw.body != nil {
-		rw.body.answered()
+	// The context ends as well when a slow client is cut off, but that one
+	// can read the response.
+	rw.unseen = rw.clientGone() && (rw.body == nil || !rw.body.tooSlow())
+	if rw.body != nil && rw.body.answered() {
+		rw.w.Header().Set("Connection", "close")
 	}
 	rw.wroteHeader = true
 	if rw.status == 0 {
@@ -57,6 +59,8 @@ func (rw *respWriter) WriteHeader(code int) {
 		rw.begin(code)
 	} else if !rw.wroteHeader && code == http.StatusSwitchingProtocols {
 		rw.status = code
+	} else if code < 200 && rw.body != nil && !rw.body.mayInform(code) {
+		return // a hint, which the client can do without
 	}
 	rw.w.WriteHeader(code)
 }

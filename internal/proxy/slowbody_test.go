@@ -1,17 +1,22 @@
 package proxy
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jusso-dev/bindii/internal/config"
+	"github.com/jusso-dev/bindii/internal/deception"
+	"github.com/jusso-dev/bindii/internal/identity"
 )
 
 // steps is a request body that arrives in parts, each after a pause.
@@ -167,5 +172,197 @@ func TestUnsentBodyDoesNotKeepTheConnection(t *testing.T) {
 			t.Errorf("%s: the connection is open after %s: %q, %v", path, time.Since(start), b, err)
 		}
 		_ = conn.Close()
+	}
+}
+
+// sendHead sends the head of a request and the start of its body, and returns
+// what comes back until the server closes the connection, or limit has passed.
+func sendHead(t *testing.T, addr, head string, limit time.Duration) (string, time.Duration) {
+	t.Helper()
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	_, _ = io.WriteString(conn, head)
+	start := time.Now()
+	_ = conn.SetReadDeadline(start.Add(limit))
+	b, _ := io.ReadAll(conn)
+	return string(b), time.Since(start)
+}
+
+var unsentBodies = map[string]string{
+	"length":  "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 1000\r\n\r\nx",
+	"large":   "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 10000000\r\n\r\nx",
+	"chunked": "POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\n",
+}
+
+// The application may answer before it has the body, as nginx does for a path
+// that is not there. In HTTP/1 the answer waits for a read under way, so the
+// client could keep the connection by sending nothing more.
+func TestEarlyAnswerDoesNotKeepTheConnection(t *testing.T) {
+	const limit = 300 * time.Millisecond
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = c.Close() }()
+				_, _ = c.Read(make([]byte, 4096))
+				_, _ = io.WriteString(c, "HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\nno")
+				_, _ = io.Copy(io.Discard, c)
+			}()
+		}
+	}()
+	for name, head := range unsentBodies {
+		t.Run(name, func(t *testing.T) {
+			h := NewEngine(Settings{Budget: time.Second}, quietLog()).Handler(mustRouter(t, RouterOptions{DefaultUpstream: "http://" + ln.Addr().String()}))
+			front := httptest.NewServer(limitBodies(h, limit, 1<<10))
+			defer front.Close()
+			got, held := sendHead(t, front.Listener.Addr().String(), head, 20*limit)
+			if held > 8*limit || !strings.HasPrefix(got, "HTTP/1.1 404") {
+				t.Errorf("the client got %.40q and kept the connection for %s", got, held)
+			}
+		})
+	}
+}
+
+// A tarpit has few places, and a limit of its own on the time in one.
+func TestUnsentBodyDoesNotKeepAPlaceInTheTarpit(t *testing.T) {
+	const limit = 300 * time.Millisecond
+	tp := deception.NewTarpit(deception.TarpitOptions{DripInterval: 20 * time.Millisecond, MaxDuration: 200 * time.Millisecond, MaxPerIP: 5, MaxConnections: 5})
+	front := httptest.NewServer(limitBodies(NewEngine(Settings{Budget: time.Second}, quietLog()).Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = tp.Serve(w, r, netip.MustParseAddr("203.0.113.9"), 200, nil, []byte("x"))
+	})), limit, 1<<10))
+	defer front.Close()
+	var wg sync.WaitGroup
+	for _, head := range unsentBodies {
+		wg.Go(func() {
+			if _, held := sendHead(t, front.Listener.Addr().String(), head, 20*limit); held > 8*limit {
+				t.Errorf("%.80q: held for %s", head, held)
+			}
+		})
+	}
+	wg.Wait()
+	if n := tp.Stats().Active; n != 0 {
+		t.Errorf("%d places are taken", n)
+	}
+}
+
+// A client that stops is told so, and recorded as told so.
+func TestSlowClientIsRecorded(t *testing.T) {
+	const limit = 200 * time.Millisecond
+	up := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { _, _ = io.Copy(io.Discard, r.Body) }))
+	t.Cleanup(up.Close)
+	for name, head := range unsentBodies {
+		for _, inspected := range []bool{false, true} {
+			for _, source := range []string{"", identity.SourceXForwardedFor} {
+				t.Run(fmt.Sprintf("%s/inspected=%t/%s", name, inspected, source), func(t *testing.T) {
+					t.Parallel()
+					e := NewEngine(Settings{Budget: time.Second, MaxBodyInspect: 1 << 10}, quietLog())
+					if inspected {
+						e.AddStage(StageFunc{N: "body", Body: true, F: func(context.Context, *RequestContext) (Action, error) { return Action{}, nil }})
+					}
+					e.SetResolver(func(r *http.Request) identity.Client {
+						c := identity.FromRemoteAddr(r.RemoteAddr)
+						c.IPSource = source
+						return c
+					})
+					status := make(chan int, 1)
+					e.AddObserver(ObserverFunc(func(rc *RequestContext) { status <- rc.Response.Status }))
+					front := httptest.NewServer(limitBodies(e.Handler(mustRouter(t, RouterOptions{DefaultUpstream: up.URL})), limit, 1<<10))
+					defer front.Close()
+					got, _ := sendHead(t, front.Listener.Addr().String(), head, 20*limit)
+					if !strings.HasPrefix(got, "HTTP/1.1 408") {
+						t.Errorf("the client got %.40q", got)
+					}
+					if s := <-status; s != http.StatusRequestTimeout {
+						t.Errorf("recorded status %d", s)
+					}
+				})
+			}
+		}
+	}
+}
+
+// In HTTP/1 the limit is a deadline of the connection. It must not cut off a
+// response that takes longer, or a client that listens before it goes on.
+func TestLongResponseToARequestWithABody(t *testing.T) {
+	const limit = 200 * time.Millisecond
+	drip := func(w http.ResponseWriter) {
+		for range 10 {
+			time.Sleep(limit / 2)
+			_, _ = io.WriteString(w, "part ")
+			_ = http.NewResponseController(w).Flush()
+		}
+	}
+	for name, c := range map[string]struct {
+		body   int
+		pause  time.Duration // in the middle of the body
+		length bool          // the response has a Content-Length, so Bindii does not flush it
+		answer func(http.ResponseWriter, *http.Request)
+	}{
+		"after the body": {body: 1000, answer: func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			drip(w)
+		}},
+		"after the body, with a length": {body: 1000, length: true, answer: func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			drip(w)
+		}},
+		"during the body": {body: 1000, pause: limit / 2, answer: func(w http.ResponseWriter, r *http.Request) {
+			_ = http.NewResponseController(w).EnableFullDuplex()
+			drip(w)
+		}},
+		"during the body, with a length": {body: 1000, pause: limit / 2, length: true, answer: func(w http.ResponseWriter, r *http.Request) {
+			_ = http.NewResponseController(w).EnableFullDuplex()
+			drip(w)
+		}},
+		"client listens first": {body: 2 << 20, pause: 3 * limit, answer: func(w http.ResponseWriter, r *http.Request) {
+			_ = http.NewResponseController(w).EnableFullDuplex()
+			_ = http.NewResponseController(w).Flush()
+			if n, err := io.Copy(io.Discard, r.Body); n == 2<<20 && err == nil {
+				drip(w)
+			}
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if c.length {
+					w.Header().Set("Content-Length", "50")
+				}
+				c.answer(w, r)
+			}))
+			defer up.Close()
+			front := httptest.NewServer(limitBodies(NewEngine(Settings{Budget: time.Second}, quietLog()).Handler(mustRouter(t, RouterOptions{DefaultUpstream: up.URL})), limit, 1<<10))
+			defer front.Close()
+			conn, err := net.Dial("tcp", front.Listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = conn.Close() }()
+			_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+			go func() {
+				_, _ = fmt.Fprintf(conn, "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n", c.body)
+				_, _ = io.WriteString(conn, strings.Repeat("x", c.body/2))
+				time.Sleep(c.pause)
+				_, _ = io.WriteString(conn, strings.Repeat("x", c.body/2))
+			}()
+			resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if b, err := io.ReadAll(resp.Body); err != nil || string(b) != strings.Repeat("part ", 10) {
+				t.Errorf("%d %q, %v", resp.StatusCode, b, err)
+			}
+		})
 	}
 }

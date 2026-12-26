@@ -433,6 +433,9 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request, next http.Handler
 	case errors.Is(rc.InspectErr, errBadTarget):
 		rc.Applied = Action{Kind: ActionBlock, Status: http.StatusBadRequest, Reason: "bad_request_target"}
 		writeGeneric(rw, http.StatusBadRequest)
+	case errors.Is(rc.InspectErr, errSlowClient):
+		rc.Applied = Action{Kind: ActionBlock, Status: http.StatusRequestTimeout, Reason: "slow_request_body"}
+		writeGeneric(rw, http.StatusRequestTimeout)
 	case errors.Is(rc.InspectErr, ErrClientBody):
 		rc.Applied = Action{Kind: ActionBlock, Status: http.StatusBadRequest, Reason: "bad_request_body"}
 		writeGeneric(rw, http.StatusBadRequest)
