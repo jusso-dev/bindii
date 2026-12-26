@@ -1,55 +1,111 @@
 package scoring
 
 import (
+	"path"
+	"regexp"
 	"slices"
 	"strings"
 )
 
-// packageLookup reports whether an escaped path asks a package repository
-// whether it has something, in a way that only the protocol of pip, Composer,
-// Go, Maven (also Gradle) or NuGet has. These ask every repository they know
-// for every package they need. That one of them does not have it is the usual
-// answer, and says nothing about who asks.
+// Build tools ask every repository they know for every package they need. That
+// a company's own does not have most of them is the usual answer, and with a
+// path for each it would look like somebody who tries out what there is. So the
+// name of a package is a placeholder in the path, like a number or a digest.
 //
-// Only plain names count, so that nothing else can be tried out in their place.
-func packageLookup(path string) bool {
-	dir, file := cutLast(strings.TrimSuffix(path, "/"))
-	dir, parent := cutLast(dir)
-	above, grand := cutLast(dir)
+// Only pip, Composer, Go, Maven (also Gradle) and NuGet ask like this. What
+// stands before the repository stays as it is: otherwise anybody could try out
+// folders and scripts by putting the name of a package behind them.
+const aPackage = "{package}"
+
+// script matches files that many servers run whatever follows in the path.
+var script = regexp.MustCompile(`(?i)\.(php[0-9]?|phtml|f?cgi|pl|py|rb|aspx?|ashx|jspx?|cfm)$`)
+
+// inRepository matches the folder of a Maven repository, or one above it.
+var inRepository = regexp.MustCompile(`(?i)maven|^(m2|repository|repositories|artifactory|nexus|releases|snapshots)$`)
+
+// moduleHost matches what the path of a Go module begins with.
+var moduleHost = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*(\.[a-z0-9-]+)*\.[a-z]{2,}$`)
+
+// hidePackage replaces the name of a package in the segments of a path, of
+// which the first is empty. There may be fewer afterwards.
+func hidePackage(segs []string) []string {
+	n := len(segs)
+	if n < 4 {
+		return segs
+	}
+	file, parent, grand := segs[n-1], segs[n-2], segs[n-3]
 	switch {
-	case !isPackageName(parent) && parent != "@v" || !isPackageName(file) && file != "@latest":
-		return false
-	case parent == "simple": // PyPI
-		return strings.HasSuffix(path, "/")
-	case strings.HasSuffix(path, "/"):
-		return false
+	case grand == "simple" && file == "": // PyPI
+		if isPackageName(parent) {
+			segs[n-2] = aPackage
+		}
 	case grand == "p2": // Composer
-		return strings.HasSuffix(file, ".json")
-	case parent == "@v": // Go
-		return isPackageName(grand) && (file == "list" || hasSuffix(file, ".info", ".mod", ".zip"))
-	case file == "@latest":
-		return true
+		if isPackageName(parent) && isPackageName(file) && strings.HasSuffix(file, ".json") {
+			segs[n-2], segs[n-1] = aPackage, aPackage+".json"
+		}
+	case parent == "@v" || file == "@latest": // Go
+		return hideModule(segs)
 	case file == "index.json": // NuGet
-		_, top := cutLast(above)
-		return strings.Contains(grand, "flatcontainer") || strings.HasPrefix(grand, "registration") ||
-			(top == "nuget" || top == "v3") && slices.Contains([]string{"package", "content", "download", "metadata"}, grand)
+		above := segs[n-4]
+		if isPackageName(parent) && (strings.Contains(grand, "flatcontainer") || strings.HasPrefix(grand, "registration") ||
+			(above == "nuget" || above == "v3") && slices.Contains([]string{"package", "content", "download", "metadata"}, grand)) {
+			segs[n-2] = aPackage
+		}
+	default:
+		return hideArtefact(segs)
 	}
-	// Maven: group/name/version/name-version.pom, and a checksum or a signature
-	// of it.
-	for _, s := range []string{".sha1", ".sha256", ".sha512", ".md5", ".asc"} {
-		file = strings.TrimSuffix(file, s)
-	}
-	return file == "maven-metadata.xml" ||
-		isPackageName(grand) && strings.HasPrefix(file, grand+"-"+strings.TrimSuffix(parent, "-SNAPSHOT")) && hasSuffix(file, ".pom", ".jar", ".module", ".aar", ".klib")
+	return segs
 }
 
-func cutLast(path string) (dir, last string) {
-	i := strings.LastIndexByte(path, '/')
-	return path[:max(i, 0)], path[i+1:]
+// hideModule does it for a Go module, github.com/owner/name for example.
+func hideModule(segs []string) []string {
+	n := len(segs)
+	end := n - 1 // of the module
+	file := segs[n-1]
+	if file != "@latest" {
+		ext := path.Ext(file)
+		if end--; file != "list" {
+			if !isPackageName(file) || !slices.Contains([]string{".info", ".mod", ".zip"}, ext) {
+				return segs
+			}
+			file = aPackage + ext
+		}
+	}
+	start := slices.IndexFunc(segs, moduleHost.MatchString)
+	if start < 1 || start >= end || !arePackageNames(segs[start:end]) {
+		return segs
+	}
+	out := append(slices.Clone(segs[:start]), aPackage)
+	if file != "@latest" {
+		out = append(out, "@v")
+	}
+	return append(out, file)
 }
 
-func hasSuffix(s string, suffixes ...string) bool {
-	return slices.ContainsFunc(suffixes, func(x string) bool { return strings.HasSuffix(s, x) })
+// hideArtefact does it for Maven: group/name/version/name-version.pom, where
+// the group may be several folders, or the list of versions of a name.
+func hideArtefact(segs []string) []string {
+	n := len(segs)
+	file := segs[n-1]
+	for _, sum := range []string{".sha1", ".sha256", ".sha512", ".md5", ".asc"} {
+		file = strings.TrimSuffix(file, sum)
+	}
+	if file != "maven-metadata.xml" {
+		name, version, ext := segs[n-3], strings.TrimSuffix(segs[n-2], "-SNAPSHOT"), path.Ext(file)
+		if !strings.HasPrefix(file, name+"-"+version) || !slices.Contains([]string{".pom", ".jar", ".module", ".aar", ".klib"}, ext) || !isPackageName(file) {
+			return segs
+		}
+		file = aPackage + ext
+	}
+	start := 1 + slices.IndexFunc(segs, inRepository.MatchString)
+	if start < 2 || start >= n-1 || !arePackageNames(segs[start:n-1]) {
+		return segs
+	}
+	return append(slices.Clone(segs[:start]), aPackage, file)
+}
+
+func arePackageNames(segs []string) bool {
+	return !slices.ContainsFunc(segs, func(s string) bool { return !isPackageName(s) || script.MatchString(s) })
 }
 
 // isPackageName accepts letters, digits and what repositories allow besides,

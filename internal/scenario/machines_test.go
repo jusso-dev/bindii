@@ -97,6 +97,15 @@ func TestMachineClientsMatchNothing(t *testing.T) {
 		"NuGet with a second source": {10 * time.Millisecond, false, func(i int) string {
 			return "GET /repository/nuget/v3/content/" + slug(i) + "/index.json 403"
 		}},
+		// What stands before the name of a package is as good a guess as any.
+		"scripts before a package":   {30 * time.Millisecond, true, func(i int) string { return "GET /" + slug(i) + ".php/simple/a/ 404" }},
+		"scripts before a module":    {30 * time.Millisecond, true, func(i int) string { return "GET /" + slug(i) + ".php/a/@v/list 404" }},
+		"scripts before a namespace": {30 * time.Millisecond, true, func(i int) string { return "GET /" + slug(i) + ".php/p2/a/a.json 404" }},
+		"folders before a module":    {30 * time.Millisecond, true, func(i int) string { return "GET /" + slug(i) + "/@v/list 404" }},
+		"folders before a list":      {30 * time.Millisecond, true, func(i int) string { return "GET /" + slug(i) + "/maven-metadata.xml 404" }},
+		"folders before a repository": {30 * time.Millisecond, true, func(i int) string {
+			return "GET /" + slug(i) + "/maven/a/1/a-1.pom 403"
+		}},
 		"enumeration below a folder": {100 * time.Millisecond, true, func(i int) string { return "GET /files/" + slug(i) + "/ 404" }},
 		"fast enumeration":           {2 * time.Millisecond, true, func(i int) string { return "GET /" + slug(i) + " 404" }},
 		"enumeration":                {100 * time.Millisecond, true, func(i int) string { return "GET /" + slug(i) + " 404" }},
