@@ -99,7 +99,7 @@ Notes on each kind of allowlist:
 
 - **Reloading:** all allowlists reload with the configuration. A CIDR file that fails to load keeps the previous allowlist and logs an error.
 - **CIDR files:** one CIDR or address per line, with `#` comments allowed. A file may hold at most one million entries. Lookups are indexed by prefix length, so a large file does not slow requests down.
-- **ASN allowlists:** set them with `asns` or with `asn_files` (one ASN per line, written `64500` or `AS64500`). They need ASN enrichment (`identity.asn_db`).
+- **ASN allowlists:** set them with `asns` or with `asn_files` (one ASN per line, written `64500` or `AS64500`). They need ASN enrichment (`identity.geoip.asn_db`).
 - **Paths:** `/` covers the whole site, not only the home page; `bindii config validate` warns about it. Paths are cleaned before matching, so neither `/status/../admin` nor `/status/..;/admin` (which some upstreams serve as `/admin`) matches a `/status/` prefix entry. It has to match however often an upstream may decode it, and a path with a `..` segment never matches, because servers disagree about where `/admin/..;/status/` leads.
 - **User agents:** a user agent alone is trivially spoofed, so it is never enough. Every user agent entry must name the source networks it is trusted from.
 
