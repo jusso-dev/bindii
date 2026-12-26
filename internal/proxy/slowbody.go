@@ -104,7 +104,7 @@ func (b *timedBody) arm() bool {
 	}
 	left := min(b.idle, b.idle+time.Duration(float64(b.n)/float64(b.rate)*float64(time.Second))-b.waited)
 	if b.late || left <= 0 {
-		b.late = true
+		b.cutOff()
 		return false
 	}
 	if b.timer == nil {
@@ -120,9 +120,15 @@ func (b *timedBody) expire() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if !b.free {
-		b.late = true
-		_ = b.rc.SetReadDeadline(time.Unix(1, 0))
+		b.cutOff()
 	}
+}
+
+// cutOff ends all reads, also those that closing the body takes. The caller
+// holds mu.
+func (b *timedBody) cutOff() {
+	b.late = true
+	_ = b.rc.SetReadDeadline(time.Unix(1, 0))
 }
 
 // answered lifts the limit: the response begins. It reports whether so much

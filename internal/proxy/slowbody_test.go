@@ -3,6 +3,7 @@ package proxy
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -364,5 +365,37 @@ func TestLongResponseToARequestWithABody(t *testing.T) {
 				t.Errorf("%d %q, %v", resp.StatusCode, b, err)
 			}
 		})
+	}
+}
+
+// The time may be over when a read has just ended, on a busy machine for
+// example, and not while one waits. The client is cut off all the same, and
+// does not decide when the body is closed.
+func TestTimeIsOverBetweenTwoReads(t *testing.T) {
+	const limit = 200 * time.Millisecond
+	closed := make(chan time.Duration, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rc := http.NewResponseController(w)
+		_ = rc.SetReadDeadline(time.Time{})
+		_ = rc.EnableFullDuplex()
+		b := &timedBody{body: r.Body, rc: rc, idle: limit, rate: 4000, size: -1, http1: true, waited: 2 * limit}
+		defer b.finish()
+		if _, err := b.Read(make([]byte, 10)); !errors.Is(err, errSlowClient) {
+			t.Errorf("read: %v", err)
+		}
+		start := time.Now()
+		_ = b.Close()
+		closed <- time.Since(start)
+		w.WriteHeader(http.StatusRequestTimeout)
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL, &steps{ctx, limit / 4, 100, "x"})
+	if resp, err := srv.Client().Do(req); err == nil {
+		_ = resp.Body.Close()
+	}
+	if d := <-closed; d > 5*limit {
+		t.Errorf("closing the body took %s", d)
 	}
 }
