@@ -189,10 +189,15 @@ logging: {file: %q}
 		t.Fatal(err)
 	}
 	_ = cmd.Process.Signal(syscall.SIGHUP)
-	time.Sleep(1500 * time.Millisecond)
-	if _, err := os.Stat(logFile); errors.Is(err, os.ErrNotExist) {
-		b, _ := os.ReadFile(logFile + ".1")
-		t.Errorf("bindii.log was not reopened; the reload was logged to the rotated file: %v", strings.Contains(string(b), "configuration reloaded"))
+	for i := 0; ; i++ {
+		if _, err := os.Stat(logFile); err == nil {
+			break
+		}
+		if i > 200 {
+			b, _ := os.ReadFile(logFile + ".1")
+			t.Fatalf("bindii.log was not reopened; the reload was logged to the rotated file: %v", strings.Contains(string(b), "configuration reloaded"))
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }
 

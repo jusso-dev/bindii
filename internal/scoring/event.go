@@ -959,14 +959,14 @@ var numbersRequests = map[string]bool{
 	"nonce": true, "cachebuster": true, "cache_buster": true, "callback": true, "jsonp": true, "_": true,
 }
 
-// isPlain reports a short word of letters, digits, hyphens and underscores.
+// isPlain reports a word of letters, digits, hyphens and underscores.
 func isPlain(t string) bool {
 	for i := range len(t) {
 		if !isAlnum(t[i]) && t[i] != '-' && t[i] != '_' {
 			return false
 		}
 	}
-	return len(t) <= 40
+	return true
 }
 
 // isTime reports a date, a time, or a part of them as tokens leaves it:
