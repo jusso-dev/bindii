@@ -195,6 +195,27 @@ func TestChallengedPageIsNotProbing(t *testing.T) {
 	}
 }
 
+// An application may have an API at the paths where MCP servers and language
+// models are found. Its clients get errors like those of any other API.
+func TestClientsOfAnAPIAreNotLookingForOne(t *testing.T) {
+	status := map[string]int{"/messages": http.StatusUnauthorized, "/messages/17": http.StatusNotFound, "/v1/chat/completions": http.StatusBadRequest,
+		"/v1/embeddings": http.StatusTooManyRequests, "/v1/models": http.StatusBadGateway, "/v1/completions": http.StatusForbidden, "/sse": http.StatusInternalServerError}
+	v := newVisitors(t, func(w http.ResponseWriter, r *http.Request) {
+		if s := status[r.URL.Path]; s != 0 {
+			w.WriteHeader(s)
+			return
+		}
+		_, _ = io.WriteString(w, "app")
+	})
+	const app = "ExampleChat/7.1 (Android 16)"
+	for p := range status {
+		if _, err := v.get("203.0.113.6", app, p, 5*time.Second); err != nil {
+			t.Fatalf("%s: %v", p, err)
+		}
+	}
+	v.check("203.0.113.6", app, "/inbox", "app")
+}
+
 // During an outage every page fails for everyone, and people try others.
 func TestVisitorsDuringAnOutageAreNotOneAttacker(t *testing.T) {
 	var up atomic.Bool
