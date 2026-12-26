@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -439,7 +440,7 @@ type activity struct {
 
 	mu      sync.Mutex
 	minutes [24 * 60]minuteCounts
-	recent  []admin.Event
+	recent  []admin.Event // see recentLocked
 	seq     uint64
 	subs    map[chan admin.Event]struct{}
 }
@@ -634,12 +635,19 @@ func (a *activity) onDelta(d decision.Delta) {
 	}
 }
 
+// recentLocked returns the last recentEvents events, oldest first. The slice
+// is only valid while the lock is held.
+func (a *activity) recentLocked() []admin.Event {
+	return a.recent[max(0, len(a.recent)-recentEvents):]
+}
+
 func (a *activity) addLocked(ev admin.Event) {
 	a.seq++
 	ev.Seq = a.seq
 	a.recent = append(a.recent, ev)
-	if len(a.recent) > recentEvents {
-		a.recent = append(a.recent[:0:0], a.recent[len(a.recent)-recentEvents:]...)
+	if len(a.recent) >= 2*recentEvents {
+		// Many at once: this is on the path of every detected request.
+		a.recent = a.recent[:copy(a.recent, a.recent[len(a.recent)-recentEvents:])]
 	}
 	for ch := range a.subs {
 		select {
@@ -661,15 +669,16 @@ func (a *activity) subscribe(after uint64) (<-chan admin.Event, func()) {
 		close(ch)
 		return ch, func() {}
 	}
-	start := max(0, len(a.recent)-20)
+	recent := a.recentLocked()
+	start := max(0, len(recent)-20)
 	if after > 0 {
-		start = len(a.recent)
-		for start > 0 && a.recent[start-1].Seq > after {
+		start = len(recent)
+		for start > 0 && recent[start-1].Seq > after {
 			start--
 		}
-		start = max(start, len(a.recent)-subscriberBuf)
+		start = max(start, len(recent)-subscriberBuf)
 	}
-	for _, ev := range a.recent[start:] {
+	for _, ev := range recent[start:] {
 		ch <- ev // fits: at most subscriberBuf events
 	}
 	a.subs[ch] = struct{}{}
@@ -746,9 +755,11 @@ func (a *activity) forClient(client string) []admin.Event {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	var out []admin.Event
-	for i := len(a.recent) - 1; i >= 0 && len(out) < 20; i-- {
-		if a.recent[i].Client == client {
-			out = append(out, a.recent[i])
+	for _, ev := range slices.Backward(a.recentLocked()) {
+		if ev.Client == client {
+			if out = append(out, ev); len(out) == 20 {
+				break
+			}
 		}
 	}
 	return out
