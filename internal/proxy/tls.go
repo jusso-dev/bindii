@@ -1,13 +1,18 @@
 package proxy
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"time"
 
 	"golang.org/x/crypto/acme"
 	"golang.org/x/crypto/acme/autocert"
@@ -63,6 +68,10 @@ type TLSManager struct {
 	static     certStore
 	acme       *autocert.Manager
 	minVersion atomic.Uint32
+
+	mu    sync.Mutex // guards what Watch compares, and keeps loads apart
+	files []config.Certificate
+	stamp string // of the files when they were loaded
 }
 
 // NewTLSManager loads certificates and prepares ACME if enabled.
@@ -88,15 +97,70 @@ func NewTLSManager(c config.TLS) (*TLSManager, error) {
 // Reload replaces static certificates and the minimum version. On error
 // the previous certificates stay in use.
 func (m *TLSManager) Reload(c config.TLS) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	stamp := certStamp(c.Certificates) // before reading, so that a change meanwhile shows
 	if err := m.static.load(c.Certificates); err != nil {
 		return err
 	}
+	m.files, m.stamp = c.Certificates, stamp
 	v := uint32(tls.VersionTLS12)
 	if c.MinVersion == "1.3" {
 		v = tls.VersionTLS13
 	}
 	m.minVersion.Store(v)
 	return nil
+}
+
+// certStamp identifies the certificate files as they are on disk.
+func certStamp(cs []config.Certificate) string {
+	var b strings.Builder
+	for _, c := range cs {
+		for _, f := range []string{c.CertFile, c.KeyFile} {
+			if st, err := os.Stat(f); err == nil {
+				fmt.Fprintf(&b, "%s %d %d\n", f, st.Size(), st.ModTime().UnixNano())
+			}
+		}
+	}
+	return b.String()
+}
+
+// certCheck is how often the server looks for renewed certificates.
+var certCheck = time.Minute
+
+// Watch loads static certificates again when their files change, until ctx
+// ends: whatever renews them does not tell Bindii. Certificates that cannot be
+// loaded, for example because the key has not been replaced yet, leave the
+// previous ones in use, and are tried again.
+func (m *TLSManager) Watch(ctx context.Context, every time.Duration, log *slog.Logger) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	failed := "nothing yet"
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		m.mu.Lock()
+		stamp := certStamp(m.files)
+		if stamp == m.stamp {
+			m.mu.Unlock()
+			continue
+		}
+		err := m.static.load(m.files)
+		if err == nil {
+			m.stamp, failed = stamp, "nothing yet"
+		}
+		m.mu.Unlock()
+		switch {
+		case err == nil:
+			log.Info("renewed certificates loaded")
+		case failed != stamp:
+			failed = stamp // once for each state of the files
+			log.Warn("changed certificates cannot be loaded; the previous ones stay in use", "error", err.Error())
+		}
+	}
 }
 
 // Config returns the server TLS configuration. Certificates and the

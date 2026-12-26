@@ -381,6 +381,11 @@ func (s *Server) Start(ctx context.Context) error {
 		}
 	}
 
+	if s.tlsMgr != nil {
+		every := certCheck
+		s.wg.Add(1)
+		go func() { defer s.wg.Done(); s.tlsMgr.Watch(runCtx, every, s.log) }()
+	}
 	s.feeds.Start(feedsActive(cfg))
 	s.collab.Start()
 	s.obs.Start()

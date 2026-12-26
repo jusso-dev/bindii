@@ -102,7 +102,7 @@ The TLS listener is wrapped by `identity.HelloCaptureListener` beneath `crypto/t
 
 ## Hot reload
 
-Routes, upstreams, trusted proxies, inspection settings, body limit and timeouts, static certificates and the minimum TLS version reload without dropping connections. In-flight requests finish with the router they started with; new TLS handshakes use the new certificates. Listener addresses, `tls.enabled`, ACME settings, `proxy.h2c` and `proxy.redirect_http` need a restart, and Bindii logs a warning naming the keys.
+Routes, upstreams, trusted proxies, inspection settings, body limit and timeouts, static certificates and the minimum TLS version reload without dropping connections. In-flight requests finish with the router they started with; new TLS handshakes use the new certificates. A static certificate that is renewed on disk (by certbot or cert-manager, for example) is loaded within a minute, without a reload; while the certificate and key do not fit, the previous pair stays in use. Listener addresses, `tls.enabled`, ACME settings, `proxy.h2c` and `proxy.redirect_http` need a restart, and Bindii logs a warning naming the keys.
 
 ## Embedding
 
