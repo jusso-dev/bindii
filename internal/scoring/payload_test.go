@@ -14,15 +14,16 @@ func FuzzPayload(f *testing.F) {
 		"--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a\"\r\n\r\nx\r\n--b\r\nContent-Disposition: form-data; name=\"pin\"\r\n\r\n4711\r\n--b--\r\n",
 		`p%61ss%77ord=%C3%A9&\u0070in`, "a=" + strings.Repeat("b", 5000), strings.Repeat("a=b&", 1200),
 	} {
-		f.Add("/login", "next=/&id=7", body, asForm, "text/html", "/login?error=1", uint16(401))
-		f.Add("/api/unlock/4711", body, "", "application/json", "", "", uint16(200))
+		f.Add("/login", "next=/&id=7", body, asForm, "text/html", uint16(401))
+		f.Add("/api/unlock/4711", body, "", "application/json", "", uint16(200))
 	}
-	f.Fuzz(func(t *testing.T, path, query, body, contentType, answer, location string, status uint16) {
+	f.Fuzz(func(t *testing.T, path, query, body, contentType, answer string, status uint16) {
 		event := func(body string) *Event {
 			ev := &Event{Method: "POST", ContentType: contentType}
 			ev.SetText(path, query, []byte(body))
 			ev.SetStatus(int(status))
-			ev.SetAnswer(answer, location)
+			ev.SearchGuess(query, []byte(body), status%2 == 0)
+			ev.SetAnswer(answer)
 			_ = ev.Rejected()
 			return ev
 		}
@@ -30,7 +31,7 @@ func FuzzPayload(f *testing.F) {
 		if ev.PayloadID().Change(event(body).PayloadID()) != Same {
 			t.Errorf("%q differs from itself", body)
 		}
-		if ev.PayloadHash == event(body+"'").PayloadHash && !ev.formRefused && !ev.basicRefused() {
+		if ev.PayloadHash == event(body+"'").PayloadHash && !ev.passed && !ev.basicRefused() {
 			t.Errorf("%q is the same with a quote", body)
 		}
 		if ev.judged() && !strings.Contains(body, "\n") && len(body) < 60<<10 {
@@ -49,18 +50,19 @@ func TestNamesOfValues(t *testing.T) {
 	const part = "--b\r\nContent-Disposition: form-data; name=\"%s\"%s\r\n\r\n%s\r\n"
 	parts := fmt.Sprintf(part, "photo", "; filename=\"a.jpg\"\r\nContent-Type: image/jpeg", "tea leaves") + fmt.Sprintf(part, "note", "", "black or green") + "--b--\r\n"
 	for text, want := range map[string]string{
-		"user=cook&pin=4711":                                          "user:cook pin:4711",
-		`{"user":"cook","pin": 4711}`:                                 "user:cook pin:4711",
-		`{"otp":["4","7","1"],"at":"noon"}`:                           "otp:4 otp:7 otp:1 at:noon",
-		`{"otp":[4,7],"tags":["a", "b"]}`:                             "otp:4 otp:7 tags:a tags:b",
-		"<l><user>cook</user><pin>4711</pin></l>":                     "user:cook pin:4711",
-		`<pin nonce="">4711</pin>`:                                    "",
-		"pin 4711":                                                    "",
+		"user=cook&pin=4711":                                     "user:cook pin:4711",
+		`{"user":"cook","pin": 4711}`:                            "user:cook pin:4711",
+		`{"otp":["4","7","1"],"at":"noon"}`:                      "otp:4 otp:7 otp:1 at:noon",
+		`{"otp":[4,7],"tags":["a", "b"]}`:                        "otp:4 otp:7 tags:a tags:b",
+		"<l><user>cook</user><pin>4711</pin></l>":                "user:cook pin:4711",
+		`<pin nonce="">4711</pin>`:                               "",
+		"{\"x\":\"form-data\",\"name\":\"zz\",\n\n\"pin\":4711}": "x:form-data name:zz pin:4711",
+		"pin 4711": "",
 		"--x\r\nContent-Disposition: form-data; name=\"pin\"\n\n4711": "pin:4711",
-		parts: "photo:tea* photo:leaves* note:black note:or note:green",
+		parts: "filename:a.jpg Content-Type:image photo:tea* photo:leaves* note:black note:or note:green",
 	} {
 		words, _ := tokens(text)
-		var f fields
+		f := fields{parts: strings.HasPrefix(text, "--")}
 		var got []string
 		for _, w := range words {
 			if name := f.next(w); name != "" {
@@ -112,47 +114,6 @@ func TestChangeOfPayload(t *testing.T) {
 	} {
 		if got := c.a.Change(c.b); got != c.want {
 			t.Errorf("%s: %d, want %d", name, got, c.want)
-		}
-	}
-}
-
-// What says that an application has refused a password.
-func TestRefusedForms(t *testing.T) {
-	const html = "text/html; charset=utf-8"
-	for name, c := range map[string]struct {
-		method, contentType, body string
-		status                    int
-		answer, location          string
-		byBindii, want            bool
-	}{
-		"the form again":              {"POST", asForm, "user=cook&password=teapot", 200, html, "", false, true},
-		"in XHTML":                    {"POST", asForm, "user=cook&password=teapot", 200, "application/xhtml+xml", "", false, true},
-		"back to the form":            {"POST", asForm, "user=cook&password=teapot", 302, html, "/login", false, true},
-		"back, with a slash":          {"POST", asForm, "user=cook&password=teapot", 303, "", "https://shop.example/login/?next=/", false, true},
-		"back, only a query":          {"POST", asForm, "user=cook&password=teapot", 302, "", "?again=1", false, true},
-		"to an address with an error": {"POST", asForm, "user=cook&password=teapot", 302, "", "/signin?message=Invalid+password", false, true},
-		"by 401":                      {"POST", "application/json", `{"password":"teapot"}`, 401, "application/json", "", false, true},
-
-		"signed in":                 {"POST", asForm, "user=cook&password=teapot", 302, html, "/dashboard", false, false},
-		"where the redirect is odd": {"POST", asForm, "user=cook&password=teapot", 302, html, "http://[", false, false},
-		"kept, with 304":            {"POST", asForm, "user=cook&password=teapot", 304, "", "/login", false, false},
-		"no password":               {"POST", asForm, "user=cook&password=", 200, html, "", false, false},
-		"a search":                  {"POST", asForm, "q=teapot", 200, html, "", false, false},
-		"a page":                    {"GET", asForm, "user=cook&password=teapot", 200, html, "", false, false},
-		"data":                      {"POST", asForm, "user=cook&password=teapot", 200, "application/json", "", false, false},
-		"a program":                 {"POST", "application/json", `{"password":"teapot"}`, 200, html, "", false, false},
-		"by Bindii":                 {"POST", asForm, "user=cook&password=teapot", 200, html, "", true, false},
-		"too large":                 {"POST", asForm, "user=cook&password=teapot", 413, html, "", false, false},
-	} {
-		ev := &Event{Method: c.method, ContentType: c.contentType, ByBindii: c.byBindii}
-		ev.SetText("/login", "", []byte(c.body))
-		ev.SetStatus(c.status)
-		ev.SetAnswer(c.answer, c.location)
-		if got := ev.Rejected(); got != c.want {
-			t.Errorf("%s: rejected %t", name, got)
-		}
-		if c.want && ev.Guess() == 0 {
-			t.Errorf("%s: no guess", name)
 		}
 	}
 }

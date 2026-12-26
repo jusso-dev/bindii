@@ -301,6 +301,7 @@ type Window struct {
 	triedAt        int64   // when the last request that counted in full for one of those two came
 	triedTook      time.Duration
 	tries          Tries
+	guesses        Guesses
 	encodingShifts float64 // encoding changes between failures
 	seqWalk        float64 // sequential id steps
 	lastDecay      int64
@@ -411,7 +412,7 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, several bool) 
 		w.LastSeen = now
 	}
 
-	rejected := ev.Rejected()
+	rejected := w.guesses.Refused(ev) || ev.Rejected()
 	if n := w.recentN; n > 0 && ev.basicRefused() && w.recent[(n-1)%recentRing].payload.Sig == ev.PayloadSig {
 		rejected = false // the same credentials again
 	}

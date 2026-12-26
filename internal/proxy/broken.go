@@ -98,6 +98,8 @@ func allKnown(rc *RequestContext) bool {
 	switch {
 	case len(r.URL.Path)+len(r.URL.RawQuery) > maxCompared || n > maxCompared || rc.bodyErr != nil:
 		return false
+	case rc.late != nil && !rc.bodyRead:
+		return rc.late.whole()
 	case !rc.bodyRead:
 		return r.ContentLength == 0
 	case r.ContentLength < 0:

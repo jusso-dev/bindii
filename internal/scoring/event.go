@@ -4,7 +4,6 @@
 package scoring
 
 import (
-	"cmp"
 	"hash/maphash"
 	"math/bits"
 	"net/url"
@@ -69,8 +68,8 @@ type Event struct {
 	Credentials        bool   // carried a password: basic authentication, or a field for one
 	basic              uint64 // a hash of the user name and password of basic authentication
 	passwordField      bool
-	guess              uint64 // a hash of the user name and the password or code alone, or 0
-	formRefused        bool   // see SetAnswer
+	credentials        credentials
+	passed             bool // the credentials may have been refused all the same, see mayHaveRefused
 
 	// Derived attributes used by detectors.
 	Encoding      EncodingFlags // encoding indicators seen in path, query and body
@@ -100,8 +99,31 @@ func (ev *Event) SetBasicAuth(user, password string) {
 func (ev *Event) SetStatus(status int) {
 	ev.Status = status
 	if ev.basicRefused() {
-		ev.PayloadSig, ev.PayloadHash, ev.guess = ev.basic, ev.basic, ev.basic
+		ev.PayloadSig, ev.PayloadHash = ev.basic, ev.basic
 	}
+	// What else is in a form does not matter if it may be one to sign in: some
+	// have a field for that on every page.
+	ev.passed = ev.mayHaveRefused()
+	if ev.passed {
+		ev.PayloadSig, ev.PayloadHash = ev.credentials.all(), ev.credentials.all()
+	}
+}
+
+// mayHaveRefused reports whether the application has answered credentials with
+// something other than an error. Many say with 200 and the form again that a
+// password is wrong, or send the visitor back to it, or have it in JSON. See
+// Guesses, which tells that from a success.
+func (ev *Event) mayHaveRefused() bool {
+	return ev.Method == "POST" && ev.credentials.all() != 0 && (ev.Status >= 200 && ev.Status < 300 || ev.Status >= 301 && ev.Status <= 303) &&
+		(ev.isForm() || signIn.MatchString(ev.Path))
+}
+
+// guess returns a hash of the credentials, or 0.
+func (ev *Event) guess() uint64 {
+	if g := ev.credentials.all(); g != 0 && !ev.basicRefused() {
+		return g
+	}
+	return ev.basic
 }
 
 // judged reports whether the answer says that a password or a code is wrong, if
@@ -111,7 +133,7 @@ func (ev *Event) judged() bool {
 	case 400, 401, 402, 403, 422:
 		return true
 	}
-	return ev.formRefused
+	return ev.passed
 }
 
 // Guess returns a hash of the user name and the password or code, if there was one
@@ -121,56 +143,28 @@ func (ev *Event) Guess() uint64 {
 	if !ev.judged() {
 		return 0
 	}
-	return ev.guess
+	return ev.guess()
 }
 
 func (ev *Event) basicRefused() bool {
 	return ev.Status == 401 && ev.basic != 0 && !ev.passwordField && !signIn.MatchString(ev.Path)
 }
 
-// SetAnswer tells what the application answered with: the fields Content-Type and
-// Location. Call it after SetStatus.
+// SetAnswer tells the Content-Type that the application answered with. Call it
+// after SetStatus.
 //
 // If the answer is a document or data, what was asked for is no asset, whatever
 // the end of its name: some applications ignore it, and others answer with their
 // start page to everything.
-//
-// Many applications answer a wrong password with 200 and the form again, or send
-// the visitor back to it. If it is right, they send them somewhere else. What
-// else is in the form does not matter then: there may be a field to sign in on
-// every page.
-func (ev *Event) SetAnswer(contentType, location string) {
-	mt := MediaType(contentType)
-	if ev.guess != 0 && ev.Method == "POST" && (ev.ContentType == "application/x-www-form-urlencoded" || ev.ContentType == "multipart/form-data") &&
-		(ev.Status == 200 && (mt == "text/html" || mt == "application/xhtml+xml") || ev.Status >= 301 && ev.Status <= 303 && ev.sentBack(location)) {
-		ev.formRefused, ev.PayloadSig, ev.PayloadHash = true, ev.guess, ev.guess
-	}
+func (ev *Event) SetAnswer(contentType string) {
 	if !ev.IsAsset || ev.Status < 200 || ev.Status >= 300 {
 		return
 	}
-	switch {
+	switch mt := MediaType(contentType); {
 	case mt == "text/html", mt == "application/xhtml+xml", mt == "text/xml", mt == "application/xml", mt == "text/csv",
 		mt == "application/json" && !strings.HasSuffix(ev.Path, ".map"), strings.HasSuffix(mt, "+json"):
 		ev.IsAsset = false
 	}
-}
-
-// failed matches what is in the address that a visitor is sent to if they could
-// not sign in.
-var failed = regexp.MustCompile(`(?i)(error|fail|invalid|incorrect|denied)`)
-
-// sentBack reports whether a redirect leads back to where the request went, or
-// says that something is wrong.
-func (ev *Event) sentBack(location string) bool {
-	if location == "" || len(location) > MaxRawPath {
-		return false
-	}
-	to, err := url.Parse(location)
-	if err != nil {
-		return false
-	}
-	path, _ := NormalisePath(cmp.Or(to.EscapedPath(), ev.RawPath))
-	return strings.TrimSuffix(path, "/") == strings.TrimSuffix(ev.Path, "/") || failed.MatchString(to.EscapedPath()+"?"+to.RawQuery)
 }
 
 // loaded reports an asset that is there. A page loads hundreds of scripts and
@@ -204,12 +198,16 @@ const maxSignInText = 4 << 10
 // hasPasswordField reports whether a query, a form, JSON, XML or GraphQL has a
 // field for a password or a code. The words alone may be in any text.
 func hasPasswordField(text string) bool {
-	if text == "" {
-		return false
+	return passwordFieldAt(text[:min(len(text), maxSignInText)]) >= 0
+}
+
+// passwordFieldAt returns where the name of such a field ends, or -1.
+func passwordFieldAt(written string) int {
+	if written == "" {
+		return -1
 	}
-	written := text[:min(len(text), maxSignInText)]
-	text = lowerASCII(written)
-	has := func(names []string, code bool) bool {
+	text := lowerASCII(written)
+	at := func(names []string, code bool) int {
 		for _, name := range names {
 			for from := 0; ; {
 				i := strings.Index(text[from:], name)
@@ -218,13 +216,16 @@ func hasPasswordField(text string) bool {
 				}
 				from += i + len(name)
 				if isFieldName(text, written, from-len(name), from, code) {
-					return true
+					return from
 				}
 			}
 		}
-		return false
+		return -1
 	}
-	return has(passwordFields, false) || has(codeFields, true)
+	if i := at(passwordFields, false); i >= 0 {
+		return i
+	}
+	return at(codeFields, true)
 }
 
 // lowerASCII leaves every byte in its place.
@@ -298,10 +299,10 @@ func (ev *Event) SetText(rawPath, rawQuery string, body []byte) {
 	ev.QueryKeys = QueryKeys(q)
 	ev.passwordField = hasPasswordField(plainLetters(q)) || hasPasswordField(plainLetters(string(body[:min(len(body), maxSignInText)]))) ||
 		len(body) > maxSignInText && hasPasswordField(plainLetters(string(body[max(maxSignInText, len(body)-maxTail):])))
-	ev.PayloadSig, ev.PayloadHash, ev.guess = payload(ev.Path, pathParams(rawPath), rawQuery, body, ev.basic, isFile(ev.ContentType))
+	ev.PayloadSig, ev.PayloadHash, ev.credentials = payload(ev.Path, pathParams(rawPath), rawQuery, body, ev.basic, ev.ContentType)
 	if code := codeInPath(ev.RawPath); code != "" {
-		ev.guess = basicSeedHash(code) ^ ev.guess
-		ev.PayloadHash ^= ev.guess
+		ev.credentials.secret = hash32(code)
+		ev.PayloadHash ^= ev.credentials.all()
 	}
 	ev.Credentials = ev.basic != 0 || ev.passwordField
 	ev.EncodingInURL = EncodingIndicators(ev.RawPath, q, nil)
@@ -315,7 +316,7 @@ func (ev *Event) SetText(rawPath, rawQuery string, body []byte) {
 
 // signIn matches the paths where a 401 judges what was sent, whatever that
 // was.
-var signIn = regexp.MustCompile(`(?i)(log-?[io]n|sign-?[io]n|auth|session|token|passw|connexion|anmeld|acceso|ingres|entrar|accedi|inlogg|2fa|mfa|otp|sso)`)
+var signIn = regexp.MustCompile(`(?i)(login|logon|(^|[^a-z])(log[-_][io]n|sign[-_]?[io]n|t?otp|[2m]fa|sso)|auth($|[^o]|ori[sz])|session|token|passw|connexion|anmeld|acceso|ingres|entrar|accedi|inlogg)`)
 
 // Rejected reports that the application turned the request down for what it
 // asked, so that a client can learn from the answer. It cannot when its
@@ -325,12 +326,10 @@ var signIn = regexp.MustCompile(`(?i)(log-?[io]n|sign-?[io]n|auth|session|token|
 // for others as well, or when Bindii answered.
 func (ev *Event) Rejected() bool {
 	switch {
-	case ev.formRefused:
-		return !ev.ByBindii
 	case ev.ByBindii || ev.Broken || ev.Status < 400 || ev.Status >= 502 || ev.Status == 408 || ev.Status == 413 || ev.Status == 429:
 		return false
 	case ev.Status == 401:
-		return ev.Credentials || ev.guess != 0 || signIn.MatchString(ev.Path)
+		return ev.Credentials || ev.guess() != 0 || signIn.MatchString(ev.Path)
 	}
 	return true
 }
@@ -1047,8 +1046,11 @@ func IsBrowserLike(ua string) bool {
 
 // MediaType returns the lower-cased media type of a Content-Type value.
 func MediaType(ct string) string {
-	mt, _, _ := strings.Cut(ct[:min(len(ct), 256)], ";")
-	mt = strings.ToLower(strings.TrimSpace(mt))
+	mt := strings.TrimSpace(ct[:min(len(ct), 256)])
+	if i := strings.IndexAny(mt, ";, \t"); i >= 0 { // some parsers take the first word as well
+		mt = mt[:i]
+	}
+	mt = strings.ToLower(mt)
 	if len(mt) > 64 {
 		mt = mt[:64]
 	}

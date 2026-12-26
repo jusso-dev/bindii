@@ -159,7 +159,7 @@ func (e *Engine) Process(ev *scoring.Event, score float64) []Match {
 	base.ServedBefore = past["evt.Client.IP"].served
 	// Scenarios differ only in what depends on the groupby field (PayloadChanged,
 	// PayloadSimilar and OftenRejected), so few inputs are built per event, not one each.
-	var inputs [8]input
+	var inputs [16]input
 	k := len(set.list)
 	off := int(n % uint64(max(k, 1)))
 	for i := 0; i < k; i++ {
@@ -180,6 +180,7 @@ func (e *Engine) Process(ev *scoring.Event, score float64) []Match {
 		if in.evt == nil {
 			evt := base
 			evt.PayloadChanged, evt.PayloadSimilar, evt.OftenRejected = h.changed, h.similar, h.rejected
+			evt.Rejected = evt.Rejected || h.guess
 			*in = newInput(&evt)
 		}
 		m, ok := e.evalSafe(s, st, ev, *in)

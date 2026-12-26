@@ -236,12 +236,7 @@ func (s *ScenarioService) Observe(rc *RequestContext) {
 		score = r.Score
 	}
 	e := *ev
-	e.SetStatus(rc.Response.Status)
-	e.SetAnswer(rc.Response.Type, rc.Response.Location)
-	e.Took = rc.Response.Duration
-	e.Broken, e.Known = rc.Response.Broken, rc.Response.Known
-	e.ByBindii = !rc.FromApp // without scoring, nobody has said so
-	e.RespBytes = rc.Response.Bytes
+	rc.completeEvent(&e)
 	select {
 	case s.queue <- scenarioItem{ev: e, score: score}:
 	default:

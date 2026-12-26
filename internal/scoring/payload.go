@@ -11,7 +11,7 @@ import (
 // PayloadID tells how much a payload differs from another one.
 type PayloadID struct {
 	Sig         uint64 // Event.PayloadSig
-	hash, guess uint32 // of Event.PayloadHash, and of Event.guess if the answer is about that
+	hash, guess uint32 // of Event.PayloadHash, and of Event.Guess
 }
 
 // Change is how much a payload differs from another.
@@ -195,7 +195,8 @@ func hasSyntax(s string) bool {
 }
 
 // plainLetters decodes escaped letters and digits (%69, \u0069), which need no
-// escape. Whoever writes a name like that has something to hide.
+// escape: whoever writes a name like that has something to hide. Brackets in a
+// name are escaped by browsers (user%5Bpin%5D).
 func plainLetters(s string) string {
 	if strings.IndexByte(s, '%') < 0 && !strings.Contains(s, `\u00`) {
 		return s
@@ -210,7 +211,7 @@ func plainLetters(s string) string {
 			n = i + 4
 		}
 		if n > 0 && n+2 <= len(s) {
-			if c, err := strconv.ParseUint(s[n:n+2], 16, 8); err == nil && (isAlnum(byte(c)) || c == '_') {
+			if c, err := strconv.ParseUint(s[n:n+2], 16, 8); err == nil && (isAlnum(byte(c)) || strings.IndexByte("_-.[]", byte(c)) >= 0) {
 				b.WriteByte(byte(c))
 				i = n + 1
 				continue
@@ -245,69 +246,68 @@ func isFile(mediaType string) bool {
 	return strings.HasPrefix(mediaType, "image/") || strings.HasPrefix(mediaType, "video/") || strings.HasPrefix(mediaType, "audio/")
 }
 
-// isSecret reports whether a name is that of a field for a password, a code or
-// what is on a card. Every digit counts in its value.
-func isSecret(name string, codes bool) bool {
-	if name == "" || len(name) > 60 {
-		return false
-	}
-	if hasPasswordField(name + ":") {
-		return true
-	}
-	lower := strings.ToLower(name)
-	return strings.Contains(lower, "cardnum") || strings.Contains(lower, "card_num") || strings.Contains(lower, "ccnum") ||
-		codes && (strings.HasSuffix(lower, "code") || strings.HasSuffix(lower, "token") || strings.Contains(lower, "secret"))
+// fields follows the names of the values in a text. It is generous: parsers are,
+// too, and whoever wants to hide a password writes "pin" : 4711.
+type fields struct {
+	parts bool   // in a multipart form
+	last  string // the word before
+	value string // the field that it was a value of
+	list  string // the field of a JSON array: "otp":["4","8"]
+	head  bool   // in the head of a part of a multipart form
+	part  string // the field of that part
+	in    bool   // its value has begun
+	file  bool   // it is a file
 }
 
-// isUser reports whether a name is that of a field for whoever signs in.
-func isUser(name string) bool {
-	if name == "" || len(name) > 60 {
-		return false
-	}
-	name = strings.ToLower(name)
-	switch name {
-	case "log", "id", "uid", "name":
-		return true
-	}
-	for _, s := range []string{"user", "login", "mail", "account", "phone", "member"} {
-		if strings.Contains(name, s) {
-			return true
+// joins reports whether delimiters are what stands between a name and its
+// value, or the first of a list of values.
+func joins(before string) (value, list bool) {
+	n := 0
+	for i := range len(before) {
+		switch before[i] {
+		case '=', ':':
+			n++
+		case ' ', '\t', '\r', '\n', '"', '\'', ']':
+		case '[':
+			if n == 0 {
+				return false, false
+			}
+			list = true
+		default:
+			return strings.TrimSpace(before) == ">", false // <pin>4711</pin>
 		}
 	}
-	return false
-}
-
-// fields follows the names of the values in a text.
-type fields struct {
-	last string // the word before
-	list string // the field of a JSON array: "otp":["4","8"]
-	part string // the field of a part of a multipart form
-	in   bool   // its value has begun
-	file bool   // it is a file
+	return n == 1, n == 1 && list
 }
 
 // next returns the name of the field that a word is a value of, or nothing.
 func (f *fields) next(w word) (name string) {
 	list := ""
+	value, isList := joins(w.before)
 	switch {
 	case f.in && strings.Contains(w.before, "\n") && strings.HasPrefix(w.text, "--"):
-		f.part, f.in, f.file = "", false, false // the next part
+		f.part, f.head, f.in, f.file = "", false, false, false // the next part
 	case f.in:
 		name = f.part
 	case f.part != "" && (strings.Contains(w.before, "\r\n\r\n") || strings.Contains(w.before, "\n\n")):
 		name, f.in = f.part, true
-	case w.before == `="` && strings.EqualFold(f.last, "name"):
+	case f.parts && strings.EqualFold(w.text, "form-data"):
+		f.head = true
+	case f.head && value && strings.EqualFold(f.last, "name"):
 		f.part = w.text
 	case f.part != "" && strings.EqualFold(w.text, "filename"):
 		f.file = true
-	case w.value(), w.before == ">": // <pin>4711</pin>
+	case value:
 		name = f.last
-	case w.before == `":["`, w.before == `":[`, w.before == `": ["`, w.before == `": [`:
-		name, list = f.last, f.last
-	case f.list != "" && strings.Trim(w.before, `", `) == "":
+		if isList {
+			list = f.last
+		}
+	case f.list != "" && strings.Trim(w.before, "\", \t\r\n") == "":
 		name, list = f.list, f.list
+	case f.value != "" && strings.Trim(w.before, " ") == "": // of several words
+		name = f.value
 	}
-	f.last, f.list = w.text, list
+	f.last, f.value, f.list = w.text, name, list
 	return name
 }
 
@@ -324,10 +324,6 @@ func isMeasure(t string) bool {
 // words than maxTokens.
 const maxTail = 2 * maxTokens
 
-// minSecret is the shortest that a password or a code is. The pin of a connector
-// is shorter.
-const minSecret = 4
-
 // Payload fingerprints the normalised path, query and body prefix in two
 // ways. Id-like values are normalised first, so cache busters, timestamps
 // and object ids change neither.
@@ -336,21 +332,22 @@ const minSecret = 4
 // Hamming distance measures how different two payloads are. hash is exact:
 // any other change gives a new value, for distinct counting.
 func Payload(normPath, rawQuery string, body []byte) (sig, hash uint64) {
-	sig, hash, _ = payload(normPath, "", rawQuery, body, 0, false)
+	sig, hash, _ = payload(normPath, "", rawQuery, body, 0, "")
 	return sig, hash
 }
 
 // payload is Payload with the path parameters that Path leaves out. They
 // have a section and limits of their own, like the query and the body, so
 // that filling one does not push out another. basic is a hash of basic
-// credentials, or 0. guess is a hash of the user name and the password or code
-// alone, or 0 without the latter.
+// credentials, or 0. c are the user name and the password or code alone, if there
+// is the latter.
 //
 // Numbers with a unit, case, and what is between the tokens do not count in sig,
 // nor does the content of a file. In hash they do, and so does what comes after
 // the limits, as it is. It has a seed: nobody can choose payloads that have the
 // same, or learn a password from it.
-func payload(normPath, params, rawQuery string, body []byte, basic uint64, file bool) (sig, hash, guess uint64) {
+func payload(normPath, params, rawQuery string, body []byte, basic uint64, contentType string) (sig, hash uint64, c credentials) {
+	file := isFile(contentType)
 	var v [64]int32
 	add := func(prefix, tok string, weight int32) {
 		x := fnvString(fnvString(fnvOffset, prefix), tok)
@@ -367,24 +364,13 @@ func payload(normPath, params, rawQuery string, body []byte, basic uint64, file 
 		_ = h.WriteByte(0)
 		_, _ = h.WriteString(strconv.FormatUint(basic, 36))
 	}
-	codes := (rawQuery != "" || len(body) > 0) && takesCodes.MatchString(normPath)
-	secret, credentials := 0, basicSeedHash("")
-	credential := func(name, value string) bool {
-		is := isSecret(name, codes)
-		if is {
-			secret += len(value)
-		}
-		if is || isUser(name) {
-			credentials = credentials*fnvPrime ^ basicSeedHash(name+"\x00"+value)
-		}
-		return is
-	}
+	r := credentialReader{codes: (rawQuery != "" || len(body) > 0) && takesCodes.MatchString(normPath)}
 	// A password may be at the end of a long form.
 	end := func(text string) {
 		words, _ := tokens(plainLetters(text[max(0, len(text)-maxTail):]))
-		var f fields
+		f := fields{parts: contentType == "multipart/form-data"}
 		for _, w := range words {
-			credential(f.next(w), w.text)
+			r.add(f.next(w), w.text)
 		}
 	}
 	section := func(prefix, text string) {
@@ -392,7 +378,7 @@ func payload(normPath, params, rawQuery string, body []byte, basic uint64, file 
 		_, _ = h.WriteString(prefix)
 		words, rest := tokens(text)
 		literal := hasSyntax(text)
-		var f fields
+		f := fields{parts: prefix == "b:" && contentType == "multipart/form-data"}
 		for _, w := range words {
 			last := f.last
 			name := f.next(w)
@@ -405,7 +391,7 @@ func payload(normPath, params, rawQuery string, body []byte, basic uint64, file 
 				}
 			}
 			// Longer numbers are times.
-			if credential(name, w.text) || literal && t == "{int}" && len(w.text) < 10 {
+			if r.add(name, w.text) || literal && t == "{int}" && len(w.text) < 10 {
 				t = w.text
 			}
 			_, _ = h.WriteString(w.before)
@@ -445,13 +431,8 @@ func payload(normPath, params, rawQuery string, body []byte, basic uint64, file 
 			sig |= 1 << uint(i)
 		}
 	}
-	if secret < minSecret {
-		credentials = 0
-	}
-	return sig, max(h.Sum64(), 1), credentials
+	return sig, max(h.Sum64(), 1), r.credentials()
 }
-
-func basicSeedHash(s string) uint64 { return maphash.String(basicSeed, s) }
 
 // PayloadSignature returns the simhash part of Payload.
 func PayloadSignature(normPath, rawQuery string, body []byte) uint64 {

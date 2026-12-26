@@ -79,7 +79,6 @@ type ResponseMeta struct {
 	Bytes    int64
 	Duration time.Duration
 	Type     string // the Content-Type field
-	Location string // and that of a redirect
 	// Broken reports a server error for which the request is not to blame (see
 	// brokenRequests).
 	Broken bool

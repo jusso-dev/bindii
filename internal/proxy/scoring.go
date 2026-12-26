@@ -126,12 +126,7 @@ func (s *ScoringStage) Observe(rc *RequestContext) {
 		// anyway so state stays accurate.
 		ev = s.buildEvent(rc)
 	}
-	ev.SetStatus(rc.Response.Status)
-	ev.SetAnswer(rc.Response.Type, rc.Response.Location)
-	ev.Took = rc.Response.Duration
-	ev.Broken, ev.Known = rc.Response.Broken, rc.Response.Known
-	ev.RespBytes = rc.Response.Bytes
-	ev.ByBindii = !rc.FromApp
+	rc.completeEvent(ev)
 	s.engine.Enqueue(*ev)
 
 	if res, ok := rc.Annotations[AnnotationScoring].(scoring.Result); ok && res.Score > 0 {

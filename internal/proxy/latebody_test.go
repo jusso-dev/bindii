@@ -85,3 +85,88 @@ func TestBodyWithoutALengthIsKept(t *testing.T) {
 	}
 	waitFor(t, func() bool { return distinct() == 3 })
 }
+
+// Visitors are not to blame when the application breaks, whether their browser
+// says how long a request is or not.
+func TestBrokenApplicationWithoutALength(t *testing.T) {
+	var broken atomic.Bool
+	var reached atomic.Int64
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		reached.Add(1)
+		if broken.Load() {
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	t.Cleanup(up.Close)
+	cfg := scoringConfig(t, up.URL, config.ModeEnforce)
+	cfg.Tarpit.DripInterval, cfg.Tarpit.MaxDuration = config.Duration(100*time.Millisecond), config.Duration(100*time.Millisecond)
+	srv, _ := startServer(t, cfg)
+	base := "http://" + srv.Addrs()[0].String()
+	words := strings.Fields("kettle teapot saucer mug filter beans sugar spoon tray cup jug lid boil pour")
+	for round := range 4 {
+		broken.Store(round > 0)
+		for _, w := range words {
+			guess(t, base, `{"query":"{ `+w+` { price } }"}`, false)
+		}
+		time.Sleep(50 * time.Millisecond) // for the scenarios to follow
+	}
+	if n := int(reached.Load()); n != 4*len(words) {
+		t.Errorf("%d of %d requests reached the application", n, 4*len(words))
+	}
+}
+
+// Nobody gets away with more than what is kept.
+func TestKeptBodyKeepsToTheSetting(t *testing.T) {
+	for _, c := range []struct {
+		size, max int
+		whole     bool
+	}{{100, 1000, true}, {1000, 1000, true}, {1001, 1000, false}, {0, 1000, true}} {
+		b := &keptBody{ReadCloser: io.NopCloser(bytes.NewReader(make([]byte, c.size))), max: c.max}
+		if b.whole() {
+			t.Error("a body is whole before it has been read")
+		}
+		if n, err := io.Copy(io.Discard, b); err != nil || n != int64(c.size) {
+			t.Errorf("%d bytes, %v", n, err)
+		}
+		if got := len(b.take()); got != min(c.size, c.max) || b.whole() != c.whole {
+			t.Errorf("%d bytes with at most %d: %d kept, whole %t", c.size, c.max, got, b.whole())
+		}
+	}
+}
+
+// A password in the middle of a lot, or after what is inspected, is seen.
+func TestPaddedGuessesAreSeen(t *testing.T) {
+	var reached atomic.Int64
+	status := http.StatusOK
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		reached.Add(1)
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(status)
+	}))
+	t.Cleanup(up.Close)
+	for name, c := range map[string]struct {
+		before, after, status int
+		length                bool
+	}{
+		"in the middle, 200":               {1200, 600, http.StatusOK, true},
+		"in the middle, without a length":  {1200, 600, http.StatusOK, false},
+		"after what is inspected, refused": {70 << 10, 0, http.StatusUnauthorized, true},
+		"the same without a length":        {70 << 10, 0, http.StatusUnauthorized, false},
+	} {
+		cfg := scoringConfig(t, up.URL, config.ModeEnforce)
+		cfg.Tarpit.DripInterval, cfg.Tarpit.MaxDuration = config.Duration(100*time.Millisecond), config.Duration(100*time.Millisecond)
+		srv, _ := startServer(t, cfg)
+		base := "http://" + srv.Addrs()[0].String()
+		status = c.status
+		reached.Store(0)
+		for i := range 40 {
+			guess(t, base, strings.Repeat("a=b&", c.before/4)+fmt.Sprintf("log=cook&pwd=%s%d", strings.Repeat("kettle", i%7+1), i*7919)+"&z="+strings.Repeat("c", c.after), c.length)
+			time.Sleep(5 * time.Millisecond)
+		}
+		if n := reached.Load(); n > 25 {
+			t.Errorf("%s: %d of 40 guesses reached the application", name, n)
+		}
+	}
+}

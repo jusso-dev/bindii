@@ -128,6 +128,16 @@ func TestGuessesMatchUnderAnyName(t *testing.T) {
 		"a box for each digit": {"/api/verify", asJSON, 401, 0, func(i int) string {
 			return `{"otp":["` + strings.Join(strings.Split(fmt.Sprint(pin(i)), ""), `","`) + `"]}`
 		}},
+		"with a space before the colon": {"/check", asJSON, 401, 0, func(i int) string { return fmt.Sprintf(`{"user" : "a", "pin" :  %d}`, pin(i)) }},
+		"in two groups":                 {"/api/verify", asJSON, 401, 0, func(i int) string { return fmt.Sprintf(`{"user":"a","otp":"%03d %03d"}`, i*37%1000, i*91%1000) }},
+		"in brackets":                   {"/account/enter", asForm, 401, 0, func(i int) string { return "user[name]=a&user[password]=" + word(i) }},
+		"in escaped brackets":           {"/users/sign_in", asForm, 422, 0, func(i int) string { return fmt.Sprintf("user%%5Botp_attempt%%5D=%d", pin(i)) }},
+		"with a space after the sign":   {"/account/enter", asForm, 401, 0, func(i int) string { return "user=a&password= " + word(i) }},
+		"with a comma after the type":   {"/check", asForm + ",", 401, 0, func(i int) string { return fmt.Sprintf("user=a&pin=%d", pin(i)) }},
+		"a part without quotes": {"/check", "multipart/form-data; boundary=b", 401, 0, func(i int) string {
+			return fmt.Sprintf("--b\r\nContent-Disposition: form-data; name=pin\r\n\r\n%d\r\n--b--\r\n", pin(i))
+		}},
+		"in XML with a space": {"/check", "text/xml", 403, 0, func(i int) string { return fmt.Sprintf("<r><user>a</user><pin >%d</pin></r>", pin(i)) }},
 		"at the end of a long form": {"/account/enter", asForm, 401, 0, func(i int) string {
 			return strings.Repeat("a=b&", 3000) + "user=a&password=" + word(i)
 		}},

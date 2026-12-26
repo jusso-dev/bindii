@@ -416,13 +416,42 @@ func TestGuessingAtAFormMatches(t *testing.T) {
 			return "username=" + word(i) + "&password=" + word(i+7)
 		}, false},
 		"search": {"/search", form, html, "", 200, 500 * time.Millisecond, func(i int) string { return "q=" + word(i) }, false},
+		"a class that gets a page and no redirect": {"/login", form, html, "", 200, 2 * time.Second, func(i int) string {
+			return "email=" + word(i) + "%40example.com&password=" + word(i+7)
+		}, false},
+		"people who clock in": {"/clock", form, html, "/clock", 302, 4 * time.Second, func(i int) string { return fmt.Sprintf("pin=%04d", 1000+i*7919%9000) }, false},
+		"tickets":             {"/tickets/verify", form, html, "", 200, 4 * time.Second, func(i int) string { return fmt.Sprintf("gate=north&code=%d", 4006381000000+i*7919) }, false},
+		"a list that is ticked off": {"/lessons/12/attendees", form, html, "/lessons/12/attendees", 303, 2 * time.Second, func(i int) string {
+			return fmt.Sprintf("authenticity_token=%s%d&attendee=%d", word(i), i*7919, 1000+i)
+		}, false},
+		"a search for people, with a filled-in box to sign in": {"/users.aspx", form, html, "", 200, 3 * time.Second, func(i int) string {
+			return "__VIEWSTATE=" + word(i+1) + "&txtUser=cook&txtPassword=tea-pot&FindUser=" + word(i)
+		}, false},
+		"back to where the client says it was": {"/login", form, "", "https://shop.example/x", 302, time.Second, func(i int) string {
+			return "email=a%40example.com&password=" + word(i)
+		}, true},
+		"a program that answers with 200 and an error": {"/api/login", "application/json", "application/json", "", 200, time.Second, func(i int) string {
+			return `{"user":"cook","password":"` + word(i) + `"}`
+		}, true},
 	} {
+		if !c.want { // nor if everybody has an address of their own
+			e := bundled(t)
+			for i := range 40 {
+				x := ev(fmt.Sprintf("203.0.%d.4", i), time.Duration(i)*30*time.Second, "/", c.status)
+				x.Method, x.ContentType, x.BrowserLike, x.Client.CorrelationKey = "POST", scoring.MediaType(c.requestType), true, "browser"
+				x.SetText(c.path, "", []byte(c.body(i)))
+				if got := acted(run(e, x)); len(got) > 0 {
+					t.Errorf("%s, from 40 addresses: %v after %d", name, got, i+1)
+					break
+				}
+			}
+		}
 		e, first := bundled(t), 0
 		for i := range 60 {
 			x := ev("203.0.113.4", time.Duration(i)*c.gap, "/", c.status)
 			x.Method, x.ContentType, x.BrowserLike, x.Client.CorrelationKey = "POST", scoring.MediaType(c.requestType), true, "browser"
 			x.SetText(c.path, "", []byte(c.body(i)))
-			x.SetAnswer(c.answerType, c.location)
+			x.SetAnswer(c.answerType)
 			if got := acted(run(e, x)); len(got) > 0 && first == 0 {
 				first = i + 1
 			}
