@@ -5,16 +5,16 @@
 
 const API = "../admin/v1/";
 const REFRESH_MS = 10000;
-const MAX_RECENT = 50; // rows
+const MAX_RECENT = 50;
 const MAX_DECISIONS = 500;
 const DAY = 86400;
 
 // How many rows a table shows before "Show all".
-const FIRST = { decisions: 8, recent: 10, clients: 6, scenarios: 6, decoys: 6, feeds: 6 };
+const FIRST = { decisions: 8, recent: 10, clients: 6, scenarios: 6 };
 
 const ACTIONS = { block: "Block", tarpit: "Tarpit", challenge: "Challenge", log: "Log only" };
 const STOPPED = { block: "blocked", tarpit: "sent to the tarpit", challenge: "challenged" };
-const COMPONENTS = { proxy: "Inspection", decisions: "Decisions", scenarios: "Scenarios", scoring: "Scoring", collab: "Signal sharing" };
+const COMPONENTS = { decisions: "Decisions", scenarios: "Scenarios", scoring: "Scoring", collab: "Signal sharing" };
 // Why a detection was not enforced, where the page does not say so already.
 const EXEMPT = { canary_excluded: "outside the canary share", allowlisted: "allowlisted", gate_error: "not enforced", canary_reuse: "used a secret from a decoy" };
 
@@ -41,9 +41,10 @@ function clock(t, seconds) {
 function span(ms) {
   const s = Math.max(0, Math.round(ms / 1000));
   for (const [unit, name] of [[DAY, "day"], [3600, "hour"], [60, "minute"]]) {
-    if (s >= unit) { const n = Math.round(s / unit); return n + " " + name + (n === 1 ? "" : "s"); }
+    const n = Math.round(s / unit);
+    if (s >= unit * 0.99) return n + " " + name + (n === 1 ? "" : "s");
   }
-  return s + " seconds";
+  return s + (s === 1 ? " second" : " seconds");
 }
 
 // --- what the page says, from what the API answers ---
@@ -61,27 +62,33 @@ function summary(st, now) {
   const from = Math.max(new Date(w.since), new Date(st.started_at));
   const period = now - from < (DAY - 600) * 1000 ? "since " + clock(from) : "in the last 24 hours";
   const requests = num(w.requests) + (w.requests === 1 ? " request" : " requests");
+  if (st.inspection) {
+    return [st.inspection === "refused" ? "Bindii refuses all requests" : "Requests pass without inspection", num(did) + " of " + requests + " stopped " + period];
+  }
   if (rb.forced_shadow) {
     return ["Enforcement is off", num(did) + " of " + requests + " stopped " + period + (would ? ". " + num(would) + " more would have been stopped" : "")];
   }
   const mode = { shadow: "Shadow mode", canary: "Canary with " + (rb.canary_percent || 0) + "% of clients" }[st.mode] || "Enforcing";
   if (!w.requests) return [mode + ": no requests " + (period.startsWith("since") ? "yet" : period), ""];
-  if (st.mode === "shadow") return [mode + ": " + num(would) + " of " + requests + " would have been stopped " + period, breakdown(w.would_action)];
+  if (st.mode === "shadow") return [mode + ": " + num(would) + " of " + requests + " would have been stopped " + period,
+    [breakdown(w.would_action), did ? num(did) + " stopped by decisions that are always enforced" : ""].filter(Boolean).join(". ")];
   const rest = would ? num(would) + (did ? " more" : "") + " would have been stopped" : "";
   return [mode + ": " + num(did) + " of " + requests + " stopped " + period, [breakdown(w.enforced), rest].filter(Boolean).join(". ")];
 }
 
 // notices returns what needs someone's attention, as text and commands.
-function notices(st, dcy, feeds) {
+function notices(st, dcy, feeds, sc) {
   const out = [], rb = st.rollback || {};
   if (rb.forced_shadow) {
     out.push(["Bindii stopped enforcing" + (rb.tripped_at ? " at " + clock(rb.tripped_at) : "") + ": " + (rb.reason || "too many requests were stopped") + ". To enforce again, run ", { code: "bindii rollout resume" }]);
   }
+  if (st.inspection) out.push(["Inspection failed too often and is suspended. Bindii tries it again after a while; the log has the errors"]);
+  for (const e of [...(sc.errors || []), ...(sc.warnings || [])]) out.push([e]);
+  for (const [k, v] of Object.entries(st.health || {})) {
+    if (v !== "ok" && COMPONENTS[k]) out.push([COMPONENTS[k] + ": " + String(v).replace(/^degraded: /, "")]);
+  }
   for (const f of feeds) {
     if (f.last_error) out.push(["The feed " + f.source + " cannot be updated: " + f.last_error]);
-  }
-  for (const [k, v] of Object.entries(st.health || {})) {
-    if (v !== "ok" && k !== "feeds") out.push([(COMPONENTS[k] || k) + ": " + String(v).replace(/^degraded: /, "")]);
   }
   if (dcy.canary_reuse) {
     out.push(["Someone used a secret that a decoy had given away" + (dcy.canary_reuse > 1 ? ", " + num(dcy.canary_reuse) + " times" : "")]);
@@ -100,139 +107,181 @@ function clientName(d) {
   return d.value;
 }
 
+// why is the reason for a decision or a detection.
+function why(scenario, reason, manual) {
+  if (manual) return reason || "Added by hand";
+  if (scenario === "bindii/behaviour-score" && reason) return "Behaviour: " + String(reason).replaceAll("_", " ");
+  return scenario || reason || "";
+}
+
 // decisionRows has one row for each client and action, also if both a decoy
 // and a scenario asked for it. The one that lasts longest counts.
-function decisionRows(list, mode, now) {
+function decisionRows(list, passed, mode, now) {
   const rows = new Map();
   for (const d of list) {
     const key = [d.scope, d.value, d.action, d.shadow].join("\n"), old = rows.get(key);
     if (!old || new Date(d.expires_at) > new Date(old.expires_at)) rows.set(key, d);
   }
   return [...rows.values()].map((d) => {
-    const exempt = d.exempt ? "Allow" : ACTIONS[d.action] || d.action;
-    const other = d.shadow && mode !== "shadow" ? ", shadow only" : d.enforce_in_shadow && mode === "shadow" ? ", enforced" : "";
+    const notes = [ACTIONS[d.action] || d.action];
+    if (d.exempt) notes.push("allowlisted");
+    if (passed.includes(d.id)) notes.push("passed");
+    if (d.shadow && mode !== "shadow") notes.push("shadow only");
+    if (d.enforce_in_shadow && mode === "shadow") notes.push("enforced");
     return [
-      { text: clientName(d), cls: "client", title: "bindii decisions delete --scope " + d.scope + " --value '" + d.value + "'" },
-      { text: exempt + other, cls: "action" },
-      { text: d.origin === "manual" ? d.reason || "Added by hand" : d.scenario || d.reason || d.origin, cls: "reason" },
-      { text: "in " + span(new Date(d.expires_at) - now), cls: "when", title: clock(d.expires_at) },
+      { text: clientName(d), cls: "client", command: "bindii decisions delete --scope " + d.scope + " --value '" + d.value + "'" },
+      { text: notes.join(", "), cls: "action" },
+      { text: why(d.scenario, d.reason, d.origin === "manual"), cls: "reason" },
+      { text: "in " + span(new Date(d.expires_at) - now), cls: "when" },
     ];
   });
 }
 
-// addDetection puts a detection first, together with what the same client was
-// detected for before.
+// addDetection puts a detection first, in place of the same one before.
 function addDetection(rows, ev) {
   const key = [ev.client, ev.action, ev.outcome, ev.scenario, ev.path].join("\n");
   const i = rows.findIndex((r) => r.key === key);
-  const n = i < 0 ? 0 : rows.splice(i, 1)[0].n;
-  rows.unshift({ key, n: n + 1, ev });
+  if (i >= 0) rows.splice(i, 1);
+  rows.unshift({ key, ev });
   rows.length = Math.min(rows.length, MAX_RECENT);
 }
 
 function detectionRows(rows) {
-  return rows.map(({ n, ev }) => [
+  return rows.map(({ ev }) => [
     { text: ev.client || "", cls: "client" },
     { text: (ACTIONS[ev.action] || ev.action || "") + (EXEMPT[ev.outcome] ? ", " + EXEMPT[ev.outcome] : ""), cls: "action" },
-    { text: ev.scenario || "", cls: "reason" },
+    { text: why(ev.scenario, ev.reason, ev.scenario === "manual"), cls: "reason" },
     { text: ev.path || "", cls: "path", code: true },
-    { text: num(n), cls: "num count" },
     { text: clock(ev.time, true), cls: "when" },
   ]);
 }
 
+// scenarioRows has what was detected, and what cannot be because it is off.
+function scenarioRows(counts, scenarios) {
+  const off = scenarios.filter((s) => s.disabled);
+  return [...counts.map((c) => [{ text: c.key === "manual" ? "Added by hand" : c.key }, { text: num(c.count), cls: "num" }]),
+    ...off.filter((s) => !counts.some((c) => c.key === s.name)).map((s) => [{ text: s.name }, { text: "off", cls: "num" }])];
+}
+
 // --- the page ---
 
-const shownAll = {}, tables = {};
+const shownAll = {}, tables = {}, drawn = {};
+const opened = new Set(); // commands that are shown
 
 // table shows the first rows of a table, or all of them, and nothing at all of
-// one that has none.
-function table(id, rows) {
-  tables[id] = rows;
+// one that has none. of is how many there are, if these are not all.
+function table(id, rows, of) {
+  tables[id] = [rows, of];
   const section = $("s-" + id), body = $(id);
-  section.hidden = rows.length === 0;
-  body.replaceChildren(...rows.slice(0, shownAll[id] ? rows.length : FIRST[id]).map((cells) => {
-    const tr = el("tr");
-    if (body.getAttribute("role")) tr.setAttribute("role", "row");
-    tr.append(...cells.map((c) => {
-      const td = el("td", c.code || c.text === "" ? null : c.text, c.cls);
-      if (c.code && c.text !== "") td.append(el("code", c.text));
-      if (c.title) td.title = c.title;
-      if (body.getAttribute("role")) td.setAttribute("role", "cell");
-      return td;
-    }));
-    return tr;
-  }));
+  section.hidden = $("t-" + id).hidden = rows.length === 0;
+  const visible = rows.slice(0, shownAll[id] ? rows.length : FIRST[id]);
+  const now = JSON.stringify(visible), sel = document.getSelection();
+  // What has not changed stays, and so does what someone has selected.
+  if (now !== drawn[id] && !(sel && !sel.isCollapsed && body.contains(sel.anchorNode))) {
+    drawn[id] = now;
+    body.replaceChildren(...visible.map((cells) => row(cells, body.getAttribute("role"))));
+  }
   let more = section.querySelector("button.more");
   if (!more) {
     more = el("button", null, "more");
     more.type = "button";
-    more.addEventListener("click", () => { shownAll[id] = !shownAll[id]; table(id, tables[id]); });
-    section.append(more);
+    more.addEventListener("click", () => { shownAll[id] = !shownAll[id]; table(id, ...tables[id]); });
+    $("t-" + id).after(more);
   }
   more.hidden = rows.length <= FIRST[id];
-  more.textContent = shownAll[id] ? "Show fewer" : "Show all " + num(rows.length);
+  more.textContent = shownAll[id] ? "Show fewer" : of > rows.length ? "Show the latest " + num(rows.length) + " of " + num(of) : "Show all " + num(rows.length);
+}
+
+function row(cells, role) {
+  const tr = el("tr");
+  if (role) tr.setAttribute("role", "row");
+  tr.append(...cells.map((c) => {
+    const td = el("td", c.command || c.code ? null : c.text, c.cls);
+    if (role) td.setAttribute("role", "cell");
+    if (c.code && c.text) td.append(el("code", c.text));
+    if (c.command) td.append(withCommand(c.text, c.command));
+    return td;
+  }));
+  return tr;
+}
+
+// withCommand is text that opens to show a command.
+function withCommand(text, command) {
+  const d = el("details");
+  d.append(el("summary", text), el("code", command));
+  d.open = opened.has(command);
+  d.addEventListener("toggle", () => { if (d.open) opened.add(command); else opened.delete(command); });
+  return d;
 }
 
 async function get(path) {
-  const r = await fetch(API + path, { credentials: "same-origin", headers: { Accept: "application/json" } });
-  if (r.status === 401) { // the session has ended
-    location.assign("login");
+  const r = await fetch(API + path, { credentials: "same-origin", headers: { Accept: "application/json" }, signal: AbortSignal.timeout(REFRESH_MS) });
+  if (r.status === 401) {
+    location.assign("login?ended");
     return new Promise(() => {});
   }
   if (!r.ok) throw new Error("status " + r.status);
   return r.json();
 }
 
-let last = null; // the latest status, and when it came
+let last = 0; // when Bindii last answered
+let down = false;
 const recent = [];
-const trouble = {}; // what is wrong with the connection
 
-function connection(what, message) {
-  trouble[what] = message;
-  $("conn").textContent = trouble.api || trouble.stream || "";
-}
+// Decisions of feeds can be many thousands, and hide the ones that Bindii made.
+const OWN = "&origin=scoring,scenario,decoy,manual,collab";
 
-function showEmpty() {
-  $("empty").hidden = !last || ["decisions", "recent", "clients", "scenarios", "decoys"].some((id) => tables[id] && tables[id].length > 0);
-}
-
-function showRecent() {
-  table("recent", detectionRows(recent));
+async function refresh() {
+  let st, dec, top, sc, dcy, fd;
+  try {
+    [st, dec, top, sc, dcy, fd] = await Promise.all([
+      get("status"), get("decisions?limit=" + MAX_DECISIONS + OWN), get("top?since=24h"), get("scenarios"), get("decoys"), get("feeds"),
+    ]);
+  } catch (_) {
+    $("lead").textContent = "Cannot reach Bindii";
+    $("breakdown").textContent = last ? "Last answer at " + clock(last, true) + ". Trying again" : "Trying again";
+    $("notices").hidden = $("empty").hidden = down = true;
+    $("conn").textContent = "";
+    return;
+  }
+  const now = last = Date.now();
+  down = false;
+  const [lead, below] = summary(st, now);
+  $("lead").textContent = lead;
+  $("breakdown").textContent = below;
+  const wrong = notices(st, dcy, fd.feeds || [], sc);
+  $("notices").hidden = wrong.length === 0;
+  $("notices").replaceChildren(...wrong.map((parts) => {
+    const li = el("li");
+    li.append(...parts.map((p) => typeof p === "string" ? p : el("code", p.code)));
+    return li;
+  }));
+  const fromFeeds = (st.decisions.by_origin || {}).feed || 0;
+  table("decisions", decisionRows(dec.decisions || [], dec.passed || [], (st.rollback || {}).forced_shadow ? "shadow" : st.mode, now),
+    dec.more ? st.decisions.active - fromFeeds : 0);
+  $("feeds").textContent = fromFeeds ? num(fromFeeds) + (tables.decisions[0].length ? " more" : "") + " from feeds" : "";
+  if (fromFeeds) $("s-decisions").hidden = false;
+  table("clients", (top.clients || []).map((c) => [{ text: c.key }, { text: num(c.count), cls: "num" }]));
+  table("scenarios", scenarioRows(top.scenarios || [], sc.scenarios || []));
+  $("about").textContent = "Version " + st.version + ", started " + clock(st.started_at);
   showEmpty();
 }
 
-async function refresh() {
-  try {
-    const [st, dec, top, sc, dcy, fd] = await Promise.all([
-      get("status"), get("decisions?limit=" + MAX_DECISIONS), get("top?since=24h"), get("scenarios"), get("decoys"), get("feeds"),
-    ]);
-    const now = Date.now();
-    last = now;
-    const [lead, below] = summary(st, now);
-    $("lead").textContent = lead;
-    $("breakdown").textContent = below;
-    const wrong = notices(st, dcy, fd.feeds || []);
-    $("notices").hidden = wrong.length === 0;
-    $("notices").replaceChildren(...wrong.map((parts) => {
-      const li = el("li");
-      li.append(...parts.map((p) => typeof p === "string" ? p : el("code", p.code)));
-      return li;
-    }));
-    table("decisions", decisionRows(dec.decisions || [], (st.rollback || {}).forced_shadow ? "shadow" : st.mode, now));
-    table("clients", (top.clients || []).map((c) => [{ text: c.key }, { text: num(c.count), cls: "num" }]));
-    table("scenarios", (sc.scenarios || []).filter((s) => s.matches > 0 || s.disabled).sort((a, b) => b.matches - a.matches)
-      .map((s) => [{ text: s.name }, { text: s.disabled ? "off" : num(s.matches), cls: "num" }]));
-    table("decoys", (dcy.decoys || []).filter((d) => d.hits > 0).sort((a, b) => b.hits - a.hits)
-      .map((d) => [{ text: d.path, code: true }, { text: num(d.hits), cls: "num" }]));
-    table("feeds", (fd.feeds || []).map((f) => [{ text: f.source }, { text: f.version || "none yet" },
-      { text: f.last_check ? span(now - new Date(f.last_check)) + " ago" : "not yet", title: clock(f.last_check) }]));
-    $("about").textContent = "Version " + st.version + ", started " + clock(st.started_at);
+function showEmpty() {
+  $("empty").hidden = !last || !["decisions", "recent", "clients"].every((id) => $("s-" + id).hidden);
+}
+
+let drawing = false;
+
+// showRecent draws the detections at most once a second.
+function showRecent() {
+  if (drawing) return;
+  drawing = true;
+  setTimeout(() => {
+    drawing = false;
+    table("recent", detectionRows(recent));
     showEmpty();
-    connection("api", "");
-  } catch (e) {
-    connection("api", "Cannot reach Bindii (" + e.message + "). " + (last ? "This is how it was at " + clock(last, true) + "." : "Trying again."));
-  }
+  }, last && recent.length > 1 ? 1000 : 50);
 }
 
 // The browser reconnects by itself when the connection is lost, but gives up
@@ -241,27 +290,35 @@ async function refresh() {
 // The server replays only newer events, so nothing is duplicated or lost
 // (including across a daemon restart: ids are seeded from the clock).
 const RETRY_MS = 5000;
+let source = null, seen = "";
 
-function stream(after) {
-  const es = new EventSource(API + "events/stream" + (after ? "?after=" + encodeURIComponent(after) : ""), { withCredentials: true });
+function stream() {
+  const es = source = new EventSource(API + "events/stream" + (seen ? "?after=" + encodeURIComponent(seen) : ""), { withCredentials: true });
   // A decoy hit is a detection as well, and decisions have a table.
   for (const kind of ["detection", "decision", "decoy", "removed"]) {
     es.addEventListener(kind, (m) => {
-      after = m.lastEventId || after;
+      seen = m.lastEventId || seen;
       if (kind !== "detection") return;
       try { addDetection(recent, JSON.parse(m.data)); } catch (_) { return; /* ignore malformed */ }
       showRecent();
     });
   }
-  es.onopen = () => connection("stream", "");
+  es.onopen = () => { $("conn").textContent = ""; };
   es.onerror = () => {
-    connection("stream", "Live updates have stopped. Trying again.");
-    if (es.readyState === EventSource.CLOSED) setTimeout(() => stream(after), RETRY_MS);
+    if (!down) $("conn").textContent = "Live updates have stopped. Trying again";
+    if (es.readyState === EventSource.CLOSED) setTimeout(() => { if (es === source) stream(); }, RETRY_MS);
   };
 }
 
 document.addEventListener("DOMContentLoaded", () => {
   refresh();
-  setInterval(refresh, REFRESH_MS);
   stream();
+  setInterval(() => { if (!document.hidden) refresh(); }, REFRESH_MS);
+  // A browser has six connections for all tabs with this page, and a stream
+  // holds one. In the background nobody looks at it.
+  document.addEventListener("visibilitychange", () => {
+    if (source) source.close();
+    source = null;
+    if (!document.hidden) { refresh(); stream(); }
+  });
 });

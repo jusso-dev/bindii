@@ -133,8 +133,8 @@ Key and secret files are never read: only their paths appear. Review the bundle 
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| GET | `/admin/v1/status` | Version, uptime, mode, component health, 24 hour counters, decision counts, feeds, tarpit, rollback |
-| GET | `/admin/v1/decisions` | List decisions (`scope`, `origin`, `action`, `include_expired`, `limit`, 100 by default). `more` is true if the limit has left some out |
+| GET | `/admin/v1/status` | Version, uptime, mode, component health, 24 hour counters, decision counts, feeds, tarpit, rollback. `inspection` is there while requests are not inspected: `bypassed` if they pass, `refused` if they get a 503 (`inspection.fail_mode`) |
+| GET | `/admin/v1/decisions` | List decisions (`scope`, `origin`, `action`, `include_expired`, `limit`, 100 by default). `more` is true if the limit has left some out. `passed` has the IDs of those that challenge an address where someone has passed |
 | POST | `/admin/v1/decisions` | Add a manual decision (`scope`, `value`, `action`, `duration`, `reason`, `enforce_in_shadow`) |
 | DELETE | `/admin/v1/decisions/{id}` | Delete one decision |
 | DELETE | `/admin/v1/decisions?scope=&value=` | Delete every decision for a scope and value |
@@ -169,10 +169,10 @@ ssh -L 9876:127.0.0.1:9876 server
 
 The dashboard shows:
 - the mode, and how many requests Bindii stopped, or would have stopped;
-- what needs attention, if anything does: an automatic rollback, a component that is not healthy, a feed that cannot be updated, a stolen canary that came back;
-- active decisions, newest first. Hold the pointer over a client for the command that removes its decision;
+- what needs attention, if anything does: requests that pass without inspection, an automatic rollback, a scenario that does not load, a component that is not healthy, a feed that cannot be updated, a stolen canary that came back;
+- active decisions, newest first, except those of feeds, which it counts. Open a client for the command that removes its decision. "Passed" means that someone at the address has solved the challenge, which is a sign of a browser and so of a real visitor;
 - recent detections as they happen, with one row for all that a client was detected for in the same way;
-- the clients with the most detections in 24 hours, the scenarios that have matched or are off, the decoys that were hit, and the feeds.
+- the clients and the scenarios with the most detections in 24 hours, and the scenarios that are off.
 
 A part that has nothing to show is left out. The dashboard refreshes every 10 seconds and receives events live over SSE. When the daemon stops, open dashboard streams are closed, so they never hold up a graceful shutdown.
 

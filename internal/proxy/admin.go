@@ -65,6 +65,16 @@ var _ admin.Backend = (*AdminBackend)(nil)
 // Decisions implements admin.Backend.
 func (b *AdminBackend) Decisions() *decision.Store { return b.s.decep.DecisionStore() }
 
+// Passed implements admin.Backend.
+func (b *AdminBackend) Passed(d decision.Decision) bool {
+	host, _, ok := decision.SplitClient(d.Value)
+	if d.Scope == decision.ScopeIP {
+		a, err := netip.ParseAddr(d.Value)
+		host, ok = identity.HostNet(a), err == nil
+	}
+	return ok && b.s.chal.passedAt(host)
+}
+
 // Status implements admin.Backend.
 func (b *AdminBackend) Status(_ context.Context) admin.Status {
 	st := admin.Status{Version: orDev(b.s.Version), Commit: b.Commit, StartedAt: b.started,
@@ -74,7 +84,11 @@ func (b *AdminBackend) Status(_ context.Context) admin.Status {
 	es := b.s.engine.Stats()
 	st.Health["proxy"] = "ok"
 	if es.CircuitOpen {
-		st.Health["proxy"] = "degraded: inspection circuit open (failing open)"
+		st.Inspection = admin.InspectionBypassed
+		if b.s.engine.Settings().FailClosed {
+			st.Inspection = admin.InspectionRefused
+		}
+		st.Health["proxy"] = "degraded: inspection failed too often and is suspended for a while; until then requests are " + st.Inspection
 	}
 	st.Health["decisions"] = "ok"
 	if b.s.dbErr != nil {
@@ -87,11 +101,11 @@ func (b *AdminBackend) Status(_ context.Context) admin.Status {
 	if b.s.scen != nil {
 		st.Health["scenarios"] = "ok"
 		if d := b.s.scen.Engine.Stats().Disabled; len(d) > 0 {
-			st.Health["scenarios"] = fmt.Sprintf("degraded: %d disabled after panics", len(d))
+			st.Health["scenarios"] = "degraded: switched off after crashes: " + strings.Join(d, ", ")
 		}
 	}
 	if ss := b.s.score.Engine.Stats(); ss.Dropped > 0 && time.Since(ss.LastDrop) < recentDrop {
-		st.Health["scoring"] = fmt.Sprintf("degraded: %d events dropped (queue full), the last at %s", ss.Dropped, ss.LastDrop.UTC().Format(time.RFC3339))
+		st.Health["scoring"] = fmt.Sprintf("degraded: %d requests were not scored, because too many came at once, the last %s ago", ss.Dropped, time.Since(ss.LastDrop).Round(time.Second))
 	} else {
 		st.Health["scoring"] = "ok"
 	}
@@ -667,7 +681,7 @@ func (a *activity) addLocked(ev admin.Event) {
 }
 
 // subscribe returns recent events newer than after (the last event id
-// the client saw; 0 means the last 20) followed by live events. The
+// the client saw; 0 means as many as fit) followed by live events. The
 // backlog is queued under the lock before the subscriber is registered,
 // so it always precedes newer live events.
 func (a *activity) subscribe(after uint64) (<-chan admin.Event, func()) {
@@ -679,13 +693,9 @@ func (a *activity) subscribe(after uint64) (<-chan admin.Event, func()) {
 		return ch, func() {}
 	}
 	recent := a.recentLocked()
-	start := max(0, len(recent)-20)
-	if after > 0 {
-		start = len(recent)
-		for start > 0 && recent[start-1].Seq > after {
-			start--
-		}
-		start = max(start, len(recent)-subscriberBuf)
+	start := len(recent)
+	for start > max(0, len(recent)-subscriberBuf) && recent[start-1].Seq > after {
+		start--
 	}
 	for _, ev := range recent[start:] {
 		ch <- ev // fits: at most subscriberBuf events

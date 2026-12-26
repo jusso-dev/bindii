@@ -307,7 +307,9 @@ func splitList(vs []string) []string {
 type DecisionList struct {
 	Decisions []decision.Decision `json:"decisions"`
 	// More reports that the limit has left some out.
-	More    bool               `json:"more,omitempty"`
+	More bool `json:"more,omitempty"`
+	// Passed are the IDs of those that challenge someone who has passed.
+	Passed  []int64            `json:"passed,omitempty"`
 	Expired []decision.Removed `json:"recently_removed,omitempty"`
 }
 
@@ -326,6 +328,11 @@ func (a *API) listDecisions(w http.ResponseWriter, r *http.Request) {
 	out := DecisionList{Decisions: a.o.Backend.Decisions().Find(f, keep, limit+1)}
 	if len(out.Decisions) > limit {
 		out.Decisions, out.More = out.Decisions[:limit], true
+	}
+	for _, d := range out.Decisions {
+		if d.Action == decision.ActionChallenge && a.o.Backend.Passed(d) {
+			out.Passed = append(out.Passed, d.ID)
+		}
 	}
 	if inc {
 		for _, d := range a.o.Backend.Decisions().RecentlyRemoved(f, 0) {

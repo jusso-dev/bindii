@@ -85,8 +85,11 @@ func registerUI(mux *http.ServeMux, a *API) {
 	files := http.FileServerFS(sub)
 	mux.HandleFunc("GET /ui/login", func(w http.ResponseWriter, r *http.Request) {
 		problem := ""
-		if r.URL.Query().Has("failed") {
-			problem = "Wrong token. It is in the file admin.token in Bindii's data directory."
+		switch q := r.URL.Query(); {
+		case q.Has("failed"):
+			problem = "Wrong token. It is in the file that admin.token_file names, or admin.token in Bindii's data directory."
+		case q.Has("ended"):
+			problem = "Your session has ended. Sign in again."
 		}
 		signIn(w, http.StatusOK, problem)
 	})

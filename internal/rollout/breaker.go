@@ -417,14 +417,14 @@ func (b *Breaker) rates(now, since time.Time, s BreakerSettings) Rates {
 // tripping, 0.5 for the post-update and recovery checks).
 func abnormal(rate float64, r Rates, s BreakerSettings, f float64) (bool, string) {
 	if rate > s.MaxRate*f {
-		return true, fmt.Sprintf("would-be enforcement rate %.4f exceeds %.4f", rate, s.MaxRate*f)
+		return true, fmt.Sprintf("%.1f%% of requests would be stopped, and the limit is %.1f%%", rate*100, s.MaxRate*f*100)
 	}
 	// The multiplier check applies only above max_rate / multiplier, so a
 	// site with almost no enforcement does not trip on a handful of blocks.
 	if r.BaselineValid && s.Multiplier >= 1 {
 		m := max(1, s.Multiplier*f)
 		if rate > m*r.BaselineRate && rate > s.MaxRate/s.Multiplier {
-			return true, fmt.Sprintf("would-be enforcement rate %.4f exceeds %.1fx the 24h baseline %.4f", rate, m, r.BaselineRate)
+			return true, fmt.Sprintf("%.1f%% of requests would be stopped, more than %.1f times the 24 hour baseline of %.2f%%", rate*100, m, r.BaselineRate*100)
 		}
 	}
 	return false, ""
@@ -459,7 +459,7 @@ func (b *Breaker) Evaluate(enforcing bool) {
 		}
 		if r.WindowTotal >= minReq {
 			if bad, why := abnormal(r.WindowRate, r, s, 1); bad {
-				b.trip(now, why+fmt.Sprintf(" over %s (%d of %d requests)", s.Window, r.WindowWould, r.WindowTotal), r)
+				b.trip(now, why+fmt.Sprintf(" (%d of %d in %s)", r.WindowWould, r.WindowTotal, s.Window), r)
 				return
 			}
 		}
@@ -481,7 +481,7 @@ func (b *Breaker) Evaluate(enforcing bool) {
 				continue
 			}
 			if bad, why := abnormal(rate, r, s, 0.5); bad {
-				b.trip(now, fmt.Sprintf("%s update accounts for %.0f%% of would-be enforcement since it was applied; %s", u.source, share*100, why), r)
+				b.trip(now, fmt.Sprintf("since the last update of %s, %s; %.0f%% of those are due to it", u.source, why, share*100), r)
 				return
 			}
 		}

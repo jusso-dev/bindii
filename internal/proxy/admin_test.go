@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jusso-dev/bindii/internal/admin"
+	"github.com/jusso-dev/bindii/internal/config"
 	"github.com/jusso-dev/bindii/internal/decision"
 )
 
@@ -165,11 +166,20 @@ func TestActivityReplayAfterLastEventID(t *testing.T) {
 	if fmt.Sprint(got) != "[25 26 27 28 29]" {
 		t.Fatalf("replay after %d: %v", mid, got)
 	}
-	// New subscriber with no id: the last 20, oldest first.
-	ch2, unsub2 := a.subscribe(0)
-	defer unsub2()
-	if first := <-ch2; first.Client != "10" {
-		t.Fatalf("default backlog starts at %q", first.Client)
+	// New subscriber with no id: as many as fit, oldest first. A client that
+	// is detected again and again must not hide the others.
+	for n, want := range map[int]string{30: "0", 90: "26"} {
+		a := newActivity(time.Now)
+		a.mu.Lock()
+		for i := range n {
+			a.addLocked(admin.Event{Kind: "detection", Client: fmt.Sprint(i)})
+		}
+		a.mu.Unlock()
+		ch2, unsub2 := a.subscribe(0)
+		if first := <-ch2; first.Client != want {
+			t.Errorf("of %d events, the backlog starts at %q, want %s", n, first.Client, want)
+		}
+		unsub2()
 	}
 	time.Sleep(time.Millisecond)
 	b := newActivity(time.Now)
@@ -179,6 +189,42 @@ func TestActivityReplayAfterLastEventID(t *testing.T) {
 	b.mu.Unlock()
 	if next <= mid {
 		t.Fatalf("ids went backwards after a restart: %d <= %d", next, mid)
+	}
+}
+
+// What the dashboard has to say first: whether requests are inspected, and
+// whether a challenged client has turned out to be a browser.
+func TestStatusOfInspectionAndPasses(t *testing.T) {
+	srv, _ := passServer(t, "203.0.113.9", func(c *config.Config) { c.Inspection.CircuitBreaker.ErrorThreshold = 1 })
+	b := NewAdminBackend(srv, "")
+	st := b.Status(t.Context())
+	if st.Inspection != "" || st.Health["proxy"] != "ok" {
+		t.Errorf("at first: %q, %q", st.Inspection, st.Health["proxy"])
+	}
+	for range 5 {
+		srv.engine.breaker.record(time.Now())
+	}
+	if st = b.Status(t.Context()); st.Inspection != admin.InspectionBypassed || !strings.Contains(st.Health["proxy"], "bypassed") {
+		t.Errorf("with an open breaker: %q, %q", st.Inspection, st.Health["proxy"])
+	}
+	s := srv.engine.Settings()
+	s.FailClosed = true
+	srv.engine.Apply(s)
+	if st = b.Status(t.Context()); st.Inspection != admin.InspectionRefused {
+		t.Errorf("failing closed: %q", st.Inspection)
+	}
+
+	passed := func(scope decision.Scope, v string) bool { return b.Passed(decision.Decision{Scope: scope, Value: v}) }
+	srv.chal.remember(clientFor("203.0.113.9"), time.Now().Add(time.Hour).Unix())
+	srv.chal.remember(clientFor("203.0.113.10"), time.Now().Add(-time.Hour).Unix())
+	srv.chal.remember(clientFor("2001:db8:1:2::9"), time.Now().Add(time.Hour).Unix())
+	for v, want := range map[string]bool{"203.0.113.9": true, "203.0.113.10": false, "203.0.113.11": false, "2001:db8:1:2::1": true} {
+		if got := passed(decision.ScopeIP, v); got != want {
+			t.Errorf("%s has passed: %t", v, got)
+		}
+	}
+	if !passed(decision.ScopeClient, "203.0.113.9|k") || passed(decision.ScopeCorrelation, "203.0.113.9") || passed(decision.ScopeASN, "64500") {
+		t.Error("passes belong to addresses")
 	}
 }
 

@@ -40,7 +40,8 @@ func newFake() *fakeBackend {
 func (f *fakeBackend) Status(context.Context) Status {
 	return Status{Version: "1.2.3", Mode: "shadow", Uptime: "1h", Health: map[string]string{"proxy": "ok"}}
 }
-func (f *fakeBackend) Decisions() *decision.Store { return f.store }
+func (f *fakeBackend) Decisions() *decision.Store      { return f.store }
+func (f *fakeBackend) Passed(d decision.Decision) bool { return d.Value == "192.0.2.77" }
 func (f *fakeBackend) Scenarios() ScenarioReport {
 	return ScenarioReport{Scenarios: []ScenarioInfo{{Name: "bindii/x", Matches: 3}}}
 }
@@ -270,6 +271,9 @@ func TestSignInPage(t *testing.T) {
 	}
 	if body := do(t, mux, http.MethodGet, w.Header().Get("Location"), "", nil).Body.String(); !strings.Contains(body, `role="alert">Wrong token.`) || !strings.Contains(body, `aria-describedby="error"`) {
 		t.Errorf("a wrong token: %s", body)
+	}
+	if body := do(t, mux, http.MethodGet, "/ui/login?ended", "", nil).Body.String(); !strings.Contains(body, "Your session has ended") {
+		t.Errorf("after a session: %s", body)
 	}
 	if w := send(); w.Code != http.StatusTooManyRequests || !strings.Contains(w.Body.String(), "Wait a second") || !strings.Contains(w.Body.String(), "<form") ||
 		!strings.Contains(w.Header().Get("Content-Security-Policy"), "default-src 'none'") {

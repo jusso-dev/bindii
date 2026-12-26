@@ -15,7 +15,10 @@ type Status struct {
 	Uptime    string            `json:"uptime"`
 	Mode      string            `json:"mode"`
 	Health    map[string]string `json:"health"` // component -> ok | degraded: reason
-	Requests  uint64            `json:"requests"`
+	// Inspection is set while the circuit breaker is open: InspectionBypassed
+	// or InspectionRefused.
+	Inspection string `json:"inspection,omitempty"`
+	Requests   uint64 `json:"requests"`
 	// Window counts the last 24 hours (or since start).
 	Window    WindowCounts   `json:"window"`
 	Decisions DecisionCounts `json:"decisions"`
@@ -23,6 +26,12 @@ type Status struct {
 	Tarpit    TarpitStatus   `json:"tarpit"`
 	Rollback  RollbackStatus `json:"rollback"`
 }
+
+// What happens to requests while they cannot be inspected.
+const (
+	InspectionBypassed = "bypassed" // they pass (fail_mode: open)
+	InspectionRefused  = "refused"  // they get a 503 (fail_mode: closed)
+)
 
 // WindowCounts are rolling counters.
 type WindowCounts struct {
@@ -180,6 +189,9 @@ type AllowList struct {
 type Backend interface {
 	Status(ctx context.Context) Status
 	Decisions() *decision.Store
+	// Passed reports whether someone at the address of a decision has passed
+	// the challenge, and may still use the pass.
+	Passed(d decision.Decision) bool
 	Scenarios() ScenarioReport
 	ReloadScenarios() (ScenarioReport, error)
 	Feeds() []FeedStatus

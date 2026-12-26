@@ -22,30 +22,23 @@
   <p id="empty" hidden>Nothing detected yet. Clients that probe, scan or touch a decoy are listed here, with the reason.</p>
   <section id="s-decisions" aria-labelledby="h-decisions" hidden>
     <h2 id="h-decisions">Active decisions</h2>
-    <table class="wide" role="table"><thead role="rowgroup"><tr role="row"><th role="columnheader">Client</th><th role="columnheader">Action</th><th role="columnheader">Reason</th><th role="columnheader">Ends</th></tr></thead>
+    <table id="t-decisions" class="wide" role="table"><thead role="rowgroup"><tr role="row"><th role="columnheader">Client</th><th role="columnheader">Action</th><th role="columnheader">Reason</th><th role="columnheader">Ends</th></tr></thead>
     <tbody id="decisions" role="rowgroup"></tbody></table>
+    <p id="feeds"></p>
   </section>
   <section id="s-recent" aria-labelledby="h-recent" hidden>
     <h2 id="h-recent">Recent detections</h2>
-    <table class="wide" role="table"><thead role="rowgroup"><tr role="row"><th role="columnheader">Client</th><th role="columnheader">Action</th><th role="columnheader">Reason</th><th role="columnheader">Path</th><th role="columnheader" class="num">Requests</th><th role="columnheader">Last seen</th></tr></thead>
+    <table id="t-recent" class="wide" role="table"><thead role="rowgroup"><tr role="row"><th role="columnheader">Client</th><th role="columnheader">Action</th><th role="columnheader">Reason</th><th role="columnheader">Path</th><th role="columnheader">Last seen</th></tr></thead>
     <tbody id="recent" role="rowgroup"></tbody></table>
   </section>
   <div class="columns">
     <section id="s-clients" aria-labelledby="h-clients" hidden>
       <h2 id="h-clients">Most detected clients</h2>
-      <table><thead><tr><th>Client</th><th class="num">Detections</th></tr></thead><tbody id="clients"></tbody></table>
+      <table id="t-clients"><thead><tr><th>Client</th><th class="num">Detections</th></tr></thead><tbody id="clients"></tbody></table>
     </section>
     <section id="s-scenarios" aria-labelledby="h-scenarios" hidden>
-      <h2 id="h-scenarios">Scenarios</h2>
-      <table><thead><tr><th>Name</th><th class="num">Matches</th></tr></thead><tbody id="scenarios"></tbody></table>
-    </section>
-    <section id="s-decoys" aria-labelledby="h-decoys" hidden>
-      <h2 id="h-decoys">Decoys</h2>
-      <table><thead><tr><th>Path</th><th class="num">Hits</th></tr></thead><tbody id="decoys"></tbody></table>
-    </section>
-    <section id="s-feeds" aria-labelledby="h-feeds" hidden>
-      <h2 id="h-feeds">Feeds</h2>
-      <table><thead><tr><th>Source</th><th>Version</th><th>Checked</th></tr></thead><tbody id="feeds"></tbody></table>
+      <h2 id="h-scenarios">Most frequent reasons</h2>
+      <table id="t-scenarios"><thead><tr><th>Scenario</th><th class="num">Detections</th></tr></thead><tbody id="scenarios"></tbody></table>
     </section>
   </div>
 </main>

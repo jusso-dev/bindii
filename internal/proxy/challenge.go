@@ -116,6 +116,19 @@ func (c *Challenger) forgetOne(host netip.Prefix) {
 	}
 }
 
+// passedAt reports whether someone at a host has a pass.
+func (c *Challenger) passedAt(host netip.Prefix) bool {
+	now := c.now().Unix()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, exp := range c.passed[host] {
+		if now <= exp {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *Challenger) remembered(cl identity.Client) bool {
 	host, browser := bound(cl)
 	c.mu.Lock()
