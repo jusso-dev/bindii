@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jusso-dev/bindii/internal/config"
+	"github.com/jusso-dev/bindii/internal/decision"
 	"github.com/jusso-dev/bindii/internal/scoring"
 )
 
@@ -195,14 +196,11 @@ func TestCanaryWithoutALengthIsReuse(t *testing.T) {
 			t.Fatal("no canary in the decoy")
 		}
 		reached.Store(0)
-		send := func(ip, body string, length bool) {
+		send := func(ip, body, key string) {
 			t.Helper()
-			var r io.Reader = strings.NewReader(body)
-			if !length {
-				r = struct{ io.Reader }{r}
-			}
-			req, _ := http.NewRequest(http.MethodPost, base+"/api/keys/check", r)
+			req, _ := http.NewRequest(http.MethodPost, base+"/api/keys/check", struct{ io.Reader }{strings.NewReader(body)})
 			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-Api-Key", key)
 			req.Header.Set("X-Forwarded-For", ip)
 			req.Header.Set("User-Agent", "agent-"+ip)
 			resp, err := (&http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}).Do(req)
@@ -215,23 +213,36 @@ func TestCanaryWithoutALengthIsReuse(t *testing.T) {
 		reuse := func() uint64 { return srv.Deception().Svc.Stats().CanaryReuse }
 		planting := `{"note":"` + strings.Repeat("kettle ", 300) + `","key":"` + planted[0] + `"}`
 
-		send("198.51.100.51", `{"key":"one of their own"}`, false)
-		send("198.51.100.51", `{"key":"one of their own"}`, false)
+		send("198.51.100.51", `{"key":"one of their own"}`, "")
+		send("198.51.100.51", `{"key":"one of their own"}`, "")
 		if n := reuse(); n != 0 || reached.Load() != 2 {
 			t.Errorf("%s: an ordinary key is %d reuses, and %d of 2 requests got through", mode, n, reached.Load())
 		}
 		reached.Store(0)
-		send("198.51.100.52", planting, false)
+		send("198.51.100.52", planting, "")
 		waitFor(t, func() bool { return reuse() == 1 })
-		send("198.51.100.52", `{"key":"another"}`, false)
+		send("198.51.100.52", `{"key":"another"}`, "")
 		if n, want := reached.Load(), map[string]int64{config.ModeEnforce: 1, config.ModeShadow: 2}[mode]; n != want {
 			t.Errorf("%s: %d requests got through, want %d", mode, n, want)
 		}
+		if rec, ok := srv.Deception().Decisions().Lookup(clientFor("198.51.100.52"), "", time.Now(), decision.Skip{}); !ok || rec.Shadow != (mode == config.ModeShadow) {
+			t.Errorf("%s: the decision is %+v", mode, rec)
+		}
 		if mode == config.ModeShadow {
-			send("203.0.113.50", planting, false) // it was given to them
-			send("198.51.100.53", `{}`, false)
+			send("203.0.113.50", planting, "") // it was given to them
+			send("198.51.100.53", `{}`, "")
 			if n := reuse(); n != 1 {
 				t.Errorf("%d reuses, want 1", n)
+			}
+			send("198.51.100.54", planting, planted[0]) // one request
+			if n := reuse(); n != 2 {
+				t.Errorf("%d reuses, want 2", n)
+			}
+			cfg.Deception.Enabled = false
+			srv.reload(&cfg)
+			send("198.51.100.55", planting, "")
+			if n := reuse(); n != 2 {
+				t.Errorf("%d reuses with deception off, want 2", n)
 			}
 		}
 		if s, ok := srv.Scoring().Engine.Store().GetAt(scoring.Key{Kind: scoring.KeyIP, Val: "198.51.100.52"}, time.Now()); !ok || s.ShortDecoy == 0 {
