@@ -429,7 +429,7 @@ func feed(b *Breaker, c *fakeClock, d time.Duration, perBucket int, rate float64
 	for el := time.Duration(0); el < d; el += bucketWidth {
 		would := int(float64(perBucket) * rate)
 		for i := 0; i < perBucket; i++ {
-			b.Record(i < would, scenario)
+			b.Record(i < would, scenario, netip.Prefix{})
 		}
 		c.add(bucketWidth)
 	}
@@ -940,9 +940,9 @@ func TestStagedSpikeLateInTheTrial(t *testing.T) {
 			clean = true
 			for end := clock.now().Add(d); clock.now().Before(end); clock.add(bucketWidth) {
 				for i := range 100 {
-					b.Record(false, "")
+					b.Record(false, "", netip.Prefix{})
 					if i < staged {
-						b.RecordStaged("feed/new@staged")
+						b.RecordStaged("feed/new@staged", netip.Prefix{})
 					}
 				}
 				ok, _ := b.StagedClean([]string{"feed/new@staged"}, since)
@@ -968,13 +968,13 @@ func TestStagedFeedSurvivesABurstOfLiveBlocks(t *testing.T) {
 	since := clock.now()
 	for end := since.Add(12 * time.Hour); clock.now().Before(end); clock.add(bucketWidth) {
 		for range 100 {
-			b.Record(false, "")
+			b.Record(false, "", netip.Prefix{})
 		}
 	}
-	b.RecordStaged("feed/new@staged")
+	b.RecordStaged("feed/new@staged", netip.Prefix{})
 	for end := clock.now().Add(b.Window()); clock.now().Before(end); clock.add(bucketWidth) {
 		for i := range 100 {
-			b.Record(i < 10, "bindii/behaviour-score")
+			b.Record(i < 10, "bindii/behaviour-score", netip.Prefix{})
 		}
 		if ok, why := b.StagedClean([]string{"feed/new@staged"}, since); !ok {
 			t.Fatalf("rejected for one match after %s: %s", clock.now().Sub(since), why)
@@ -1001,9 +1001,9 @@ func TestStagedFeedIsBlamedForItsPartOnly(t *testing.T) {
 			clean = true
 			for end := clock.now().Add(d); clock.now().Before(end); clock.add(bucketWidth) {
 				for i := range 100 {
-					b.Record(i < c.live, "live")
+					b.Record(i < c.live, "live", netip.Prefix{})
 					if i >= c.live && i < c.live+staged {
-						b.RecordStaged("feed/new@staged")
+						b.RecordStaged("feed/new@staged", netip.Prefix{})
 					}
 				}
 				ok, _ := b.StagedClean([]string{"feed/new@staged"}, clock.t.Add(-time.Hour))
@@ -1015,5 +1015,41 @@ func TestStagedFeedIsBlamedForItsPartOnly(t *testing.T) {
 		if got := record(30*time.Minute, c.staged); got != c.clean {
 			t.Errorf("%s: clean = %v, want %v", name, got, c.clean)
 		}
+	}
+}
+
+// A client counts with ten requests in a window at most, whatever it sends, and
+// again in the next one. An attacker cannot fill the memory with addresses.
+func TestBreakerCountsAClientOnlySoOften(t *testing.T) {
+	clock := &fakeClock{t: time.Date(2026, 12, 27, 0, 0, 0, 0, time.UTC)}
+	b := breakerFor(clock)
+	client := netip.MustParsePrefix("203.0.113.9/32")
+	count := func(n int, p netip.Prefix) (total, would uint64) {
+		before := b.Rates()
+		for range n {
+			b.Record(true, "s", p)
+		}
+		after := b.Rates()
+		return after.WindowTotal - before.WindowTotal, after.WindowWould - before.WindowWould
+	}
+	for i, c := range []struct {
+		n      int
+		client netip.Prefix
+		want   uint64
+		after  time.Duration
+	}{
+		{7, client, 7, 0}, {500, client, 3, 0}, {500, client, 0, 5 * time.Minute}, {500, netip.MustParsePrefix("2001:db8::/64"), 10, 0},
+		{30, netip.Prefix{}, 30, 0}, {500, client, 10, 6 * time.Minute},
+	} {
+		clock.add(c.after)
+		if total, would := count(c.n, c.client); total != c.want || would != c.want {
+			t.Errorf("%d: %d of %d requests count, and %d as stopped, want %d", i, total, c.n, would, c.want)
+		}
+	}
+	for i := range maxClients + 100 {
+		b.Record(true, "s", netip.PrefixFrom(netip.AddrFrom4([4]byte{10, byte(i >> 16), byte(i >> 8), byte(i)}), 32)) // #nosec G115 -- three bytes
+	}
+	if n := len(b.live.seen); n > maxClients {
+		t.Errorf("%d clients remembered", n)
 	}
 }

@@ -173,7 +173,7 @@ Keys come only from the operator's `trusted_directories`, never from a URL a req
 rollback:
   enabled: true
   window: 10m
-  max_block_rate: 0.05             # share of requests that would be enforced
+  max_block_rate: 0.05             # share of requests that would be enforced, see below
   max_block_rate_multiplier: 5     # against the trailing 24 hour baseline
   min_requests: 1000
   cooldown: 1h
@@ -192,6 +192,8 @@ The consequence for canary: a site whose detection rate is above `max_block_rate
 Because the measure is the same in every mode, the 24-hour baseline stays comparable when you promote from shadow to canary to enforce, and a promotion at a steady rate does not trip the breaker. While tripped, the rate shows what resuming would do.
 
 Stored shadow decisions from an earlier shadow period are never enforced, so they count only while new decisions are themselves shadow decisions. Manual decisions are operator intent rather than detection behaviour, so they never count.
+
+A client (an address, or the /64 of an IPv6 host) counts with at most ten requests in a `window` that would be stopped. What it sends beyond that counts neither as stopped nor as a request. Visitors who are stopped by mistake give up soon, and an attacker does not: without this, one that goes on for long enough would have everybody's protection switched off. An attack from many addresses can still trip the breaker, if they are many compared with the visitors: on a site with 10,000 requests in ten minutes, it takes more than fifty. Raise `max_block_rate` if you expect that.
 
 The breaker is evaluated every 5 seconds. It trips when, over `window` and with at least `min_requests`, either of these holds:
 

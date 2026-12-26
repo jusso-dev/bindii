@@ -2,6 +2,7 @@ package rollout
 
 import (
 	"fmt"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -41,6 +42,53 @@ type bucket struct {
 	// staged counts matches of staged (shadow) feed content per
 	// scenario: they are not enforced, but promotion is judged on them.
 	staged map[string]uint64
+}
+
+// maxPerClient is how many requests of one client that would be stopped count in
+// a window. The breaker is for visitors who are stopped by mistake, and these
+// give up soon. An attacker goes on, and without this would only have to do that
+// for long enough to have everybody's protection switched off.
+const maxPerClient = 10
+
+// maxClients bounds the clients that are counted.
+const maxClients = 16384
+
+// clients counts the requests of each client that would be stopped.
+type clients struct {
+	mu   sync.Mutex
+	seen map[netip.Prefix]counted
+}
+
+type counted struct {
+	since time.Time
+	n     int
+}
+
+// loud counts a request, and reports whether the client has had its share in the
+// window. A client without an address has none.
+func (c *clients) loud(client netip.Prefix, now time.Time, window time.Duration) bool {
+	if !client.IsValid() {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	x, ok := c.seen[client]
+	if !ok && len(c.seen) >= maxClients {
+		for k, v := range c.seen { // those that are over, or else any, as the order is random
+			if delete(c.seen, k); now.Sub(v.since) < window {
+				break
+			}
+		}
+	}
+	if c.seen == nil {
+		c.seen = map[netip.Prefix]counted{}
+	}
+	if !ok || now.Sub(x.since) >= window {
+		x = counted{since: now}
+	}
+	x.n++
+	c.seen[client] = x
+	return x.n > maxPerClient
 }
 
 // State is the breaker state.
@@ -97,6 +145,10 @@ type Breaker struct {
 	fresh time.Time
 
 	tripped atomic.Bool
+
+	// live and trial are the clients that would be stopped, and those that
+	// staged content would stop.
+	live, trial clients
 }
 
 // NewBreaker returns a breaker.
@@ -179,11 +231,17 @@ func (b *Breaker) slot(t time.Time) *bucket {
 }
 
 // Record counts one request. would reports that the detections would
-// enforce on this client; scenario attributes it. Increments are lock-free;
+// enforce on this client; scenario attributes it. Of a client that goes on and
+// on although it would be stopped, only the first maxPerClient requests in a
+// window count, and the others not at all. Increments are lock-free;
 // one racing with the bucket reset at a 10-second boundary may be lost,
 // which only affects counting accuracy marginally.
-func (b *Breaker) Record(would bool, scenario string) {
-	bk := b.slot(b.now())
+func (b *Breaker) Record(would bool, scenario string, client netip.Prefix) {
+	now := b.now()
+	if would && b.live.loud(client, now, b.Window()) {
+		return
+	}
+	bk := b.slot(now)
 	bk.total.Add(1)
 	if !would {
 		return
@@ -222,9 +280,10 @@ func (b *Breaker) Share(names []string) float64 {
 }
 
 // RecordStaged counts a would-be enforcement by staged content (a feed
-// in its shadow period). It is kept apart from the live rate.
-func (b *Breaker) RecordStaged(scenario string) {
-	if scenario == "" {
+// in its shadow period). It is kept apart from the live rate. No client counts
+// more than in Record, or an attacker could keep a feed from being used.
+func (b *Breaker) RecordStaged(scenario string, client netip.Prefix) {
+	if scenario == "" || b.trial.loud(client, b.now(), b.Window()) {
 		return
 	}
 	bk := b.slot(b.now())

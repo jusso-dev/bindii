@@ -173,7 +173,8 @@ Each baseline also stores the detected count per adversarial type. The check fai
 - a type listed in the baseline is missing from the run (an actor type was removed from a profile);
 - a benign type has fewer actors than the baseline (`benign`): the false-positive gates are only as strong as the benign population they measure;
 - an adversarial type appears in the report that the baseline does not list (re-baseline when adding a type);
-- any benign actor, benign request or background population client is flagged: the false-positive limits are zero, matching the recorded results, so the first real false positive fails.
+- any benign actor, benign request or background population client is flagged: the false-positive limits are zero, matching the recorded results, so the first real false positive fails;
+- Bindii's automatic rollback switched enforcement off during the run (`forced_shadow`), because from then on attackers were only watched.
 
 A run that does better than its baseline passes and prints each improvement (overall recall, or a type that detected more actors), so the baseline can be raised to keep the gain. When a change legitimately moves the numbers, update the baseline in the same commit and say why in the commit message.
 

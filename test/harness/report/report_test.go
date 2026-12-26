@@ -137,6 +137,9 @@ func TestCheck(t *testing.T) {
 	if len(fails) != 4 {
 		t.Fatalf("regressions: %v", fails)
 	}
+	if fails := Check(&Report{Recall: 0.9, ForcedShadow: 3}, b); len(fails) != 1 || !strings.Contains(fails[0], "rollback") {
+		t.Fatalf("enforcement was off: %v", fails)
+	}
 }
 
 func TestCanaryReplayPopulationAndShadowObserved(t *testing.T) {

@@ -393,7 +393,7 @@ func (g *RolloutGate) Apply(rc *RequestContext, a Action) Action {
 	g.prewarm(rc)
 	gated := a.Kind.Enforcing() || a.Kind == ActionDecoy
 	if !gated {
-		g.Breaker.Record(false, "")
+		g.Breaker.Record(false, "", netip.Prefix{})
 		return a
 	}
 	// Precedence: explicit manual decisions (enforce_in_shadow) win over
@@ -449,7 +449,7 @@ func (g *RolloutGate) Apply(rc *RequestContext, a Action) Action {
 	out := a
 	out.Shadow = outcome != OutcomeEnforced
 	if !a.Kind.Enforcing() {
-		g.Breaker.Record(false, "")
+		g.Breaker.Record(false, "", netip.Prefix{})
 		return out
 	}
 	// The breaker counts the would-be enforcement rate on non-allowlisted
@@ -473,11 +473,11 @@ func (g *RolloutGate) Apply(rc *RequestContext, a Action) Action {
 	if !would && rc.live.Kind.Enforcing() && counts(rc.live, askedOutcome) {
 		would, scenario = true, rc.live.Scenario
 	}
-	g.Breaker.Record(would, scenario)
+	g.Breaker.Record(would, scenario, identity.HostNet(rc.Client.IP))
 	// The staging judge adds these to the live rate, so a request that is
 	// in that already does not count again.
 	if asked.Staged && askedOutcome != OutcomeAllowlisted && !would {
-		g.Breaker.RecordStaged(asked.Scenario)
+		g.Breaker.RecordStaged(asked.Scenario, identity.HostNet(rc.Client.IP))
 	}
 	// The report records every detection, whatever the outcome. Manual
 	// decisions are not detections, but one may have replaced one.

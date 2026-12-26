@@ -564,7 +564,7 @@ func TestStagedFeedIsJudgedByWhatItAdds(t *testing.T) {
 		_, g, _ := gateEngine(t, cfg, false)
 		since := time.Now()
 		for i := range 1000 {
-			rc := &RequestContext{ReceivedAt: time.Now(), Annotations: map[string]any{}, Client: identity.Client{IP: netip.MustParseAddr("192.0.2.5")}}
+			rc := &RequestContext{ReceivedAt: time.Now(), Annotations: map[string]any{}, Client: identity.Client{IP: netip.MustParseAddr(fmt.Sprintf("192.0.2.%d", i%250))}}
 			a := Action{}
 			if i%25 == 0 { // 4%: too much for a new version, not for the live breaker
 				a = Action{Kind: ActionBlock, Scenario: "feed/x@staged", Shadow: true, Staged: true}
@@ -847,4 +847,41 @@ func TestReloadToShadowNeverBlocksAtBouncers(t *testing.T) {
 	}
 	close(stop)
 	wg.Wait()
+}
+
+// One client that goes on after it is stopped is no reason to stop protecting
+// everybody else from it, and neither are a few. That many visitors would be
+// stopped is one.
+func TestLoudClientsDoNotSwitchProtectionOff(t *testing.T) {
+	for name, c := range map[string]struct {
+		stopped, each int // clients, and requests of each
+		want          bool
+	}{
+		"nobody":                       {0, 0, false},
+		"one attacker who goes on":     {1, 5000, false},
+		"five attackers who go on":     {5, 1000, false},
+		"a tenth of the visitors":      {20, 6, true},
+		"a tenth who load pages again": {20, 30, true},
+	} {
+		cfg := testDefaults()
+		cfg.Mode = config.ModeEnforce
+		e, g, _ := gateEngine(t, cfg, false)
+		h := e.Handler(okHandler())
+		for i := range 200 { // visitors
+			for range 10 {
+				send(h, fmt.Sprintf("198.51.100.%d", i), "", "/")
+			}
+		}
+		for i := range c.each {
+			for n := range c.stopped {
+				if got := send(h, fmt.Sprintf("203.0.113.%d", n), "block", "/"); got != http.StatusForbidden && i < 2 {
+					t.Fatalf("%s: not stopped: %d", name, got)
+				}
+			}
+		}
+		last := time.Now()
+		if g.tick(&last); g.ForcedShadow() != c.want {
+			t.Errorf("%s: protection is off: %t (%+v)", name, g.ForcedShadow(), g.Breaker.Rates())
+		}
+	}
 }

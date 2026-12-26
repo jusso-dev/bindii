@@ -168,6 +168,10 @@ type Report struct {
 	MedianRequestsToDetect float64 `json:"median_requests_to_detect"`
 	TarpitHeldSeconds      float64 `json:"tarpit_held_seconds"`
 	TarpitRetries          int     `json:"tarpit_retries"`
+	// ForcedShadow counts detections that Bindii only watched because its
+	// automatic rollback had switched enforcement off. In a run where nobody
+	// ordinary is stopped that must not happen: attackers would do it.
+	ForcedShadow int `json:"forced_shadow"`
 	// Canary replays: replayers whose replay from a second address was
 	// recognised as canary reuse (the decoy fetch that gave them the
 	// canary is counted by recall like any decoy hit).
@@ -210,7 +214,11 @@ func Compute(profile string, seed uint64, mode string, dur time.Duration, actors
 	// the actor's other records (the same client also produced
 	// ip-attributed detections once the decision applied).
 	recsBy := map[string][]Record{}
+	forced := 0
 	for _, rec := range recs {
+		if rec.Outcome == "forced_shadow" {
+			forced++
+		}
 		ip := rec.ClientIP
 		if ip == "" && rec.Scope == "ip" {
 			ip = rec.Value
@@ -219,7 +227,7 @@ func Compute(profile string, seed uint64, mode string, dur time.Duration, actors
 			recsBy[id] = append(recsBy[id], rec)
 		}
 	}
-	rep := &Report{Profile: profile, Seed: seed, Mode: mode, Duration: dur.String()}
+	rep := &Report{Profile: profile, Seed: seed, Mode: mode, Duration: dur.String(), ForcedShadow: forced}
 	types := map[string]*TypeStats{}
 	ttds := map[string][]float64{}
 	reqTTDs := map[string][]float64{}
@@ -447,6 +455,7 @@ func (r *Report) WriteMarkdown(w io.Writer) error {
 	fmt.Fprintf(&b, "| Median time to detect | %.1f s |\n", r.MedianTimeToDetect)
 	fmt.Fprintf(&b, "| Median requests to detect | %.0f |\n", r.MedianRequestsToDetect)
 	fmt.Fprintf(&b, "| Tarpit time held (adversarial) | %.1f s |\n", r.TarpitHeldSeconds)
+	fmt.Fprintf(&b, "| Detections only watched after a rollback | %d |\n", r.ForcedShadow)
 	fmt.Fprintf(&b, "| Requests after detection that were slowed, challenged or blocked | %d |\n", r.TarpitRetries)
 	fmt.Fprintf(&b, "| Canary replays recognised (reuse record on the second address) | %d of %d |\n", r.CanaryReplayDetected, r.CanaryReplayers)
 	if r.Mode != "shadow" {
@@ -515,6 +524,9 @@ func Check(r *Report, b Baseline) []string {
 	}
 	if r.BenignRequestFPRate > t.MaxBenignRequestFPRate {
 		out = append(out, fmt.Sprintf("benign request false-positive rate %.5f above the maximum %.5f", r.BenignRequestFPRate, t.MaxBenignRequestFPRate))
+	}
+	if r.ForcedShadow > 0 {
+		out = append(out, fmt.Sprintf("the automatic rollback switched enforcement off: %d detections were only watched", r.ForcedShadow))
 	}
 	if b.Recall-r.Recall > t.MaxRecallDrop {
 		out = append(out, fmt.Sprintf("recall dropped from the baseline %.3f to %.3f", b.Recall, r.Recall))
