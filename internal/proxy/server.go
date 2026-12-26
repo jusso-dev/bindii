@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -73,6 +74,7 @@ type Server struct {
 	// (such as TLS fingerprints) can reach handlers.
 	ConnContext func(ctx context.Context, c net.Conn) context.Context
 
+	conns   *connTable
 	servers []*http.Server
 	lns     []net.Listener
 	wg      sync.WaitGroup
@@ -132,6 +134,9 @@ func NewServerWith(prov config.Provider, engine *Engine, log *slog.Logger, o Ser
 		Trusted:       identity.NewTrustSet(trusted),
 		DebugCapture:  cfg.Identity.DebugCapture,
 	}
+	s.conns = newConnTable(connLimit(cfg.Server.MaxConnections), func(a netip.Addr) bool {
+		return !a.IsGlobalUnicast() || a.IsPrivate() || s.Capture.Trusted.Contains(a)
+	}, s.log)
 	r, err := s.buildRouter(cfg)
 	if err != nil {
 		return nil, err
@@ -303,11 +308,19 @@ func (s *Server) Failed() <-chan error { return s.failed }
 // requests keep the router they started with.
 func (s *Server) Handler() http.Handler {
 	return limitBodies(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ProtoMajor == 2 {
+			if c, ok := r.Context().Value(watchedKey{}).(*watchedConn); ok {
+				defer s.conns.request(c)()
+			}
+		}
 		// Capture the router on entry so a reload during a slow upload does
 		// not retarget a request that has already started.
 		s.engine.serve(w, r, s.router.Load())
 	}), bodyIdle, bodyRate)
 }
+
+// watchedKey is where the context of a request has its connection.
+type watchedKey struct{}
 
 // ReopenLogs reopens the decision log (after log rotation; SIGHUP).
 func (s *Server) ReopenLogs() { s.obs.ReopenLogs() }
@@ -417,7 +430,7 @@ func (s *Server) listen(ctx context.Context, lc *net.ListenConfig, addr string, 
 	if err != nil {
 		return fmt.Errorf("listen %s: %w", addr, err)
 	}
-	ln = s.engine.readers.listener(ln)
+	ln = s.conns.listener(ln, s.engine.readers)
 	if tlsCfg != nil {
 		// ClientHello capture sits beneath crypto/tls and HTTP/2 or
 		// HTTP/1 header capture above it.
@@ -434,7 +447,13 @@ func (s *Server) listen(ctx context.Context, lc *net.ListenConfig, addr string, 
 		MaxHeaderBytes:    maxHeaderBytes,
 		Protocols:         protos,
 		TLSConfig:         tlsCfg,
-		ConnContext:       s.ConnContext,
+		ConnState:         s.conns.state,
+		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+			if w, ok := identity.Inner(c).(*watchedConn); ok {
+				ctx = context.WithValue(ctx, watchedKey{}, w)
+			}
+			return s.ConnContext(ctx, c)
+		},
 		// TLS handshake noise from scanners is common, so server errors log
 		// at warn and are rate limited by the handler's level filtering.
 		ErrorLog: slog.NewLogLogger(s.log.Handler(), slog.LevelWarn),

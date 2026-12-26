@@ -140,6 +140,21 @@ func ConnContext(ctx context.Context, c net.Conn) context.Context {
 	return ctx
 }
 
+// Inner returns the connection that the listener beneath the capturing ones
+// has accepted.
+func Inner(c net.Conn) net.Conn {
+	switch t := c.(type) {
+	case *plainConn:
+		c = t.tlsConn.NetConn()
+	case *tls.Conn:
+		c = t.NetConn()
+	}
+	if t, ok := c.(*recordConn); ok {
+		return t.Conn
+	}
+	return c
+}
+
 // TrustSet is a reloadable set of trusted proxy prefixes shared between
 // the listeners and the resolver.
 type TrustSet struct {

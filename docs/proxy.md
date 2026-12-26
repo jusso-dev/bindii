@@ -99,6 +99,14 @@ What HTTP lets a proxy change may change: reason phrases, the case of header nam
 | `server.idle_timeout` | 120 s | How long a connection is kept without a request. A load balancer in front has to be the first to give up a connection, or now and then it sends a request on one that Bindii is closing, and the client gets a 502. The default is enough for nginx and AWS (60 s). Google Cloud keeps connections for 600 s, which cannot be changed: set `620s` there |
 | `MaxHeaderBytes` | 32 KiB | Header size limit |
 
+### Connections
+
+A connection takes up tens of kilobytes even if nothing happens on it, and one client can open tens of thousands. Bindii keeps `server.max_connections` open. When there are more, it closes some that have waited for a request for a second or longer, as nginx does: first those of whoever has most connections, and of these the oldest. Browsers and load balancers open a new one when they need it. Requests under way go on. Only at twice the number does Bindii end some, and only those of a single client on the internet that has an eighth of them or more, never those of `server.trusted_proxies` or of an address on an internal network. Over HTTP/2, each request under way counts as well.
+
+`bindii_open_connections` and `bindii_connections_closed_total` show it, and the log has a line `too many open connections` once a minute.
+
+### Upstream connections
+
 Upstream connections use `response_header_timeout` (capped by `upstream.timeout`) and `idle_conn_timeout`, and never use environment proxy settings.
 
 ## Protocols

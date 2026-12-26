@@ -1,9 +1,7 @@
 package proxy
 
 import (
-	"net"
 	"net/http"
-	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -176,35 +174,6 @@ func (p *pendingWrite) stop() {
 	}
 }
 
-// listener returns ln with a watch on what its connections write.
-func (s *slowReaders) listener(ln net.Listener) net.Listener { return slowReaderListener{ln, s} }
-
-type slowReaderListener struct {
-	net.Listener
-	s *slowReaders
-}
-
-func (l slowReaderListener) Accept() (net.Conn, error) {
-	c, err := l.Listener.Accept()
-	if err != nil {
-		return nil, err
-	}
-	w := &watchedConn{Conn: c}
-	client := c.RemoteAddr().String()
-	if ap, err := netip.ParseAddrPort(client); err == nil {
-		client = identity.HostName(ap.Addr())
-	}
-	w.p = pendingWrite{s: l.s, client: client, cut: func() {
-		// Without this the system would go on for minutes to offer the client
-		// what has not been sent.
-		if t, ok := c.(*net.TCPConn); ok {
-			_ = t.SetLinger(0)
-		}
-		_ = c.Close()
-	}}
-	return w, nil
-}
-
 // response returns the watch on a response over HTTP/2, where a client can
 // refuse one and read others. In HTTP/1 the connection has one.
 func (s *slowReaders) response(rw *respWriter, client identity.Client) *pendingWrite {
@@ -221,20 +190,4 @@ func (p *pendingWrite) last(rw *respWriter) {
 	if rw.bytes > 0 && !rw.cut.Load() {
 		_ = http.NewResponseController(rw.w).SetWriteDeadline(time.Now().Add(p.s.short))
 	}
-}
-
-type watchedConn struct {
-	net.Conn
-	p pendingWrite
-}
-
-func (c *watchedConn) Write(b []byte) (int, error) {
-	c.p.begin()
-	defer c.p.end()
-	return c.Conn.Write(b)
-}
-
-func (c *watchedConn) Close() error {
-	c.p.stop()
-	return c.Conn.Close()
 }

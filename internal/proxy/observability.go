@@ -225,6 +225,16 @@ func registerObsMetrics() {
 			})
 			return []observe.Sample{{Value: float64(n)}}
 		})
+		reg.GaugeFunc("bindii_open_connections", "Open connections of clients.", nil, func() []observe.Sample {
+			n := 0
+			eachObs(func(o *ObservabilityService) { n += o.s.conns.count() })
+			return []observe.Sample{{Value: float64(n)}}
+		})
+		reg.CounterFunc("bindii_connections_closed_total", "Connections closed because there were too many.", nil, func() []observe.Sample {
+			var n uint64
+			eachObs(func(o *ObservabilityService) { n += o.s.conns.closed.Load() })
+			return []observe.Sample{{Value: float64(n)}}
+		})
 		reg.GaugeFunc("bindii_circuit_open", "1 while the inspection circuit breaker is open (failing open).", nil, func() []observe.Sample {
 			v := 0.0
 			eachObs(func(o *ObservabilityService) {

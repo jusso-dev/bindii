@@ -552,7 +552,10 @@ type Server struct {
 	// ShutdownDelay is how long Bindii goes on after SIGTERM before it drains.
 	ShutdownDelay Duration `yaml:"shutdown_delay"`
 	// IdleTimeout is how long a connection may be without a request.
-	IdleTimeout    Duration `yaml:"idle_timeout"`
+	IdleTimeout Duration `yaml:"idle_timeout"`
+	// MaxConnections is how many connections to keep open before those that wait
+	// for a request are closed (0: as many as memory and descriptors allow).
+	MaxConnections int      `yaml:"max_connections"`
 	TrustedProxies []string `yaml:"trusted_proxies"`
 	// ProxyProtocol accepts PROXY protocol v1/v2 headers on the proxy
 	// listeners, only from trusted_proxies.

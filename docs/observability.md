@@ -69,6 +69,8 @@ Turning features on or off, file paths and endpoints need a restart.
 | `bindii_inspection_duration_seconds` | histogram | `stage` |
 | `bindii_inspection_budget_exceeded_total` | counter | |
 | `bindii_circuit_open` | gauge | |
+| `bindii_open_connections` | gauge | |
+| `bindii_connections_closed_total` | counter | |
 | `bindii_unread_responses_ended_total` | counter | |
 | `bindii_decisions_total` | counter | `action`, `origin`, `scenario`, `shadow` |
 | `bindii_active_decisions` | gauge | `scope`, `action` |

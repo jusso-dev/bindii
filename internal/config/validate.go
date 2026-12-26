@@ -59,6 +59,9 @@ func Validate(c *Config) Errors {
 	if err := checkUpstreamURL(c.Upstream.URL); err != nil {
 		add("upstream.url", "%v", err)
 	}
+	if n := c.Server.MaxConnections; n != 0 && (n < 64 || n > 1_000_000) {
+		add("server.max_connections", "must be 0 (automatic) or between 64 and 1000000")
+	}
 	if c.Upstream.Timeout.D() <= 0 {
 		add("upstream.timeout", "must be greater than zero")
 	}

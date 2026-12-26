@@ -63,6 +63,7 @@ YAML anchors and aliases work. Merge keys (`<<:`) are not supported by the stric
 | `server.shutdown_timeout` | `15s` | Drain deadline on `SIGINT`/`SIGTERM`. Exit code 1 if exceeded. Bindii then still saves its state, which takes up to 15 seconds when disks or receivers are slow, so let the service manager wait that much longer before it kills the process |
 | `server.shutdown_delay` | `0s` | How long Bindii goes on serving after `SIGTERM` before it drains, at most `5m`. Set it if a load balancer in front needs time to notice that this instance is going away; until then it sends requests that would be refused. A second signal ends the wait |
 | `server.idle_timeout` | `120s` | How long a client connection is kept without a request, `1s` to `1h`. Has to be longer than that of a load balancer in front, for example `620s` on Google Cloud (see [proxy.md](proxy.md), Timeouts) |
+| `server.max_connections` | `0` | How many connections to keep open. Beyond that, those that wait for a request are closed, first those of whoever has most. `0` means as many as a quarter of the memory (of the container, the service or the machine, at 64 KB each) and of the file descriptors is enough for: 2,048 in a container with 512 MB. See [proxy.md](proxy.md#connections) |
 | `server.trusted_proxies` | `[]` | CIDRs or addresses allowed to set forwarding headers |
 | `server.proxy_protocol` | `false` | Accept PROXY protocol v1/v2 from trusted proxies |
 | `admin.allow_remote` | `false` | Opt-in for a non-loopback admin listener |

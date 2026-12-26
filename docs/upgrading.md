@@ -39,6 +39,7 @@ If you raised thresholds or switched scenarios off because of false positives, i
 | --- | --- |
 | `upstream.preserve_host`, also per route | The application gets the visitor's `Host` header instead of its own address. Off by default, on in the configuration of new `.deb` and `.rpm` installations. Set it if the application builds links or redirects from `Host` ([Proxy](proxy.md)) |
 | `server.shutdown_delay` | Goes on serving for a moment after `SIGTERM`, until the load balancer in front has noticed |
+| `server.max_connections` | Limits how many connections are kept open, according to memory and file descriptors by default ([Proxy](proxy.md#connections)) |
 | `server.idle_timeout` | Has to be longer than that of a load balancer in front |
 | `scenarios.overrides.<name>.decision.others` | See above |
 | `observability.decisions_log.max_size_mb`, `logging.max_size_mb` | Limits a log file. Set it if you write to one, because attackers decide how fast it grows ([Observability](observability.md#siem-decision-logs)) |
