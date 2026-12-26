@@ -81,7 +81,7 @@ type Bucket struct {
 type recent struct {
 	at       int64 // unix nanos
 	pathHash uint64
-	sig      uint64
+	payload  PayloadID
 	status   uint16
 	enc      EncodingFlags
 	method   uint8
@@ -411,7 +411,7 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, several bool) 
 	}
 
 	rejected := ev.Rejected()
-	if n := w.recentN; n > 0 && ev.basicRefused() && w.recent[(n-1)%recentRing].sig == ev.PayloadSig {
+	if n := w.recentN; n > 0 && ev.basicRefused() && w.recent[(n-1)%recentRing].payload.Sig == ev.PayloadSig {
 		rejected = false // the same credentials again
 	}
 	for _, b := range []*Bucket{w.bucket(w.short[:], now/int64(time.Second)), w.bucket(w.long[:], now/int64(time.Minute))} {
@@ -489,7 +489,7 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, several bool) 
 	}
 
 	cur := recent{
-		at: now, pathHash: ph, sig: ev.PayloadSig, status: uint16(min(ev.Status, 999)), enc: ev.Encoding,
+		at: now, pathHash: ph, payload: ev.PayloadID(), status: uint16(min(ev.Status, 999)), enc: ev.Encoding,
 		method: methodCode(ev.Method), ctHash: uint32(maphash.String(seed, ev.ContentType)),
 		id: ev.IDValue, asset: ev.IsAsset, html: ev.AcceptsHTML, rejected: rejected, resource: uint32(maphash.String(seed, ev.Path)), // #nosec G115 -- a hash
 	}
@@ -501,7 +501,7 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, several bool) 
 		}
 		// Probe-mutate-retry: previous attempt was rejected and the next targets
 		// the same endpoint with a materially different payload, quickly.
-		if prev.pathHash == cur.pathHash && gap <= retryGap && SignaturesDiffer(prev.sig, cur.sig) {
+		if prev.pathHash == cur.pathHash && gap <= retryGap && prev.payload.Differs(cur.payload) {
 			// What a page sends at once cannot be a reaction to the answers.
 			// A client could send what it tries out in batches, so it does
 			// count, but less.
@@ -635,7 +635,7 @@ func (w *Window) fill(s *Summary, now int64) {
 		if r.at < cutoff {
 			continue
 		}
-		s.Recent = append(s.Recent, RecentRequest{At: time.Unix(0, r.at), PathHash: r.pathHash, Sig: r.sig, Status: int(r.status), Encoding: r.enc, Asset: r.asset, HTML: r.html})
+		s.Recent = append(s.Recent, RecentRequest{At: time.Unix(0, r.at), PathHash: r.pathHash, Sig: r.payload.Sig, Status: int(r.status), Encoding: r.enc, Asset: r.asset, HTML: r.html})
 	}
 }
 

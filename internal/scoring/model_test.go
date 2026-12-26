@@ -231,7 +231,7 @@ func (w *plainWindow) check(s *Summary, now int64) string {
 				continue
 			}
 			prev, cur := &w.evs[i-1], &w.evs[i]
-			if time.Duration(w.at[i]-w.at[i-1]).Abs() > 10*time.Second || endpoint(prev) != endpoint(cur) || !SignaturesDiffer(prev.PayloadSig, cur.PayloadSig) {
+			if time.Duration(w.at[i]-w.at[i-1]).Abs() > 10*time.Second || endpoint(prev) != endpoint(cur) || !SignaturesDiffer(prev.PayloadSig, cur.PayloadSig) || prev.PayloadHash == cur.PayloadHash && cur.PayloadHash != 0 {
 				continue
 			}
 			weight := 1.0

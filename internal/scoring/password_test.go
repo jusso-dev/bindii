@@ -2,6 +2,7 @@ package scoring
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -68,6 +69,40 @@ func TestExpiredCredentialsScoreNothing(t *testing.T) {
 		t.Logf("guesses=%t: score %.0f", guesses, best)
 		if (best >= DefaultSettings().Thresholds.Challenge) != guesses {
 			t.Errorf("guesses=%t: score %.0f", guesses, best)
+		}
+	}
+}
+
+// Another password is another payload, however little of the request it is.
+func TestEveryGuessChangesThePayload(t *testing.T) {
+	words := []string{"password", "letmein", "qwerty", "dragon", "monkey", "sunshine", "princess", "0000", "0001", "482913"}
+	for name, set := range map[string]func(ev *Event, n int, word string){
+		"a form behind basic authentication": func(ev *Event, n int, word string) {
+			ev.SetBasicAuth("x", strconv.Itoa(n))
+			ev.SetText("/api/login", "", []byte(`{"user":"admin","secret":"`+word+`"}`))
+		},
+		"a form with much else": func(ev *Event, n int, word string) {
+			ev.SetText("/account/"+strconv.Itoa(n)+"x", "", []byte(strings.Repeat("field=value&", n)+"password="+word))
+		},
+		"basic authentication": func(ev *Event, n int, word string) {
+			ev.SetBasicAuth("u"+strconv.Itoa(n), word)
+			ev.SetText("/", "", nil)
+		},
+	} {
+		missed := 0
+		for n := range 200 {
+			var last uint64
+			for i, word := range words {
+				ev := Event{Status: 401}
+				set(&ev, n, word)
+				if i > 0 && !SignaturesDiffer(last, ev.PayloadSig) {
+					missed++
+				}
+				last = ev.PayloadSig
+			}
+		}
+		if missed > 0 {
+			t.Errorf("%s: %d of 1800 guesses look like the one before", name, missed)
 		}
 	}
 }

@@ -30,8 +30,9 @@ type sigEntry struct {
 // endpointSig is the signature of the latest payload sent to an endpoint, and
 // the share of the latest requests to it that the application rejected.
 type endpointSig struct {
-	endpoint, sig uint64
-	rejected      float32
+	endpoint uint64
+	payload  scoring.PayloadID
+	rejected float32
 }
 
 // history is what an event looks like next to those of its group before it.
@@ -67,13 +68,13 @@ const maxEndpoints = 16
 
 // seen records a request to the endpoint and compares it with those before
 // it. The first one that an endpoint gets differs from none.
-func (e *sigEntry) seen(endpoint, sig uint64, rejected bool) (h history) {
+func (e *sigEntry) seen(endpoint uint64, payload scoring.PayloadID, rejected bool) (h history) {
 	i := slices.IndexFunc(e.last, func(x endpointSig) bool { return x.endpoint == endpoint })
 	share := float32(0)
 	switch {
 	case i >= 0:
 		share = e.last[i].rejected
-		h = history{changed: scoring.SignaturesDiffer(e.last[i].sig, sig), rejected: share >= oftenRejected}
+		h = history{changed: e.last[i].payload.Differs(payload), rejected: share >= oftenRejected}
 	case len(e.last) < maxEndpoints:
 		e.last = append(e.last, endpointSig{})
 		i = len(e.last) - 1
@@ -85,7 +86,7 @@ func (e *sigEntry) seen(endpoint, sig uint64, rejected bool) (h history) {
 	if rejected {
 		share += rejectedWeight
 	}
-	e.last[0] = endpointSig{endpoint: endpoint, sig: sig, rejected: share}
+	e.last[0] = endpointSig{endpoint: endpoint, payload: payload, rejected: share}
 	return h
 }
 
@@ -156,7 +157,7 @@ func (s *sigStore) history(ev *scoring.Event, e *Evt) map[string]history {
 		key := k + "\x00" + v
 		if el, ok := s.m[key]; ok {
 			s.lru.MoveToFront(el)
-			out[k] = el.Value.(*sigEntry).seen(endpoint, ev.PayloadSig, e.Rejected)
+			out[k] = el.Value.(*sigEntry).seen(endpoint, ev.PayloadID(), e.Rejected)
 			continue
 		}
 		for s.lru.Len() >= s.max {
@@ -165,7 +166,7 @@ func (s *sigStore) history(ev *scoring.Event, e *Evt) map[string]history {
 			s.lru.Remove(back)
 		}
 		ent := &sigEntry{key: key}
-		ent.seen(endpoint, ev.PayloadSig, e.Rejected)
+		ent.seen(endpoint, ev.PayloadID(), e.Rejected)
 		s.m[key] = s.lru.PushFront(ent)
 	}
 	return out

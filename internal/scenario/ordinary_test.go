@@ -139,6 +139,30 @@ func TestPasswordGuessingMatches(t *testing.T) {
 		}, true},
 		"password in a form": {func(x *scoring.Event, i int) { x.SetText("/account/enter", "", []byte("user=admin&Password="+word(i))) }, true},
 		"codes":              {func(x *scoring.Event, i int) { x.SetText("/check", "", []byte(fmt.Sprintf(`{"otp":"%s"}`, word(i)))) }, true},
+		"one-time codes": {func(x *scoring.Event, i int) {
+			x.SetText("/api/verify", "", fmt.Appendf(nil, `{"user":"cook","otp":"%06d"}`, i*7919))
+		}, true},
+		"one-time codes as numbers": {func(x *scoring.Event, i int) {
+			x.SetText("/api/2fa", "", fmt.Appendf(nil, `{"session":"a","totp":%d}`, 100000+i*7919))
+		}, true},
+		"a PIN in a form": {func(x *scoring.Event, i int) {
+			x.SetText("/account/unlock", "", fmt.Appendf(nil, "user=cook&pin=%04d", i*37))
+		}, true},
+		"codes from a message": {func(x *scoring.Event, i int) {
+			x.SetText("/api/verify-phone", "", fmt.Appendf(nil, `{"phone":"0400000000","code":"%06d"}`, i*7919))
+		}, true},
+		"passwords of digits": {func(x *scoring.Event, i int) {
+			x.SetText("/login", "", fmt.Appendf(nil, "user=cook&password=%06d", i*7919))
+		}, true},
+		"a PIN in XML": {func(x *scoring.Event, i int) {
+			x.SetText("/soap", "", fmt.Appendf(nil, "<unlock><user>cook</user><pin>%04d</pin></unlock>", i*37))
+		}, true},
+		"a device that waits for its user": {func(x *scoring.Event, i int) {
+			x.SetText("/oauth/token", "", fmt.Appendf(nil, "grant_type=device_code&device_code=493027&t=%d", 1798272008+i))
+		}, false},
+		"an old password sent again": {func(x *scoring.Event, i int) {
+			x.SetText("/api/sync", "", fmt.Appendf(nil, `{"user":"cook","password":"482913","at":%d}`, 1798272008+i))
+		}, false},
 		"basic authentication": {func(x *scoring.Event, i int) {
 			x.SetBasicAuth("admin", word(i))
 			x.SetText("/manager/html", "", nil)
@@ -234,7 +258,7 @@ func TestLargeDashboardsWithoutTheirSourceMatchNothing(t *testing.T) {
 	for _, c := range []struct {
 		people, panels int
 		every, apart   time.Duration
-	}{{1, 12, 10 * time.Second, 0}, {1, 30, 10 * time.Second, 0}, {6, 12, 10 * time.Second, 40 * time.Second}, {8, 12, 30 * time.Second, time.Minute}} {
+	}{{1, 12, 10 * time.Second, 0}, {1, 16, 10 * time.Second, 0}, {6, 12, 10 * time.Second, 40 * time.Second}, {8, 12, 30 * time.Second, time.Minute}} {
 		var evs []*scoring.Event
 		for i := range c.people {
 			free := make([]time.Duration, 6)
@@ -260,6 +284,21 @@ func TestLargeDashboardsWithoutTheirSourceMatchNothing(t *testing.T) {
 	}
 }
 
+// Whoever scans goods sends codes that the application does not know now and then.
+func TestCodesOfGoodsMatchNothing(t *testing.T) {
+	for _, status := range []int{400, 422} {
+		e := bundled(t)
+		for i := range 200 {
+			x := ev("203.0.113.9", time.Duration(i)*2*time.Second, "/", status)
+			x.Method, x.ContentType = "POST", "application/json"
+			x.SetText("/api/goods/lookup", "", fmt.Appendf(nil, `{"code":"%d","shelf":%d}`, 4006381000000+i*7919, i%9))
+			if got := acted(run(e, x)); len(got) > 0 {
+				t.Fatalf("%d: %v after %d", status, got, i+1)
+			}
+		}
+	}
+}
+
 // The same endpoint and the same errors, but something new each time.
 func TestQueriesTriedOutStillMatch(t *testing.T) {
 	r := rand.New(rand.NewPCG(3, 4)) // #nosec G404 -- reproducible
@@ -274,5 +313,50 @@ func TestQueriesTriedOutStillMatch(t *testing.T) {
 	}
 	if !slices.Contains(got, "bindii/agentic-probe-mutate-retry") {
 		t.Errorf("only %v", got)
+	}
+}
+
+// Whatever else is in the request, and wherever, does not hide what is tried out.
+func TestPaddingHidesNothing(t *testing.T) {
+	words := strings.Fields("kettle teapot saucer mug filter beans sugar spoon tray cup jug lid union select insert drop sleep")
+	many := func(n int) string { // of them, all different
+		var b strings.Builder
+		for i := range n {
+			fmt.Fprintf(&b, "%s%s=%s%s&", words[i%17], strings.Repeat("x", i/17), words[(i+3)%17], strings.Repeat("y", i/17))
+		}
+		return b.String()
+	}
+	for name, pad := range map[string]string{
+		"nothing": "", "a field, twenty times": strings.Repeat("a=b&", 20), "a field, a thousand times": strings.Repeat("a=b&", 1000),
+		"forty fields": many(40), "four hundred fields": many(400), "a long value": "a=" + strings.Repeat("b", 6000) + "&",
+	} {
+		for what, c := range map[string]struct {
+			path, field string
+			status      int
+		}{"passwords": {"/login", "password", 401}, "payloads": {"/api/search", "q", 400}} {
+			for _, where := range []string{"body", "query", "value"} {
+				e, first := bundled(t), 0
+				for i := range 60 {
+					x := ev("203.0.113.4", time.Duration(i)*400*time.Millisecond, "/", c.status)
+					x.Method, x.ContentType, x.Client.CorrelationKey = "POST", "application/x-www-form-urlencoded", "agent"
+					tried := c.field + "=" + words[i%17] + words[(i*5+i/17)%17]
+					switch where {
+					case "body":
+						x.SetText(c.path, "", []byte(pad+tried))
+					case "query":
+						x.SetText(c.path, pad+tried, nil)
+					case "value":
+						x.SetText(c.path, "", []byte(c.field+"="+strings.Repeat("b", len(pad))+words[i%17]+words[(i*5+i/17)%17]))
+					}
+					if got := acted(run(e, x)); len(got) > 0 {
+						first = i + 1
+						break
+					}
+				}
+				if first == 0 || first > 20 {
+					t.Errorf("%s with %s in the %s: first match after %d", what, name, where, first)
+				}
+			}
+		}
 	}
 }

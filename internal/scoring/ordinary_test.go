@@ -271,7 +271,7 @@ func TestDashboardWithoutItsSourceIsNotChallenged(t *testing.T) {
 						fmt.Sprintf(`{"queries":[{"refId":"A","datasource":{"type":"prometheus","uid":"prom"},"expr":"rate(kettle_%s_total[5m])","requestId":"%dA","intervalMs":15000}],"from":"%d","to":"%d"}`,
 							[]string{"boiled", "filled", "emptied", "dropped"}[p%4]+strings.Repeat("_again", p/4), p+1, 1798272008626+i, 1798275608626+i), status)
 					ev.SessionKey, ev.AcceptsHTML, ev.ContentType, ev.Took = "session", false, "application/json", 80*time.Millisecond
-					gap := 3 * time.Millisecond
+					gap := []time.Duration{1, 1, 14, 1, 2, 1, 30, 1, 1}[p%9] * time.Millisecond
 					if p == 0 {
 						gap = every
 					}

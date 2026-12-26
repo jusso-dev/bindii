@@ -227,6 +227,7 @@ type hit struct {
 	at     time.Time
 	h      uint64
 	host   uint64 // a hash of the host asked, for Def.ClearedBy
+	first  int64  // when the value first came, for Def.Burst
 	weight int
 }
 
@@ -338,18 +339,16 @@ func (g *group) took(s *Scenario, a netip.Addr, now time.Time, weight int) {
 	g.from = append(g.from, x)
 }
 
-// weightWithin adds a distinct value, or moves it to its latest time, and
+// weightWithin adds a distinct value when it first comes, because a repetition
+// is no reaction to anything, and
 // returns the largest weight of a window that holds it. There can be more
 // values than are remembered, so their weight is kept by time.
 func (g *group) weightWithin(s *Scenario, x hit) int {
 	if g.ring == nil {
 		g.ring = newCounterRing(time.Duration(s.Window))
 	}
-	if i := indexHash(g.hits, x.h); i < 0 {
+	if !containsHash(g.hits, x.h) {
 		g.ring.add(x.at, x.weight)
-	} else if old := g.hits[i]; x.at.After(old.at) {
-		g.ring.remove(old.at, old.weight)
-		g.ring.add(x.at, old.weight)
 	}
 	return g.ring.most(x.at)
 }
@@ -419,8 +418,8 @@ func (st *scenState) get(key string, now time.Time) *group {
 
 // hitCap bounds the distinct hashes kept per group: enough to reach the
 // distinct threshold or minimum and never more than MaxHitsPerGroup, so
-// memory per scenario is at most max_keys * MaxHitsPerGroup * 48 bytes
-// (about 120 MiB at the default 10,000 keys), and the per-event scan is
+// memory per scenario is at most max_keys * MaxHitsPerGroup * 56 bytes
+// (about 140 MiB at the default 10,000 keys), and the per-event scan is
 // bounded by the same constant.
 func hitCap(s *Scenario) int {
 	n := s.MinDistinct
@@ -546,7 +545,7 @@ func (st *scenState) process(s *Scenario, ev *scoring.Event, in input) (Match, b
 				if ok, err := s.cleared.match(in); err == nil && ok {
 					if i := indexHash(*hits, maphash.String(st.seed, s.distinct(in.evt))); i >= 0 && (*hits)[i].host == maphash.String(st.seed, ev.Host) {
 						if ring := el.Value.(*group).ring; ring != nil {
-							ring.remove((*hits)[i].at, (*hits)[i].weight)
+							ring.remove(time.Unix(0, (*hits)[i].first), (*hits)[i].weight)
 						}
 						*hits = slices.Delete(*hits, i, i+1)
 					}
@@ -610,7 +609,7 @@ func (st *scenState) process(s *Scenario, ev *scoring.Event, in input) (Match, b
 		count := 0
 		if s.distinct != nil {
 			g.hits = expire(g.hits, now.Add(-time.Duration(s.Window)))
-			x := hit{at: now, h: dh, weight: weightFull}
+			x := hit{at: now, h: dh, first: now.UnixNano(), weight: weightFull}
 			if s.cleared != nil {
 				x.host = maphash.String(st.seed, ev.Host)
 			}
