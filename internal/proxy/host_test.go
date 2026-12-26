@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -238,6 +239,51 @@ func TestRedirectInCirclesIsExplained(t *testing.T) {
 		}
 		if n := strings.Count(log.String(), "upstream.preserve_host"); n != c.hints {
 			t.Errorf("%v with preserve_host %t: %d hints, want %d: %s", c.paths, c.preserve, n, c.hints, &log)
+		}
+	}
+}
+
+func TestSites(t *testing.T) {
+	const a, b = "http://10.0.0.1", "http://10.0.0.2"
+	keep := func(host string) config.Route {
+		return config.Route{Host: host, PathPrefix: "/", Upstream: a, PreserveHost: true}
+	}
+	for name, c := range map[string]struct {
+		routes       []config.Route
+		preserve     bool
+		known, asked []string
+		want         []site
+	}{
+		"the upstream alone":            {nil, false, []string{"shop.example"}, []string{"x.example"}, []site{{a, "", false}}},
+		"a name that is known":          {nil, true, []string{"Shop.example"}, nil, []site{{a, "", true}, {a, "shop.example", false}}},
+		"names that visitors ask for":   {nil, true, nil, []string{"x.example:8080", "192.0.2.1"}, []site{{a, "", false}, {a, "x.example:8080", true}, {a, "192.0.2.1", true}}},
+		"known and asked for":           {nil, true, []string{"shop.example"}, []string{"SHOP.example"}, []site{{a, "", true}, {a, "shop.example", false}}},
+		"a pattern is no name":          {nil, true, []string{"*.shop.example"}, nil, []site{{a, "", false}}},
+		"a route with a name":           {[]config.Route{keep("Shop.example.")}, false, []string{"blog.example"}, []string{"x.example"}, []site{{a, "shop.example", false}}},
+		"a route for all names of some": {[]config.Route{keep("*.example")}, false, []string{"shop.example", "shop.test"}, []string{"b.example.:81", "badexample", "example"}, []site{{a, "", true}, {a, "shop.example", false}, {a, "b.example.:81", true}}},
+		"two upstreams, one twice": {[]config.Route{{Host: "*", PathPrefix: "/", Upstream: a}, {Host: "*", PathPrefix: "/api", Upstream: b}, {Host: "x.example", PathPrefix: "/", Upstream: a}}, false, nil, nil,
+			[]site{{a, "", false}, {b, "", false}}},
+	} {
+		cfg := config.Defaults()
+		cfg.Upstream.URL, cfg.Upstream.PreserveHost, cfg.Proxy.Routes = a, c.preserve, c.routes
+		if len(c.known) > 0 {
+			cfg.TLS.ACME.Domains, cfg.Allowlist.WebBotAuth.Authorities = c.known[:1], c.known[1:]
+		}
+		got, routes := sites(&cfg, c.asked)
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: %v, want %v", name, got, c.want)
+		}
+		n := 0
+		for _, s := range got {
+			n += len(routes[s])
+			for _, r := range routes[s] {
+				if r.Upstream != s.upstream {
+					t.Errorf("%s: %v has a route to %s", name, s, r.Upstream)
+				}
+			}
+		}
+		if n < len(c.routes) {
+			t.Errorf("%s: %d routes of %d", name, n, len(c.routes))
 		}
 	}
 }
