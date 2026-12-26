@@ -392,7 +392,7 @@ func (u *Updater) expire(src Source, s Settings, st *SourceState) {
 		u.log.Warn("the feed version on trial expired; the live one goes on", "source", src.Name, "version", st.Current, "live", st.Live)
 		st.Previous = slices.DeleteFunc(st.Previous, func(v string) bool { return v == st.Live })
 		st.Current, st.Phase, st.ExpiresAt, st.Live = st.Live, PhaseActive, st.LiveExpiresAt, ""
-		_ = u.store.Switch(src.Name, st.Current)
+		u.store.Switch(src.Name, st.Current)
 	default:
 		st.Phase, st.Live = PhaseExpired, ""
 	}
@@ -778,9 +778,7 @@ func (u *Updater) install(src Source, s Settings, st *SourceState, b *Bundle) er
 	// says otherwise, the CLI has changed it, and maintain follows.
 	was, _ := u.getLive(src.Name)
 	u.setLive(src.Name, next, was.enforcing, trustOf(src, s))
-	if err := u.store.Switch(src.Name, b.Manifest.Version); err != nil {
-		return err
-	}
+	u.store.Switch(src.Name, b.Manifest.Version)
 	if st.Current != "" && st.Current != b.Manifest.Version && st.Phase == PhaseActive {
 		// Only versions that passed staging (or were activated directly)
 		// are rollback targets; a superseded staged version is dropped.
@@ -956,9 +954,7 @@ func (u *Updater) rollbackLocked(src Source, s Settings, reason string, ofTrial 
 		if err := u.activateReset(src, s, b); err != nil {
 			continue
 		}
-		if err := u.store.Switch(name, prev); err != nil {
-			return "", err
-		}
+		u.store.Switch(name, prev)
 		st.Current, st.Phase, st.Live, st.ActivatedAt, st.ExpiresAt = prev, PhaseActive, "", u.now(), b.Manifest.ExpiresAt
 		st.Previous = append(st.Previous, older...)
 		if err := u.store.SaveState(name, st); err != nil {

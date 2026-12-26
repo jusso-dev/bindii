@@ -185,15 +185,16 @@ func (s *Store) Stage(source string, b *Bundle) (string, error) {
 }
 
 // Switch points current at version atomically (a new symlink renamed over
-// the old one).
-func (s *Store) Switch(source, version string) error {
+// the old one). It is for people who look at the directory: the state says which
+// version is current. Windows lets only some accounts make links, and some
+// volumes have none; then there is no link, rather than one to another version.
+func (s *Store) Switch(source, version string) {
 	link := filepath.Join(s.dir(source), "current")
 	tmp := link + ".tmp"
 	_ = os.Remove(tmp)
-	if err := os.Symlink(filepath.Join("versions", version), tmp); err != nil {
-		return err
+	if err := os.Symlink(filepath.Join("versions", version), tmp); err != nil || os.Rename(tmp, link) != nil {
+		_ = os.Remove(link)
 	}
-	return os.Rename(tmp, link)
 }
 
 // Read loads a stored version's files (already verified when staged; the

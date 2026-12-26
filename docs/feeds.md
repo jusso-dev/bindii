@@ -66,7 +66,7 @@ For every bundle, from a URL or the offline directory:
    - The version must not be one that was rolled back.
 6. **Content:** every indicator is parsed under the CIDR policy, every scenario compiles, and `max_entries` is enforced.
 7. **Stage:** the version is written to `state.data_dir/feeds/<source>/versions/<version>/` (mode 0600).
-8. **Activate:** see below. `current` is a symlink switched atomically.
+8. **Activate:** see below. `current` is a symlink switched atomically, for whoever looks at the directory. `state.json` says which version is current, also where there are no symlinks.
 9. **Retain:** the active version and two previous ones are kept for rollback, and older ones are removed.
 
 Stored versions are re-verified (signature and hashes) when loaded at start-up, so on-disk tampering is detected.

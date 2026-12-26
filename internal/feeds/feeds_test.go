@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -1495,4 +1496,36 @@ func TestExpiryBesideATrial(t *testing.T) {
 			t.Fatalf("a start activated %+v; %+v", sink.acts[n:], state(u))
 		}
 	})
+}
+
+// Windows lets only some accounts make symbolic links, and some volumes have
+// none. The state says which version is current, so that feeds work without.
+func TestFeedsWithoutSymbolicLinks(t *testing.T) {
+	k := newKey(t)
+	fs := &feedServer{files: map[string][]byte{}}
+	srv := httptest.NewTLSServer(fs)
+	defer srv.Close()
+	u, sink := newUpdater(t, srv, k, false)
+	link := filepath.Join(u.store.dir("community"), "current")
+	if err := os.MkdirAll(filepath.Join(link+".tmp", "in the way"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("versions/0.9.0", link); err != nil && runtime.GOOS != "windows" { // of a time when it worked
+		t.Fatal(err)
+	}
+	for _, version := range []string{"1.0.0", "1.0.1"} {
+		fs.publish(t, k, version, bundle(t, k, manifest("community", version), v1Files), nil)
+		if err := u.Update(t.Context(), "community", false); err != nil {
+			t.Fatal(err)
+		}
+		if a := sink.last(); a.Version != version {
+			t.Fatalf("%s is active, want %s", a.Version, version)
+		}
+	}
+	if prev, err := u.Rollback("community", "test"); err != nil || prev != "1.0.0" || sink.last().Version != "1.0.0" {
+		t.Errorf("rollback: %q %v", prev, err)
+	}
+	if to, err := os.Readlink(link); err == nil {
+		t.Errorf("the link still names %s", to)
+	}
 }
