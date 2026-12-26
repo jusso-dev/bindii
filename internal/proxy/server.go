@@ -155,6 +155,7 @@ func NewServerWith(prov config.Provider, engine *Engine, log *slog.Logger, o Ser
 	}
 	s.decep = decep
 	decep.FeedScoring(s.score)
+	decep.UseIdentity(ident)
 	err = s.openDecisions(cfg, log)
 	for try := 1; decision.IsBusy(err) && try < 6; try++ { // each waits 5 seconds
 		log.Warn("another process has locked the decision database; trying again")

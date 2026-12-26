@@ -331,11 +331,18 @@ func aggregate(s *Summary, ev *Event, shared *Settings) bool {
 		// common (many distinct IPs) or when several established sessions
 		// use it (a managed fleet behind one egress). Unvalidated tokens
 		// never count, so a token-rotating agent stays an actor.
-		return ev.Client.CommonKey || s.DistinctSess >= shared.SharedIPSessions
+		return ev.Client.CommonKey || s.DistinctSess >= shared.SharedIPSessions || sharedWithOthers(s)
 	case KeyIP:
 		return ipIsShared(s, shared)
 	}
 	return false
+}
+
+// sharedWithOthers reports a fingerprint that is in use at addresses which
+// did nothing wrong: at least two, and more than those that did.
+func sharedWithOthers(s *Summary) bool {
+	others := s.DistinctIPs - s.DistinctBadIPs
+	return others >= 2 && others > s.DistinctBadIPs
 }
 
 // ipIsShared reports a mixed-user IP. Both signals count only traffic from
@@ -399,6 +406,10 @@ const contextShare = 0.25
 //     the score on their own. They add at most
 //     a quarter of their score, and only when an actor key already scores,
 //     so one attacker cannot raise every user in a /24.
+//   - A fingerprint is no proof of identity. If the address had no part in
+//     what its correlation key scores for, the score stays below the threshold
+//     for a tarpit, so that a visitor with the same browser can pass a
+//     challenge.
 //   - A decoy hit on the current request always scores in full.
 func (e *Engine) Score(ev *Event) Result {
 	s := e.settings.Load()
@@ -409,6 +420,7 @@ func (e *Engine) Score(ev *Event) Result {
 	now := e.mono(ev.Time)
 	var actor, shared, context Result
 	var corrSummary *Summary
+	tookPart := true // unless the address is tracked and has done nothing
 
 	sums := summaryPool.Get().(*[maxKinds]Summary)
 	defer summaryPool.Put(sums)
@@ -421,8 +433,16 @@ func (e *Engine) Score(ev *Event) Result {
 			*sum = Summary{Key: k}
 		}
 		score, reasons := keyScore(sum, ev, s.Weights, s)
-		if k.Kind == KeyCorrelation {
+		switch k.Kind {
+		case KeyIP:
+			tookPart = ev.Decoy || sum.ShortRejected > 0 || sum.ShortDecoy > 0
+		case KeyCorrelation:
 			corrSummary = sum
+			if limit := s.Thresholds.Tarpit - 0.1; !tookPart && score > limit && limit > 0 {
+				score = limit
+				reasons = append(reasons, Reason{Detector: "shared_fingerprint_safeguard", KeyKind: "correlation",
+					Detail: "other addresses with this fingerprint did this; capped below a tarpit"})
+			}
 		}
 		r := Result{Score: score, Reasons: reasons, TopKey: k}
 		switch {
@@ -471,7 +491,7 @@ func (e *Engine) Score(ev *Event) Result {
 
 	// Cross-IP correlation: a non-common correlation key that is behaving
 	// badly across several IPs lends part of its score to each of them.
-	if corrSummary != nil && !ev.Client.CommonKey && corrSummary.DistinctIPs >= 2 && s.Weights.CrossIP > 0 && best.TopKey.Kind != KeyCorrelation {
+	if corrSummary != nil && !ev.Client.CommonKey && !sharedWithOthers(corrSummary) && corrSummary.DistinctIPs >= 2 && s.Weights.CrossIP > 0 && best.TopKey.Kind != KeyCorrelation {
 		cs, _ := keyScore(corrSummary, ev, s.Weights, s)
 		bonus := cs * s.Weights.CrossIP * ramp(float64(corrSummary.DistinctIPs), 1, 5)
 		if bonus >= 1 {

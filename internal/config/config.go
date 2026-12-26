@@ -387,6 +387,7 @@ type ScenarioDecision struct {
 	Action   string   `yaml:"action"`
 	Duration Duration `yaml:"duration"`
 	Scope    string   `yaml:"scope"`
+	Others   string   `yaml:"others"` // for scope correlation: none | challenge | tarpit | block
 }
 
 // Scoring configures the behavioural scoring engine.

@@ -446,8 +446,12 @@ func TestCorrelationDecisionCapped(t *testing.T) {
 		}
 	}
 	rec, ok := srv.Deception().Decisions().Lookup(c, "", time.Now(), decision.Skip{})
-	if !ok || rec.Action != ActionTarpit || time.Until(rec.Expires) > time.Hour+time.Minute {
+	// Others may have the fingerprint: they can pass a challenge.
+	if !ok || rec.Action != ActionChallenge || time.Until(rec.Expires) > time.Hour+time.Minute {
 		t.Fatalf("correlation-only decision not capped: %+v", rec)
+	}
+	if rec, ok := srv.Deception().Decisions().Lookup(clientFor("203.0.113.42"), "", time.Now(), decision.Skip{}); !ok || rec.Action != ActionBlock {
+		t.Fatalf("the address that hit the decoy: %+v", rec)
 	}
 }
 

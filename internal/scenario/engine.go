@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"hash/maphash"
 	"log/slog"
+	"net/netip"
 	"slices"
 	"sort"
 	"sync"
@@ -32,6 +33,11 @@ type Match struct {
 	ASN      uint32
 	JA4      string
 	Path     string // normalised path of that event
+	// Others, if set, is the action for the addresses that have the
+	// correlation key Key but took no part ("none" for no action), and From
+	// are those that did, which the action is for.
+	Others string
+	From   []netip.Addr
 }
 
 // EngineOptions configure an Engine.
@@ -229,8 +235,55 @@ type group struct {
 	ring     *counterRing // counters without distinct: fixed-size time buckets
 	seq      []seqLevel   // a sequence's steps
 	latest   int64        // the latest event of a sequence, in nanoseconds
+	from     []source     // see Match.From; at most maxSources, latest last
 	lastFire time.Time
 	lastSeen time.Time
+}
+
+// source is an address that took part in what a scenario counts.
+type source struct {
+	addr      netip.Addr
+	at, fired int64 // when it last did, and when it was last in a match
+}
+
+// maxSources bounds the addresses remembered for a group. It is more than a
+// fingerprint may have without being common, by default.
+const maxSources = 64
+
+// horizon is how long an event counts.
+func (s *Scenario) horizon() time.Duration {
+	if s.Type == TypeLeaky {
+		return time.Duration(s.Capacity) * time.Duration(s.Leak)
+	}
+	return time.Duration(s.Window)
+}
+
+// took records that an address took part.
+func (g *group) took(a netip.Addr, now time.Time) {
+	if !a.IsValid() {
+		return
+	}
+	x := source{addr: a.Unmap(), at: now.UnixNano()}
+	if i := slices.IndexFunc(g.from, func(y source) bool { return y.addr == x.addr }); i >= 0 {
+		x.fired, x.at = g.from[i].fired, max(x.at, g.from[i].at)
+		g.from = slices.Delete(g.from, i, i+1)
+	} else if len(g.from) >= maxSources {
+		g.from = slices.Delete(g.from, 0, 1)
+	}
+	g.from = append(g.from, x)
+}
+
+// sources returns the addresses that took part within the horizon, and
+// whether one of them has not been in a match within the guard.
+func (g *group) sources(s *Scenario, now time.Time) (addrs []netip.Addr, unguarded bool) {
+	since, guard := now.Add(-s.horizon()).UnixNano(), now.Add(-time.Duration(s.ReentryGuard)).UnixNano()
+	for i := range g.from {
+		if x := &g.from[i]; x.at >= since || i == len(g.from)-1 {
+			addrs = append(addrs, x.addr)
+			unguarded = unguarded || x.fired <= guard
+		}
+	}
+	return addrs, unguarded
 }
 
 func newScenState(s *Scenario, max int) *scenState {
@@ -355,6 +408,9 @@ func (st *scenState) process(s *Scenario, ev *scoring.Event, in input) (Match, b
 		}
 		gr.lastSeen = now
 		if gr.sequence(s, in, now) {
+			if s.Others() != "" {
+				gr.took(ev.Client.IP, now)
+			}
 			return st.fire(s, gr, ev, groupVal, now)
 		}
 		return Match{}, false
@@ -366,13 +422,14 @@ func (st *scenState) process(s *Scenario, ev *scoring.Event, in input) (Match, b
 	if err != nil || !ok {
 		return Match{}, false
 	}
-	if s.Type == TypeTrigger {
-		g := st.get(groupVal, now)
-		g.lastSeen = now
-		return st.fire(s, g, ev, groupVal, now)
-	}
 	g := st.get(groupVal, now)
 	g.lastSeen = now
+	if s.Others() != "" {
+		g.took(ev.Client.IP, now)
+	}
+	if s.Type == TypeTrigger {
+		return st.fire(s, g, ev, groupVal, now)
+	}
 	var dh uint64
 	if s.distinct != nil {
 		dh = maphash.String(st.seed, s.distinct(in.evt))
@@ -531,12 +588,21 @@ func indexHash(hs []hit, h uint64) int {
 func containsHash(hs []hit, h uint64) bool { return indexHash(hs, h) >= 0 }
 
 func (st *scenState) fire(s *Scenario, g *group, ev *scoring.Event, groupVal string, now time.Time) (Match, bool) {
-	if guard := time.Duration(s.ReentryGuard); guard > 0 && !g.lastFire.IsZero() && now.Sub(g.lastFire) < guard {
+	var from []netip.Addr
+	fresh := false // an address took part that the last decision was not for
+	if s.Others() != "" {
+		from, fresh = g.sources(s, now)
+	}
+	if guard := time.Duration(s.ReentryGuard); guard > 0 && !g.lastFire.IsZero() && now.Sub(g.lastFire) < guard && !fresh {
 		return Match{}, false
 	}
 	m := st.match(s, ev, groupVal, now)
 	if m.Key.Val == "" {
 		return Match{}, false // no value for the decision scope (for example no session)
+	}
+	m.Others, m.From = s.Others(), from
+	for i := range g.from {
+		g.from[i].fired = now.UnixNano()
 	}
 	g.lastFire = now
 	return m, true

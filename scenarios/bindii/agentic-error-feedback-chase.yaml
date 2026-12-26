@@ -14,4 +14,5 @@ decision:
   action: challenge
   duration: 15m
   scope: correlation
+  others: challenge
 reentry_guard: 5m

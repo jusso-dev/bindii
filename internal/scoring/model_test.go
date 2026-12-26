@@ -138,6 +138,12 @@ func (w *plainWindow) check(s *Summary, now int64) string {
 	distinct("DistinctSigs", s.DistinctSigs, func(ev *Event) []string { return one(fmt.Sprint(endpoint(ev), ev.PayloadHash)) })
 	distinct("DistinctQKeys", s.DistinctQKeys, func(ev *Event) []string { return ev.QueryKeys })
 	distinct("DistinctIPs", s.DistinctIPs, func(ev *Event) []string { return one(ev.Client.IP.String()) })
+	distinct("DistinctBadIPs", s.DistinctBadIPs, func(ev *Event) []string {
+		if s.Key.Kind != KeyCorrelation || !rejected(ev) && !ev.Decoy {
+			return nil
+		}
+		return one(ev.Client.IP.String())
+	})
 	distinct("DistinctSess", s.DistinctSess, established(func(ev *Event) string { return ev.SessionKey }))
 	distinct("DistinctUAs", s.DistinctUAs, func(ev *Event) []string { return one(userAgent(ev)) })
 	distinct("DistinctEstUAs", s.DistinctEstUAs, established(userAgent))

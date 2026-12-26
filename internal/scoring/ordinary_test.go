@@ -101,3 +101,48 @@ func TestProbingScoresAmongAcceptedRequests(t *testing.T) {
 		}
 	}
 }
+
+// Visitors may have the fingerprint of an attacker, who may have chosen it.
+func TestVisitorsWithTheFingerprintOfAnAttacker(t *testing.T) {
+	th := DefaultSettings().Thresholds
+	attack := func(s *sim, ip string) (last Result) {
+		for i := range 40 {
+			ev := req(client(ip, "same"), "POST", "/api/search", "", fuzzPayloads[i%len(fuzzPayloads)]+fmt.Sprint("v", i), 400)
+			ev.Decoy = i == 0
+			last = s.step(ev, 300*time.Millisecond)
+		}
+		return last
+	}
+	visit := func(s *sim, ip, path string) Result {
+		return s.step(req(client(ip, "same"), "GET", path, "", "", 200), 100*time.Millisecond)
+	}
+	s := newSim(t)
+	if r := attack(s, "203.0.113.80"); r.Score < th.Tarpit {
+		t.Errorf("the attacker scores %.1f", r.Score)
+	}
+	// Alone on the site with the attacker, a visitor can still pass a challenge.
+	if r := visit(s, "198.51.100.1", "/"); r.Score >= th.Tarpit || !hasReason(r, "shared_fingerprint_safeguard") {
+		t.Errorf("a visitor scores %.1f: %+v", r.Score, r.Reasons)
+	}
+	// An address of the attacker that does the same is not spared.
+	bad := req(client("203.0.113.81", "same"), "POST", "/api/search", "", fuzzPayloads[0], 400)
+	s.step(bad, 100*time.Millisecond)
+	if r := s.step(bad, 100*time.Millisecond); r.Score < th.Tarpit {
+		t.Errorf("another address of the attacker scores %.1f", r.Score)
+	}
+
+	// With more visitors it is plain that the fingerprint says nothing.
+	s = newSim(t)
+	for i := range 5 {
+		visit(s, fmt.Sprintf("198.51.100.%d", 10+i), "/")
+	}
+	attack(s, "203.0.113.80")
+	for i := range 5 {
+		if r := visit(s, fmt.Sprintf("198.51.100.%d", 10+i), "/about"); r.Score >= th.Challenge {
+			t.Errorf("visitor %d of several scores %.1f: %+v", i, r.Score, r.Reasons)
+		}
+	}
+	if r := s.step(req(client("203.0.113.80", "same"), "GET", "/", "", "", 200), 100*time.Millisecond); r.Score < th.Challenge {
+		t.Errorf("the attacker among visitors scores %.1f", r.Score)
+	}
+}

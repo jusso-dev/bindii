@@ -238,6 +238,7 @@ type Window struct {
 	sigs      distinctWindow
 	queryKeys distinctWindow
 	ips       distinctWindow
+	badIPs    distinctWindow // those with a rejected request or a decoy hit; correlation keys only
 	sessions  distinctWindow // established sessions only (see Event.SessionEstablished)
 	allSess   distinctWindow // every session key, for the churn guard
 	uas       distinctWindow
@@ -275,6 +276,7 @@ type Summary struct {
 	DistinctSigs   int
 	DistinctQKeys  int
 	DistinctIPs    int
+	DistinctBadIPs int // see Window.badIPs
 	DistinctSess   int // distinct established sessions
 	DistinctUAs    int
 	DistinctEstUAs int // user agents seen with established sessions
@@ -339,7 +341,7 @@ func (w *Window) bucket(b []Bucket, slot int64) *Bucket {
 
 // observe folds an event into the window. methodCode and ctHash are small
 // hashes used for switching detection.
-func (w *Window) observe(ev *Event, now int64, seed maphash.Seed) {
+func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, fingerprint bool) {
 	w.decay(now)
 	if w.FirstSeen == 0 {
 		w.FirstSeen = now
@@ -390,7 +392,11 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed) {
 	}
 	if ev.Client.IP.IsValid() {
 		b := ev.Client.IP.As16()
-		w.ips.add(maphash.Bytes(seed, b[:]), gen)
+		h := maphash.Bytes(seed, b[:])
+		w.ips.add(h, gen)
+		if fingerprint && (rejected || ev.Decoy) {
+			w.badIPs.add(h, gen)
+		}
 	}
 	if ev.SessionKey != "" {
 		h := maphash.String(seed, ev.SessionKey)
@@ -500,6 +506,7 @@ func (w *Window) summary(k Key, now int64) Summary {
 	s.DistinctSigs = w.sigs.count(gen)
 	s.DistinctQKeys = w.queryKeys.count(gen)
 	s.DistinctIPs = w.ips.count(gen)
+	s.DistinctBadIPs = w.badIPs.count(gen)
 	s.DistinctSess = w.sessions.count(gen)
 	s.DistinctUAs = w.uas.count(gen)
 	s.DistinctEstUAs = w.estUAs.count(gen)
@@ -663,7 +670,7 @@ func (s *MemStore) Observe(ev *Event, keys []Key) {
 			sh.m[k] = el
 		}
 		w := &el.Value.(*entry).w
-		w.observe(ev, now, s.seed)
+		w.observe(ev, now, s.seed, k.Kind == KeyCorrelation)
 		if k.Kind == KeyIP {
 			ipSessions = w.allSess.count(w.allSess.gen) // this event's session is in it, if it has one
 		}

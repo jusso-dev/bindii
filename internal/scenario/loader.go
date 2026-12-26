@@ -214,6 +214,9 @@ func (l *Loader) Load() LoadReport {
 						s.scope = k
 					}
 				}
+				if ov.Decision.Others != "" {
+					s.Decision.Others = ov.Decision.Others
+				}
 			}
 			if ov.Disabled {
 				s.Disabled = true

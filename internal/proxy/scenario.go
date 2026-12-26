@@ -83,7 +83,7 @@ func LoaderOptionsFromConfig(c *config.Config, log *slog.Logger) scenario.Loader
 	for name, o := range sc.Overrides {
 		ov := scenario.Override{Disabled: o.Disabled}
 		if o.Decision != nil {
-			ov.Decision = &scenario.DecisionDef{Action: o.Decision.Action, Duration: scenario.Duration(o.Decision.Duration.D()), Scope: o.Decision.Scope}
+			ov.Decision = &scenario.DecisionDef{Action: o.Decision.Action, Duration: scenario.Duration(o.Decision.Duration.D()), Scope: o.Decision.Scope, Others: o.Decision.Others}
 		}
 		ovs[name] = ov
 	}

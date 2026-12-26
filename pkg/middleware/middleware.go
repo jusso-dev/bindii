@@ -149,6 +149,7 @@ func New(opts Options) (*Bindii, error) {
 	// list is the built-in default, the API-shaped decoys are dropped.
 	decep.SetDecoyFilter(embeddedDecoyFilter)
 	decep.FeedScoring(b.score)
+	decep.UseIdentity(ident)
 	// Embedded mode keeps rollout state in memory: the embedding process
 	// may not own a writable state directory.
 	gate, err := proxy.NewRolloutGate(b.prov.Current().Config(), b.engine, proxy.GateOptions{Secret: ident.Secret}, log)

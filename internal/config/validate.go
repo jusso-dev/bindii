@@ -504,6 +504,11 @@ func validateScenarios(c *Config, add func(path, format string, args ...any)) {
 			default:
 				add(p+".decision.scope", "must be one of ip, correlation, session, prefix (got %q)", ov.Decision.Scope)
 			}
+			switch ov.Decision.Others {
+			case "", "none", "challenge", "tarpit", "block":
+			default:
+				add(p+".decision.others", "must be one of none, challenge, tarpit, block (got %q)", ov.Decision.Others)
+			}
 			if ov.Decision.Duration.D() < 0 {
 				add(p+".decision.duration", "must not be negative")
 			}

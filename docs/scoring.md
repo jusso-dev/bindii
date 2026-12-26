@@ -79,6 +79,10 @@ A session is **established** once the application has accepted it, meaning it dr
 
 Session windows are not created for an IP that already carries 64 distinct sessions in the short window, so one client churning session tokens cannot flush other clients' history from the store.
 
+### Fingerprints that visitors have too
+
+A correlation key is an actor key: what one address does with it counts for the next, which is how a client that rotates its address is caught. A visitor may have the same fingerprint, though. An address that has had nothing rejected and has hit no decoy in the last minute scores below the tarpit threshold from its correlation key (reason `shared_fingerprint_safeguard`), so it can be challenged at most. If at least two addresses with the key have done nothing wrong, and more than those that have, the key counts as an aggregate key, and `cross_ip` is disabled for it.
+
 ### Common fingerprints
 
 Scores on a `common` correlation key (identity issue #3: more than 50 distinct IPs in 10 minutes) are discounted to a quarter, and `cross_ip` is disabled for them.

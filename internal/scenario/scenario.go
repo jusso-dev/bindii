@@ -93,7 +93,14 @@ type DecisionDef struct {
 	Action   string   `yaml:"action"`
 	Duration Duration `yaml:"duration"`
 	Scope    string   `yaml:"scope"`
+	// Others is the action for the addresses that have the correlation key
+	// but took no part in what the scenario matched, which are decided on by
+	// address then. Without it all get the same.
+	Others string `yaml:"others"`
 }
+
+// othersNone leaves the other addresses alone.
+const othersNone = "none"
 
 // Decision scopes.
 var scopes = map[string]scoring.KeyKind{
@@ -409,6 +416,18 @@ func compileNode(file string, n *yaml.Node) (*Scenario, Errors) {
 	if s.scope, ok = scopes[scope]; !ok {
 		add("decision.scope", "must be one of ip, correlation, session, prefix (got %q)", scope)
 	}
+	switch def.Decision.Others {
+	case "":
+	case othersNone, "challenge", "tarpit", "block":
+		if s.scope != scoring.KeyCorrelation {
+			add("decision.others", "requires scope correlation")
+		}
+		if actionRank[def.Decision.Others] > actionRank[def.Decision.Action] {
+			add("decision.others", "must not be stronger than the action")
+		}
+	default:
+		add("decision.others", "must be one of none, challenge, tarpit, block (got %q)", def.Decision.Others)
+	}
 	if d := time.Duration(def.ReentryGuard); d < 0 || d > MaxDuration {
 		add("reentry_guard", "must be at most %s", MaxDuration)
 	}
@@ -441,6 +460,20 @@ func fieldList() string {
 
 // Action returns the decision action name.
 func (s *Scenario) Action() string { return s.action }
+
+// Others returns the action for addresses that have the correlation key but
+// took no part, or "" if the decision is the same for all. An override may
+// have changed the scope or the action.
+func (s *Scenario) Others() string {
+	switch o := s.Decision.Others; {
+	case o == "" || s.scope != scoring.KeyCorrelation:
+		return ""
+	case actionRank[o] > actionRank[s.action]:
+		return s.action
+	default:
+		return o
+	}
+}
 
 // Scope returns the decision scope.
 func (s *Scenario) Scope() scoring.KeyKind { return s.scope }

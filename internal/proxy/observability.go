@@ -644,6 +644,9 @@ func (o *ObservabilityService) Matched(m scenario.Match) {
 		o.camp.Observe(who, m.Scenario, m.ASN, m.JA4, "")
 		if createsDecision(m) {
 			o.fingerprints.put(campaignClient(scope, m.Key.Val), m.Scenario)
+			for _, a := range m.From {
+				o.fingerprints.put(campaignClient(decision.ScopeIP, a.String()), m.Scenario)
+			}
 		}
 	}
 	if m.Action != "log" || o.dlog == nil {

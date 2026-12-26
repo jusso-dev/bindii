@@ -17,4 +17,5 @@ decision:
   action: tarpit
   duration: 1h
   scope: correlation
+  others: challenge
 reentry_guard: 30m

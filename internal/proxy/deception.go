@@ -42,6 +42,9 @@ type DeceptionService struct {
 	probe       int    // the latest probe; results of earlier ones are dropped
 	// sessionKey hashes the request's session token (set by FeedScoring).
 	sessionKey func(*RequestContext) string
+	// shared reports whether visitors who had no part in what the given
+	// addresses did have the same fingerprint (set by UseIdentity).
+	shared func(key string, took []netip.Addr) bool
 	// onAbort receives tarpit early disconnects (fed into scoring).
 	onAbort func(deception.Hit)
 	Svc     *deception.Service
@@ -375,18 +378,25 @@ func (d *DeceptionService) onHit(h deception.Hit) {
 		return
 	}
 	exp := h.Time.Add(h.Duration)
+	var from []netip.Addr
+	for _, k := range h.Keys {
+		if a, err := netip.ParseAddr(k.Val); err == nil && k.Kind == scoring.KeyIP {
+			from = append(from, a)
+		}
+	}
 	for _, k := range h.Keys {
 		switch k.Kind {
 		case scoring.KeyIP:
 			d.Decisions().Put(DecisionRecord{Key: k, Action: kind, Reason: string(h.Kind), Scenario: "bindii/decoy-hit", Origin: "decoy", Expires: exp, Shadow: h.Shadow})
 		case scoring.KeyCorrelation:
-			// A fingerprint can be imitated, and on a quiet site a popular
-			// one may not be flagged common yet, so decisions on the
-			// correlation key alone are capped at a short tarpit.
-			ck, cexp := kind, exp
-			if ck > ActionTarpit {
-				ck = ActionTarpit
+			// A fingerprint can be imitated, and one that several visitors
+			// have is not common yet. Other addresses that have it are asked
+			// to pass a challenge, for a short time, and not even that if
+			// some are known to visit.
+			if d.shared != nil && d.shared(k.Val, from) {
+				continue
 			}
+			ck, cexp := min(kind, ActionChallenge), exp
 			if lim := h.Time.Add(correlationDecisionMax); cexp.After(lim) {
 				cexp = lim
 			}
@@ -395,8 +405,10 @@ func (d *DeceptionService) onHit(h deception.Hit) {
 	}
 }
 
-// Matched implements MatchSink: scenario matches become decisions. The
-// decision is added synchronously, on the scenario worker, after the
+// Matched implements MatchSink: scenario matches become decisions. If the
+// scenario tells the addresses that took part from others with the same
+// fingerprint, the former are decided on one by one, and the latter get the
+// milder action, or none if some are known to visit. A decision is added synchronously, on the scenario worker, after the
 // observability sink (prepended) has seen the match; its campaign
 // accounting relies on that order to count each match once.
 func (d *DeceptionService) Matched(m scenario.Match) {
@@ -404,19 +416,14 @@ func (d *DeceptionService) Matched(m scenario.Match) {
 	if !ok || kind == ActionLog || m.Duration <= 0 || m.Key.Val == "" {
 		return
 	}
-	shadow := d.shadow()
-	if g := d.gate.Load(); g != nil {
-		shadow = g.ShadowForKey(m.Key, m.Time)
-	}
-	origin := "scenario"
-	reason := "scenario"
+	origin, reason, staged := "scenario", "scenario", false
 	if m.Origin == "feed" {
 		// Feed scenario matches are feed decisions (evicted first, and the
 		// rollback breaker attributes them to the feed); a feed in staging
 		// records them as shadow decisions.
 		origin = "feed"
-		if f := d.feedShadow.Load(); f != nil && (*f)(m.Source) {
-			shadow = true
+		if f := d.feedShadow.Load(); f != nil {
+			staged = (*f)(m.Source)
 		}
 		// The reason names the feed source, so its decisions can be found
 		// by source (removal, start-up sweep).
@@ -426,7 +433,23 @@ func (d *DeceptionService) Matched(m scenario.Match) {
 			}
 		}
 	}
-	d.Decisions().Put(DecisionRecord{Key: m.Key, Action: kind, Reason: reason, Scenario: m.Scenario, Origin: origin, Expires: m.Time.Add(m.Duration), Shadow: shadow})
+	decide := func(k scoring.Key, kind ActionKind) {
+		shadow := d.shadow()
+		if g := d.gate.Load(); g != nil {
+			shadow = g.ShadowForKey(k, m.Time)
+		}
+		d.Decisions().Put(DecisionRecord{Key: k, Action: kind, Reason: reason, Scenario: m.Scenario, Origin: origin, Expires: m.Time.Add(m.Duration), Shadow: shadow || staged})
+	}
+	if m.Others == "" {
+		decide(m.Key, kind)
+		return
+	}
+	for _, a := range m.From {
+		decide(scoring.Key{Kind: scoring.KeyIP, Val: a.String()}, kind)
+	}
+	if others, ok := ParseActionKind(m.Others); ok && others > ActionLog && (d.shared == nil || !d.shared(m.Key.Val, m.From)) {
+		decide(m.Key, others)
+	}
 }
 
 // SetChallenger enables the challenge page.
@@ -708,6 +731,10 @@ func (d *DeceptionService) registerMetrics() {
 		})
 	})
 }
+
+// UseIdentity lets decisions on a fingerprint spare the visitors who have it
+// too. Call it before serving.
+func (d *DeceptionService) UseIdentity(s *IdentityService) { d.shared = s.SharedWithOthers }
 
 // FeedScoring sends tarpit early disconnects to the scoring engine as
 // synthetic events (status 499, "client closed request"), so an agent that

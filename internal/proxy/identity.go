@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"sync"
@@ -27,6 +28,7 @@ type IdentityService struct {
 	stop     chan struct{}
 	once     sync.Once
 	wg       sync.WaitGroup
+	corr     *identity.Correlator
 }
 
 // IdentityOptions adjust how the identity service obtains its correlation
@@ -83,6 +85,7 @@ func NewIdentityServiceWith(cfg *config.Config, log *slog.Logger, o IdentityOpti
 		Secret:   secret,
 		Resolver: identity.NewResolver(opts, enricher, correlator),
 		enricher: enricher,
+		corr:     correlator,
 		stop:     make(chan struct{}),
 	}
 	s.wg.Add(1)
@@ -114,6 +117,18 @@ func (s *IdentityService) Apply(cfg *config.Config) {
 		s.Resolver.Apply(opts)
 	}
 	s.enricher.Refresh()
+}
+
+// SharedWithOthers reports that a fingerprint is in use by visitors who had no
+// part in what the given addresses did: at least two, and more than those.
+// They would suffer from a decision on the fingerprint.
+func (s *IdentityService) SharedWithOthers(key string, took []netip.Addr) bool {
+	nets := map[netip.Prefix]struct{}{}
+	for _, a := range took {
+		nets[identity.HostNet(a)] = struct{}{}
+	}
+	others := s.corr.Addresses(key) - len(nets)
+	return others >= 2 && others > len(nets)
 }
 
 // Func returns the resolver as an engine Resolver.

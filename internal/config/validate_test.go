@@ -109,6 +109,7 @@ func TestValidationLimits(t *testing.T) {
 		{path: "scenarios.overrides", good: []string{"{a: {disabled: true}, b: {decision: {action: log, scope: prefix, duration: 0s}}}"}},
 		{path: "scenarios.overrides", bad: []string{"{a: {decision: {action: ban}}}"}, at: "scenarios.overrides.a.decision.action"},
 		{path: "scenarios.overrides", bad: []string{"{a: {decision: {scope: asn}}}"}, at: "scenarios.overrides.a.decision.scope"},
+		{path: "scenarios.overrides", good: []string{"{a: {decision: {others: none}}}"}, bad: []string{"{a: {decision: {others: log}}}"}, at: "scenarios.overrides.a.decision.others"},
 		{path: "scenarios.overrides", bad: []string{"{a: {decision: {duration: -1s}}}"}, at: "scenarios.overrides.a.decision.duration"},
 
 		{path: "deception.decoys", good: []string{"[]", "[{path: /a, match: prefix, response: listing}, {path: /a, match: exact, response: dotenv}]"}},

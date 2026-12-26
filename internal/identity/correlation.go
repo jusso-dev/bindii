@@ -163,6 +163,12 @@ func (c *Correlator) ObserveInputs(key string, inputs string, ip netip.Addr) boo
 	return c.tracker.stickyCommon(inputs, common)
 }
 
+// Addresses returns how many addresses had the key within the window, with
+// those of one public IPv6 /64 counted as one.
+func (c *Correlator) Addresses(key string) int {
+	return c.tracker.count(key, c.now().Add(-c.window))
+}
+
 // distinctTracker counts distinct IPs per key within a sliding window,
 // bounded in both keys and IPs per key.
 type distinctTracker struct {
@@ -246,6 +252,19 @@ func (t *distinctTracker) observe(key string, ip netip.Addr, now time.Time, wind
 		}
 	}
 	return len(s.seen)
+}
+
+func (t *distinctTracker) count(key string, since time.Time) (n int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if s := t.keys[key]; s != nil {
+		for _, at := range s.seen {
+			if at >= since.UnixNano() {
+				n++
+			}
+		}
+	}
+	return n
 }
 
 // evict frees space in a batch so the cost is amortised across many new

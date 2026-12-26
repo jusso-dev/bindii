@@ -24,6 +24,7 @@ decision:
   action: tarpit       # log | challenge | tarpit | block
   duration: 30m
   scope: correlation   # ip | correlation | session | prefix
+  others: challenge    # for addresses with this fingerprint that took no part: none | challenge | tarpit | block
 reentry_guard: 5m      # do not re-fire for the same group within this period
 ```
 
@@ -68,6 +69,14 @@ min_spread: 8        # from at least 8 addresses that each brought a new one
 ```
 
 `groupby`, `distinct` and `spread` take a plain event field such as `evt.Client.IP`, `evt.Client.CorrelationKey`, `evt.SessionKey`, `evt.Path` or `evt.PayloadSig`, so group keys stay bounded. `groupby` defaults to `evt.Client.IP`.
+
+### Decisions on a fingerprint
+
+A correlation key is a fingerprint, not an identity. Behind a proxy that ends TLS it is little more than the browser, its version and its language, and until more than 50 addresses use it within ten minutes it does not count as common. Whoever has the same browser as an attacker, who may have chosen it for that reason, would suffer from a decision on the key.
+
+`others` tells the two apart. The addresses that took part in what the scenario matched (at most the latest 64) each get a decision with `action`. Other addresses with the same key get `others`, for the same time: `challenge` lets a person's browser through after a second, and stops a script that comes back from another address. If at least two other addresses, and more than took part, used the key within `identity.correlation.common_window`, it is plain that visitors have it, and they are left alone. Without `others`, every address with the key gets the same `action`.
+
+An address that takes part while `reentry_guard` keeps the scenario from repeating itself still gets its decision. All bundled scenarios with scope `correlation` have `others: challenge`; set `scenarios.overrides.<name>.decision.others: tarpit` to hold every address with the key.
 
 ## Expressions
 
@@ -193,4 +202,4 @@ Three of them ask whether a client learns from the errors it gets: `agentic-prob
 | `decoy-hit` | trigger, IP | Any request to a decoy route (issue #6) | None by construction, provided decoys never overlap real content | Decoy configuration in issue #6 |
 | `scanner-user-agent` | trigger, IP, log only | Publicly documented default user agents of scanners and agent frameworks (sqlmap, nikto, nuclei, ffuf and similar) | Authorised scans; trivially evaded, so a weak signal only | Leave as log |
 
-Decisions use the scope that follows the attacker best: correlation keys for behaviour that survives IP rotation, and IPs for reconnaissance that is cheap to repeat.
+Decisions use the scope that follows the attacker best: correlation keys for behaviour that survives IP rotation, with a challenge for addresses that took no part, and IPs for reconnaissance that is cheap to repeat.

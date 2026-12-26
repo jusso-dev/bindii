@@ -362,9 +362,66 @@ func TestRotatingAddressesAreOneAttacker(t *testing.T) {
 			if v.srv.scen.Engine.Stats().Matches == 0 {
 				t.Error("no scenario matched")
 			}
-			if body, err := v.get("203.0.99.9", "python-httpx/0.27.0", "/", 300*time.Millisecond); err == nil {
+			if body, err := v.get("203.0.99.9", "python-httpx/0.27.0", "/", 300*time.Millisecond); err == nil && !strings.Contains(body, "Checking your browser") {
 				t.Errorf("a new address of the attacker is served %q", body)
 			}
 		})
+	}
+}
+
+// An attacker may well use the same browser as the visitors of a site, or
+// say so. What it does must not be held against them.
+func TestAttackerWithTheBrowserOfVisitors(t *testing.T) {
+	for name, attack := range map[string]func(v *visitors){
+		"decoy": func(v *visitors) { _, _ = v.get("203.0.200.1", firefox, "/.env", 300*time.Millisecond) },
+		"probing": func(v *visitors) {
+			for i := range 20 {
+				_, _ = v.send("203.0.200.1", firefox, http.MethodPost, "/api/search", fmt.Sprintf(`{"q":"%s' OR %c"}`, strings.Fields("a union null admin sleep")[i%5], 'a'+i), 300*time.Millisecond)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			v := newVisitors(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/search":
+					w.WriteHeader(http.StatusBadRequest)
+				case "/":
+					_, _ = io.WriteString(w, "home")
+				default:
+					http.NotFound(w, r)
+				}
+			})
+			visit := func(when string) {
+				t.Helper()
+				for i := range 6 {
+					if b, err := v.get(fmt.Sprintf("203.0.%d.3", i), firefox, "/", 5*time.Second); err != nil || b != "home" {
+						t.Errorf("visitor %d %s: %.40q, %v", i, when, b, err)
+						return
+					}
+				}
+			}
+			visit("before")
+			attack(v)
+			time.Sleep(300 * time.Millisecond) // decisions are made in the background
+			visit("after")
+			if b, err := v.get("203.0.200.1", firefox, "/", 300*time.Millisecond); err == nil && b == "home" {
+				t.Error("the attacker is served")
+			}
+		})
+	}
+}
+
+// On a quiet site nobody can tell whether the next address with the same
+// fingerprint is the attacker again. It is asked to pass the challenge, which
+// a browser does by itself, and is not held in the tarpit.
+func TestVisitorAfterAnAttackerWithTheSameBrowser(t *testing.T) {
+	v := newVisitors(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "home") })
+	_, _ = v.get("203.0.200.1", firefox, "/.env", 300*time.Millisecond)
+	if b, err := v.get("203.0.1.3", firefox, "/", 5*time.Second); err != nil || !strings.Contains(b, "Checking your browser") {
+		t.Errorf("the next visitor gets %.60q, %v", b, err)
+	}
+	if b, err := v.get("203.0.200.1", firefox, "/", 300*time.Millisecond); err == nil {
+		t.Errorf("the attacker gets %.60q", b)
 	}
 }
