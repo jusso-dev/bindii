@@ -32,6 +32,8 @@ feeds:
 
 `bindii feeds list` shows each source's version, phase, previous versions, last check and last error.
 
+The URL of a private feed may hold what lets one read it: a user and password (`https://user:password@feeds.example.org/index.json`), an unguessable path or a token in the query. Errors, logs and alerts name only the host. A user and password are sent to that host only, for the index and the bundles.
+
 ## What a feed can do
 
 | Content | Effect |

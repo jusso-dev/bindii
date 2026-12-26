@@ -296,7 +296,7 @@ func newUpdater(t *testing.T, srv *httptest.Server, k keypair, staged bool) (*Up
 	sink := &recSink{}
 	src := Source{Name: "community", URL: srv.URL + "/index.json", Trusted: []PublicKey{k.pub}, Scenarios: true}
 	u := NewUpdater(t.TempDir(), Settings{PollInterval: time.Minute, Limits: DefaultLimits(), Staged: staged, StagingPeriod: time.Hour}, []Source{src}, sink, nil)
-	u.client = srv.Client()
+	u.client.Transport = srv.Client().Transport
 	u.now = func() time.Time { return base.Add(time.Hour) }
 	return u, sink
 }

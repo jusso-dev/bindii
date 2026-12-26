@@ -111,6 +111,7 @@ func NewUpdater(root string, s Settings, sources []Source, sink Sink, log *slog.
 			if len(via) >= 5 {
 				return errors.New("too many redirects")
 			}
+			r.Header.Del("Referer") // the address may be private
 			return nil
 		}}}
 	u.Apply(s, sources)
@@ -1016,7 +1017,7 @@ func (u *Updater) ActiveSources() map[string]SourceState {
 // the given validators; it returns the response's validators.
 func (u *Updater) get(ctx context.Context, target *url.URL, limit int64, cond bool, etag, lastMod string) ([]byte, string, string, error) {
 	if target.Scheme != "https" {
-		return nil, "", "", fmt.Errorf("feed URL %q is not https", target.Redacted())
+		return nil, "", "", fmt.Errorf("%s is not https", address(target))
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), http.NoBody)
 	if err != nil {
@@ -1034,6 +1035,9 @@ func (u *Updater) get(ctx context.Context, target *url.URL, limit int64, cond bo
 	}
 	resp, err := u.client.Do(req)
 	if err != nil {
+		if ue := (*url.Error)(nil); errors.As(err, &ue) {
+			err = fmt.Errorf("%s: %w", address(target), ue.Err) // without the whole URL
+		}
 		return nil, "", "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -1041,17 +1045,17 @@ func (u *Updater) get(ctx context.Context, target *url.URL, limit int64, cond bo
 		return nil, etag, lastMod, ErrNotModified
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, "", "", fmt.Errorf("GET %s: %s", target.Redacted(), resp.Status)
+		return nil, "", "", fmt.Errorf("%s answered %s", address(target), resp.Status)
 	}
 	if resp.ContentLength > limit {
-		return nil, "", "", fmt.Errorf("GET %s: %d bytes exceeds the limit", target.Redacted(), resp.ContentLength)
+		return nil, "", "", fmt.Errorf("%s: %d bytes exceed the limit", address(target), resp.ContentLength)
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return nil, "", "", err
 	}
 	if int64(len(b)) > limit {
-		return nil, "", "", fmt.Errorf("GET %s exceeds %d bytes", target.Redacted(), limit)
+		return nil, "", "", fmt.Errorf("%s: more than %d bytes", address(target), limit)
 	}
 	return b, resp.Header.Get("ETag"), resp.Header.Get("Last-Modified"), nil
 }
@@ -1104,7 +1108,7 @@ func (u *Updater) fromIndex(ctx context.Context, src Source, s Settings, st Sour
 		}
 		sum := sha256.Sum256(data)
 		if hex.EncodeToString(sum[:]) != r.SHA256 {
-			return nil, fmt.Errorf("bundle %s does not match the index hash", target.Redacted())
+			return nil, fmt.Errorf("what %s sent does not match the index hash", address(target))
 		}
 		return Open(bytes.NewReader(data), u.verifyOptions(src, s))
 	}
@@ -1130,7 +1134,7 @@ func (u *Updater) fromIndex(ctx context.Context, src Source, s Settings, st Sour
 	}
 	b, err := fetch(ix.Full)
 	if err != nil {
-		return nil, indexInfo{}, err
+		return nil, indexInfo{}, fmt.Errorf("bundle %s: %w", ix.Latest, err)
 	}
 	if b.Manifest.Version != ix.Latest {
 		return nil, indexInfo{}, fmt.Errorf("full bundle is version %s, index says %s", b.Manifest.Version, ix.Latest)

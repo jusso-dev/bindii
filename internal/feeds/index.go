@@ -100,18 +100,23 @@ func SignIndex(ix *Index, sign func([]byte) (*Signature, error)) error {
 }
 
 // resolveRef resolves a bundle URL against the index URL and requires
-// HTTPS for remote sources.
+// HTTPS for remote sources. The index must not name credentials; a user and
+// password that the operator gave for the feed are used for its own host.
 func resolveRef(base *url.URL, ref string) (*url.URL, error) {
 	u, err := url.Parse(ref)
 	if err != nil {
-		return nil, fmt.Errorf("invalid bundle URL %q", ref)
-	}
-	u = base.ResolveReference(u)
-	if u.Scheme != "https" {
-		return nil, fmt.Errorf("bundle URL %q is not https", u.Redacted())
+		return nil, errors.New("invalid bundle URL in the index")
 	}
 	if u.User != nil || strings.ContainsAny(u.Host, "@") {
 		return nil, errors.New("bundle URLs must not carry credentials")
 	}
+	u = base.ResolveReference(u)
+	if u.Scheme != "https" {
+		return nil, fmt.Errorf("the bundle is at %s, which is not https", address(u))
+	}
 	return u, nil
 }
+
+// address names a URL in an error. The rest of a private feed's URL may be
+// what lets one read it, and errors go to logs and, as alerts, elsewhere.
+func address(u *url.URL) string { return u.Scheme + "://" + u.Host }
