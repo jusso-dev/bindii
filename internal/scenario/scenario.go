@@ -117,6 +117,7 @@ var groupFields = map[string]func(*Evt) string{
 	"evt.PayloadSig":            func(e *Evt) string { return itoa(e.PayloadSig) },
 	"evt.ContentType":           func(e *Evt) string { return e.ContentType },
 	"evt.Encoding":              func(e *Evt) string { return e.Encoding },
+	"evt.Evasion":               func(e *Evt) string { return e.Evasion },
 	"evt.MatchedRule":           func(e *Evt) string { return e.MatchedRule },
 	"evt.IDValue":               func(e *Evt) string { return itoa(e.IDValue) },
 }

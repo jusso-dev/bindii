@@ -195,6 +195,40 @@ func TestChallengedPageIsNotProbing(t *testing.T) {
 	}
 }
 
+// Links and forms are full of values that nobody wrote by hand: the click
+// identifiers of advertisements, the codes of a sign-in at another site,
+// addresses within addresses, and the boundaries and markup of what is
+// posted. An editor who comes from an advertisement, signs in, uploads a
+// picture and writes is not trying encodings.
+func TestOrdinaryValuesAreNotEncodingTricks(t *testing.T) {
+	v := newVisitors(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "app") })
+	get := func(path string) {
+		t.Helper()
+		if _, err := v.get("203.0.113.7", firefox, path, 5*time.Second); err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+	}
+	post := func(path, body string) {
+		t.Helper()
+		if _, err := v.send("203.0.113.7", firefox, http.MethodPost, path, body, 5*time.Second); err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+	}
+	get("/?gclid=Cj0KCQiAoOLKBhDaARIsAHgDpJw8RzTkXvQeFbNmYcZsLdWiJhGoPuBtSaMnVrCxKyEq1UwAaAnZ0EALw_wcB")
+	get("/pricing?fbclid=IwAR0aBdEfGhXyZwQrStLmNoPkJiHgFeDcBa9876zYxWvUtSrQpOnMlKjIhGf&utm_campaign=Spring%20sale")
+	get("/login?next=%2Feditor%3Fdraft%3D12%26ref%3D%252Fpricing")
+	get("/oauth/callback?code=4%2F0AfJohXmQwErTyUiOpAsDfGhJkLzXcVbNm_aBcDeFgHiJ&state=xYzAbCdEfGhQ")
+	post("/upload", "------WebKitFormBoundary7MA4YWxkTrZu0gWa\r\nContent-Disposition: form-data; name=\"file\"; filename=\"cat.png\"\r\n\r\nPNG\r\n------WebKitFormBoundary7MA4YWxkTrZu0gWa--\r\n")
+	for _, text := range []string{
+		`<!-- wp:paragraph --><p>Fish &amp; chips -- the classic</p><!-- /wp:paragraph -->`,
+		`<p>a &lt; b</p>`, `caf\u00e9 \u0026 bar`, `it\u0027s \u003cb\u003enew\u003c/b\u003e`, `<style>.a{--main-colour:red}</style> 100%25 &gt; 50%25`,
+		`<img src=\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk\"> &quot;hi&quot;`,
+	} {
+		post("/api/drafts/12", `{"content":"`+text+`"}`)
+	}
+	v.check("203.0.113.7", firefox, "/editor?draft=12", "app")
+}
+
 // An application may have an API at the paths where MCP servers and language
 // models are found. Its clients get errors like those of any other API.
 func TestClientsOfAnAPIAreNotLookingForOne(t *testing.T) {

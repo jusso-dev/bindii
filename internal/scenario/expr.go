@@ -69,6 +69,7 @@ type Evt struct {
 	Decoy          bool
 	Rejected       bool   // see scoring.Event.Rejected
 	Encoding       string // comma-separated encoding indicators
+	Evasion        string // those of them that are tricks
 	ContentType    string
 	IsAsset        bool
 	BrowserLike    bool
@@ -342,7 +343,7 @@ func FromEvent(ev *scoring.Event, score float64, payloadChanged bool) Evt {
 		QueryKeys: ev.QueryKeys, Status: ev.Status, RespBytes: int(ev.RespBytes), PayloadSig: int(ev.PayloadSig),
 		PayloadChanged: payloadChanged, SessionKey: ev.SessionKey, MatchedRule: ev.MatchedRule, Decoy: ev.Decoy, Rejected: ev.Rejected(),
 		IDValue:  int(ev.IDValue),
-		Encoding: ev.Encoding.String(), ContentType: ev.ContentType, IsAsset: ev.IsAsset, BrowserLike: ev.BrowserLike,
+		Encoding: ev.Encoding.String(), Evasion: ev.Encoding.Evasion().String(), ContentType: ev.ContentType, IsAsset: ev.IsAsset, BrowserLike: ev.BrowserLike,
 		Score: score,
 		Client: Client{
 			JA4: c.JA4, H2Fingerprint: c.H2Fingerprint, HeaderFP: c.HeaderFP, UserAgent: tr(c.UserAgent),

@@ -167,14 +167,20 @@ type EncodingFlags uint16
 const (
 	EncPercent    EncodingFlags = 1 << iota // %xx escapes
 	EncDouble                               // %25xx double encoding
-	EncUnicode                              // %uXXXX or \uXXXX escapes
+	EncUnicode                              // %uXXXX, or \uXXXX for what needs no escape
 	EncCaseToggle                           // aLtErNaTiNg case within a word
-	EncComment                              // /**/ or -- comment insertion
+	EncComment                              // /**/ or a trailing --, as in SQL
 	EncTraversal                            // ../ ..;/ %2e%2e and similar
 	EncNullByte                             // %00
 	EncHTMLEntity                           // &#x..; or &lt;
 	EncBase64Blob                           // long base64-like values
 )
+
+// Evasion returns the flags for tricks: ways to write a payload that
+// ordinary requests hardly ever have, unlike percent escapes and base64.
+func (f EncodingFlags) Evasion() EncodingFlags {
+	return f & (EncDouble | EncUnicode | EncCaseToggle | EncComment | EncHTMLEntity)
+}
 
 // String lists the set flags.
 func (f EncodingFlags) String() string {
@@ -435,13 +441,13 @@ func textIndicators(raw string) EncodingFlags {
 	if strings.Contains(lower, "%") && hasPercentEscape(lower) {
 		f |= EncPercent
 	}
-	if strings.Contains(lower, "%25") {
+	if hasDoubleEscape(lower) {
 		f |= EncDouble
 	}
-	if strings.Contains(lower, "%u") && hasUnicodePercent(lower) || strings.Contains(lower, `\u00`) {
+	if strings.Contains(lower, "%u") && hasUnicodePercent(lower) || hasNeedlessEscape(lower) {
 		f |= EncUnicode
 	}
-	if strings.Contains(lower, "/**/") || strings.Contains(lower, "--") || strings.Contains(lower, "%2f%2a") {
+	if hasInlineComment(lower) || hasTrailingComment(lower) {
 		f |= EncComment
 	}
 	for _, t := range []string{"../", "..\\", "..;/", "%2e%2e", "..%2f", "%2e./", ".%2e", "%c0%ae", "..%5c"} {
@@ -468,8 +474,83 @@ func textIndicators(raw string) EncodingFlags {
 	return f
 }
 
+// hasDoubleEscape reports an escape that is escaped itself (%2527). A
+// percent sign alone is %25.
+func hasDoubleEscape(s string) bool {
+	for {
+		i := strings.Index(s, "%25")
+		if i < 0 {
+			return false
+		}
+		s = s[i+3:]
+		if len(s) >= 2 && isHex(s[0]) && isHex(s[1]) {
+			return true
+		}
+	}
+}
+
+// hasNeedlessEscape reports a JSON escape (\u0053) of a printable ASCII
+// character that encoders leave alone. Some escape those that matter in
+// HTML, which are not reported.
+func hasNeedlessEscape(s string) bool {
+	for {
+		i := strings.Index(s, `\u00`)
+		if i < 0 {
+			return false
+		}
+		s = s[i+4:]
+		if len(s) < 2 || s[0] < '2' || s[0] > '7' || !isHex(s[1]) {
+			continue
+		}
+		switch s[:2] {
+		case "22", "26", "27", "2b", "3c", "3d", "3e", "60", "7f":
+		default:
+			return true
+		}
+	}
+}
+
+var plainComment = strings.NewReplacer("%2f", "/", "%2a", "*")
+
+// hasInlineComment reports an empty comment, which separates words in SQL
+// without a space (1/**/union), or one that MySQL runs (/*!50000union*/).
+func hasInlineComment(s string) bool {
+	if strings.Contains(s, "%2a") || strings.Contains(s, "%2f") {
+		s = plainComment.Replace(s)
+	}
+	return strings.Contains(s, "/**/") || strings.Contains(s, "/*!")
+}
+
+// hasTrailingComment reports "--" where it cuts off the rest of an SQL
+// statement: after a quote, a bracket, a digit or an escape, and at the end
+// of a value or before a space. Elsewhere it is in slugs, options, style
+// sheets, comments in HTML and the boundaries of forms.
+func hasTrailingComment(s string) bool {
+	for i := 0; ; {
+		j := strings.Index(s[i:], "--")
+		if j < 0 {
+			return false
+		}
+		start := i + j
+		end := start + 2
+		for end < len(s) && s[end] == '-' {
+			end++
+		}
+		i = end
+		if end-start > 2 || end < len(s) && strings.IndexByte(" +%&\"'", s[end]) < 0 {
+			continue
+		}
+		before := strings.TrimRight(s[:start], " +")
+		before = strings.TrimSuffix(before, "%20")
+		if n := len(before); n > 0 && (strings.IndexByte("'\"`);0123456789", before[n-1]) >= 0 || n > 2 && hasPercentEscape(before[n-3:])) {
+			return true
+		}
+	}
+}
+
 // hasHTMLEntity reports a numeric character reference (&#60; or &#x3c;) or
-// one of the five named entities that matter in markup.
+// one of the named entities that matter in markup, other than &amp;, which
+// is also in links that were escaped once too often.
 func hasHTMLEntity(s string) bool {
 	for {
 		i := strings.IndexByte(s, '&')
@@ -478,7 +559,7 @@ func hasHTMLEntity(s string) bool {
 		}
 		s = s[i+1:]
 		if !strings.HasPrefix(s, "#") {
-			for _, n := range []string{"lt;", "gt;", "quot;", "amp;", "apos;"} {
+			for _, n := range []string{"lt;", "gt;", "quot;", "apos;"} {
 				if strings.HasPrefix(s, n) {
 					return true
 				}
@@ -522,40 +603,72 @@ func isHex(c byte) bool { return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' ||
 
 // hasCaseToggle reports a word of five or more letters written in
 // alternating case (for example "SeLeCt" or "uNiOn"), a common
-// filter-evasion mutation: at least three upper-case and three lower-case
-// letters and no run of more than two letters of the same case.
-// camelCase identifiers such as "getUserById" have longer runs.
+// filter-evasion mutation: the case changes with each letter but one, and
+// there are two of each at least. Names such as "getUserById", "GitHub" and
+// "MacOS" change less often. Letters next to a digit, a hyphen or an
+// underscore are no word, nor next to an escaped plus or slash: random tokens,
+// such as the codes and signatures in links, are full of them.
 func hasCaseToggle(s string) bool {
-	word, upper, lower, run, maxRun := 0, 0, 0, 0, 0
-	prevUpper := false
-	check := func() bool {
-		return word >= 5 && upper >= 3 && lower >= 2 && maxRun <= 2
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		isU, isL := c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z'
-		if !isU && !isL {
-			if check() {
-				return true
-			}
-			word, upper, lower, run, maxRun = 0, 0, 0, 0, 0
+	word, upper, changes := 0, 0, 0
+	prevUpper, token := false, false
+	for i := 0; i <= len(s); {
+		n := 0
+		if i < len(s) {
+			n = escapeLen(s[i:])
+		}
+		if n == 3 && s[i+1] == '2' && strings.IndexByte("BbFf", s[i+2]) >= 0 {
+			token = true
+			i += n
 			continue
 		}
-		if word > 0 && isU == prevUpper {
-			run++
-		} else {
-			run = 1
+		if i == len(s) || n > 0 || !isAlnum(s[i]) && s[i] != '-' && s[i] != '_' {
+			if !token && word >= 5 && changes >= word-2 && upper >= 2 && word-upper >= 2 {
+				return true
+			}
+			word, upper, changes, token = 0, 0, 0, false
+			i += max(n, 1)
+			continue
 		}
-		maxRun = max(maxRun, run)
+		c := s[i]
+		i++
+		isU := c >= 'A' && c <= 'Z'
+		if !isU && (c < 'a' || c > 'z') {
+			token = true
+			continue
+		}
+		if word > 0 && isU != prevUpper {
+			changes++
+		}
 		if isU {
 			upper++
-		} else {
-			lower++
 		}
 		prevUpper = isU
 		word++
 	}
-	return check()
+	return false
+}
+
+// escapeLen returns the length of the escaped character that s starts with
+// (%27, %2527, %u0027 or \u0027), or 0.
+func escapeLen(s string) int {
+	hex := func(from, n int) bool { return len(s) >= from+n && isHexRun(s[from:from+n]) }
+	switch {
+	case len(s) < 3 || s[0] != '%' && s[0] != '\\':
+		return 0
+	case (s[1] == 'u' || s[1] == 'U') && hex(2, 4):
+		return 6
+	case s[0] != '%' || !hex(1, 2):
+		return 0
+	}
+	n := 3
+	for s[n-2:n] == "25" && hex(n, 2) {
+		n += 2
+	}
+	return n
+}
+
+func isAlnum(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
 
 // tokens splits text into bounded tokens on common delimiters.

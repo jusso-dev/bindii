@@ -16,21 +16,34 @@ var (
 	oracleHex  = regexp.MustCompile(`^[0-9a-fA-F]{16,}$`)
 	oracleB64  = regexp.MustCompile(`^[A-Za-z0-9_\-+/]{24,}={0,2}$`)
 	oracleInt  = regexp.MustCompile(`^[0-9]+$`)
-	oracleHTML = regexp.MustCompile(`&#[xX]?[0-9a-fA-F]+;|&(lt|gt|quot|amp|apos);`)
+	oracleHTML = regexp.MustCompile(`&#[xX]?[0-9a-fA-F]+;|&(lt|gt|quot|apos);`)
+	// An escaped escape, an escape of a character that needs none, and an
+	// empty comment.
+	oracleDouble   = regexp.MustCompile(`%25[0-9a-fA-F]{2}`)
+	oracleNeedless = regexp.MustCompile(`\\u00([2-7][0-9a-f])`)
+	oracleComment  = regexp.MustCompile(`(/|%2f)(\*|%2a)((\*|%2a)(/|%2f)|!)`)
 )
 
 func FuzzTextMatchers(f *testing.F) {
 	for _, s := range []string{"", "123", "0123456789abcdef", "550e8400-e29b-41d4-a716-446655440000", "getting-started-with-bindii",
-		"QWxhZGRpbjpvcGVuIHNlc2FtZQ==", "QWxhZGRpbjpvcGVuIHNlc2FtZQ===", "&#60;", "&#x3C;", "&#x;", "&&lt;", "&#&#1;", "&#xg&amp;", "&#", "&", "=", "=="} {
+		"QWxhZGRpbjpvcGVuIHNlc2FtZQ==", "QWxhZGRpbjpvcGVuIHNlc2FtZQ===", "&#60;", "&#x3C;", "&#x;", "&&lt;", "&#&#1;", "&#xg&amp;", "&#", "&", "=", "==",
+		"%2527", "%25%2", "%25", "%25252", `\u0053`, `\u0027`, `\u001f\u007f\u00`, "/**/", "%2f*%2a/", "/*!5", "%2f%2a"} {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, s string) {
+		lower := strings.ToLower(s)
+		needless := slices.ContainsFunc(oracleNeedless.FindAllStringSubmatch(lower, -1), func(m []string) bool {
+			return !slices.Contains(strings.Fields("22 26 27 2b 3c 3d 3e 60 7f"), m[1])
+		})
 		for name, c := range map[string][2]bool{
-			"int":    {isInt(s), oracleInt.MatchString(s)},
-			"uuid":   {isUUID(s), oracleUUID.MatchString(s)},
-			"hex":    {len(s) >= 16 && isHexRun(s), oracleHex.MatchString(s)},
-			"base64": {isBase64(s), oracleB64.MatchString(s)},
-			"html":   {hasHTMLEntity(s), oracleHTML.MatchString(s)},
+			"double":   {hasDoubleEscape(lower), oracleDouble.MatchString(lower)},
+			"needless": {hasNeedlessEscape(lower), needless},
+			"comment":  {hasInlineComment(lower), oracleComment.MatchString(lower)},
+			"int":      {isInt(s), oracleInt.MatchString(s)},
+			"uuid":     {isUUID(s), oracleUUID.MatchString(s)},
+			"hex":      {len(s) >= 16 && isHexRun(s), oracleHex.MatchString(s)},
+			"base64":   {isBase64(s), oracleB64.MatchString(s)},
+			"html":     {hasHTMLEntity(s), oracleHTML.MatchString(s)},
 		} {
 			if c[0] != c[1] {
 				t.Errorf("%s(%q) = %v, want %v", name, s, c[0], c[1])

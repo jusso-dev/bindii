@@ -2,9 +2,11 @@ package scoring
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"math/rand/v2"
 	"net/netip"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -346,21 +348,77 @@ func TestPayloadSignature(t *testing.T) {
 
 func TestEncodingIndicators(t *testing.T) {
 	cases := map[string]EncodingFlags{
-		"/a?q=%27":                 EncPercent,
-		"/a?q=%2527":               EncPercent | EncDouble,
-		"/a?q=1/**/union":          EncComment,
-		"/a/../../etc":             EncTraversal,
-		"/a/..;/admin":             EncTraversal,
-		"/a?q=SeLeCt":              EncCaseToggle,
-		"/a?q=%u0027":              EncUnicode,
-		"/a?q=&#x3c;":              EncHTMLEntity,
-		"/getUserById?x=CamelCase": 0,
+		"/a?q=%27":          EncPercent,
+		"/a/../../etc":      EncTraversal,
+		"/a/..;/admin":      EncTraversal,
+		"/a?q=%2527":        EncPercent | EncDouble,
+		"/a?q=%25252527":    EncPercent | EncDouble,
+		"/a?off=20%25":      EncPercent,
+		"/a?off=20%25&b=3f": EncPercent,
+
+		"/a?q=%u0027":                EncUnicode,
+		`/a?q=\u0053elect`:           EncUnicode,
+		`/a?q=caf\u00e9\u0000\u001f`: 0,
+		`/a?q=\u003cb\u003e\u0026\u0027\u0022\u002b\u0060\u003d`: 0, // what .NET, Go and Gson escape
+
+		"/a?q=SeLeCt":                  EncCaseToggle,
+		"/a?q=1%20uNiOn%20x":           EncPercent | EncCaseToggle,
+		"/a?q=%2522SeLeCt%2522":        EncPercent | EncDouble | EncCaseToggle,
+		"/a?q=%u0022SeLeCt":            EncUnicode | EncCaseToggle,
+		`/a?q=\u0027SeLeCt`:            EncCaseToggle,
+		"/a?q=MacOS GitHub PayPal DevOps getUserById": 0,
+		"/getUserById?x=CamelCase":     0,
+		"/a?code=xYzAbCdEf_9QaBcDeFgH": 0,
+		"/a?id=aBcDeF7":                0,
+		"/a?boundary=WebKitFormBoundary7MA4YWxkTrZu0gWaBcDeF": 0,
+
+		"/a?q=1/**/union":              EncComment,
+		"/a?q=1%2F%2A%2a%2funion":      EncPercent | EncComment,
+		"/a?q=/*!50000union*/":         EncComment,
+		"/a?q=' OR 1=1--":              EncComment,
+		"/a?q=admin'--":                EncComment,
+		"/a?q=admin%27%20--%20":        EncPercent | EncComment,
+		"/a?q=1%3B--+-":                EncPercent | EncComment,
+		`/a?q={"q":"x' or 'a'='a'--"}`: EncComment,
+		"/blog/slug--with-two":         0,
+		"/a?q=--help":                  0,
+		"/a?q=time 5 --verbose":        0,
+		"/a?q=fish -- and chips":       0,
+		"/a?q=<!-- wp:html -->":        0,
+		"/a?q=.a{--main-colour:red}":   0,
+		"/a?accept=image%2F%2A":        EncPercent,
+		"/a?q=------WebKitFormBoundary7MA4\r\nx\r\n------WebKitFormBoundary7MA4--\r\n": 0,
+
+		"/a?q=&#x3c;":    EncHTMLEntity,
+		"/a?q=&lt;b":     EncHTMLEntity,
+		"/a?a=1&amp;b=2": 0,
 	}
 	for in, want := range cases {
 		p, q, _ := strings.Cut(in, "?")
-		if got := EncodingIndicators(p, q, nil); got&want != want || (want == 0 && got&EncCaseToggle != 0) {
-			t.Errorf("%q: %v want %v", in, got, want)
+		if got := EncodingIndicators(p, q, nil); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
 		}
+	}
+}
+
+// Links are full of random tokens: identifiers of clicks, codes of a sign-in,
+// signatures. Letters in them alternate by chance.
+func TestRandomTokensAreNoTricks(t *testing.T) {
+	r := rand.New(rand.NewPCG(1, 2)) // #nosec G404 -- reproducible
+	found := 0
+	const n = 20000
+	for range n {
+		b := make([]byte, 8+r.IntN(48))
+		for i := range b {
+			b[i] = byte(r.UintN(256))
+		}
+		enc := []*base64.Encoding{base64.RawURLEncoding, base64.StdEncoding}[r.IntN(2)]
+		if EncodingIndicators("/callback", "code="+url.QueryEscape(enc.EncodeToString(b)), nil).Evasion() != 0 {
+			found++
+		}
+	}
+	if found > n/1000 {
+		t.Errorf("%d of %d random tokens look like tricks", found, n)
 	}
 }
 
