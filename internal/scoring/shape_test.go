@@ -10,8 +10,9 @@ func TestShape(t *testing.T) {
 	type request struct {
 		method, path, query, body string
 		form                      bool
+		kind                      string
 	}
-	shape := func(r request) uint64 { return Shape(seed, r.method, r.path, r.query, r.body, r.form) }
+	shape := func(r request) uint64 { return Shape(seed, r.method, r.path, r.query, r.body, r.kind, r.form) }
 	const uuid, other = "0e3cc6c1-5b0c-4c1b-9d39-6c5a3c0a8d11", "6fd2a1f0-1c7f-4a55-8b1d-3f0f7a4f2c10"
 	for name, c := range map[string]struct {
 		as   request
@@ -58,6 +59,33 @@ func TestShape(t *testing.T) {
 				{path: "/graphql", query: `{"q":"orders","id":7,"user":"` + uuid + `"}`},
 			},
 		},
+		"addresses": {
+			request{path: "/preview", body: `{"url":"http://93.184.216.34:80/a/7","from":"10.0.0.7:80","v":1.5}`},
+			[]request{{path: "/preview", body: `{"url":"http://93.184.216.34:80/a/7","from":"10.0.0.7:80","v":12.75}`}},
+			[]request{
+				{path: "/preview", body: `{"url":"http://93.184.216.35:80/a/7","from":"10.0.0.7:80","v":1.5}`},
+				{path: "/preview", body: `{"url":"http://93.184.216.34:81/a/7","from":"10.0.0.7:80","v":1.5}`},
+				{path: "/preview", body: `{"url":"http://93.184.216.34:80/a/8","from":"10.0.0.7:80","v":1.5}`},
+				{path: "/preview", body: `{"url":"http://93.184.216.34:80/a/7","from":"10.0.0.8:80","v":1.5}`},
+				{path: "/preview", body: `{"url":"http://93.184.216.34:80/a/7","from":"10.0.0.7:81","v":1.5}`},
+			},
+		},
+		"address in JSON with escapes": {
+			request{path: "/preview", body: `{"url":"http:\/\/db:5432\/"}`}, nil,
+			[]request{{path: "/preview", body: `{"url":"http:\/\/db:5433\/"}`}},
+		},
+		"address in an address": {
+			request{path: "/preview", query: "url=http%3A%2F%2Fdb%3A5432&next=x%253A%252F%252Fdb%253A1"}, nil,
+			[]request{{path: "/preview", query: "url=http%3A%2F%2Fdb%3A5433&next=x%253A%252F%252Fdb%253A1"}, {path: "/preview", query: "url=http%3A%2F%2Fdb%3A5432&next=x%253A%252F%252Fdb%253A2"}},
+		},
+		"broken escape": {
+			request{path: "/", query: "q=50%25"}, nil,
+			[]request{{path: "/", query: "q=50%"}, {path: "/", query: "q=50%2525"}},
+		},
+		"what else is the same": {
+			request{path: "/", body: "a", kind: "application/json"}, nil,
+			[]request{{path: "/", body: "a", kind: "application/xml"}, {path: "/", body: "a"}},
+		},
 		"form": {
 			request{path: "/save", body: "name=blue+mug&qty=3", form: true},
 			[]request{{path: "/save", body: "name=blue%20mug&qty=12", form: true}},
@@ -95,9 +123,9 @@ func FuzzShapeSeesEveryCharacter(f *testing.F) {
 		with := s[:i] + string([]byte{c}) + s[i:]
 		shape := func(s string) uint64 {
 			if inPath {
-				return Shape(seed, "GET", s, "", "", false)
+				return Shape(seed, "GET", s, "", "", "", false)
 			}
-			return Shape(seed, "POST", "/", "", s, false)
+			return Shape(seed, "POST", "/", "", s, "", false)
 		}
 		if shape(s) == shape(with) {
 			t.Errorf("%q is the same as %q", with, s)

@@ -1,7 +1,9 @@
 package proxy
 
 import (
+	"fmt"
 	"hash/maphash"
+	"mime"
 	"net/http"
 	"net/netip"
 	"slices"
@@ -33,6 +35,9 @@ const (
 // pages send when the application behind them breaks. Such an answer says
 // nothing about the one who asks, and nobody can learn from it.
 //
+// A redirect is no success: whoever has no session may get one to the page where
+// people sign in, whatever is in the request.
+//
 // Whoever attacks an endpoint gets errors as well, but for requests that have
 // not worked, and that nobody else has sent. No address vouches for itself, and
 // the first to send something is not let off: with any number of addresses, all
@@ -55,14 +60,14 @@ type failing struct {
 // error for which the request is not to blame.
 func (b *brokenRequests) note(rc *RequestContext, status int, now time.Time) bool {
 	failed := status == http.StatusInternalServerError || status == http.StatusNotImplemented // from 502 on, it is a gateway's
-	if !failed && (status < 200 || status >= 400) || !allKnown(rc) {
+	if !failed && (status < 200 || status >= 300) && status != http.StatusNotModified || !allKnown(rc) {
 		return false
 	}
 	b.once.Do(func() {
 		b.seed, b.failed = maphash.MakeSeed(), map[uint64]*failing{}
 	})
 	r := rc.Request
-	k := scoring.Shape(b.seed, truncMethod(r.Method), rc.Route+" "+scoring.RequestPath(r.URL), r.URL.RawQuery, string(rc.bodyPrefix),
+	k := scoring.Shape(b.seed, truncMethod(r.Method), rc.Route+" "+scoring.RequestPath(r.URL), r.URL.RawQuery, string(rc.bodyPrefix), kindOf(r.Header),
 		scoring.MediaType(r.Header.Get("Content-Type")) == "application/x-www-form-urlencoded")
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -71,6 +76,19 @@ func (b *brokenRequests) note(rc *RequestContext, status int, now time.Time) boo
 		return false
 	}
 	return b.others(k, identity.HostNet(rc.Client.IP), now) >= failingHosts || b.worked.has(k)
+}
+
+// kindOf returns what has to be the same besides the text of two requests: how
+// the body is to be read, and whether there is a session. Without one an
+// application may answer the same to everything. No detector looks at the other
+// headers.
+func kindOf(h http.Header) string {
+	ct := h.Get("Content-Type")
+	if mt, params, err := mime.ParseMediaType(ct); err == nil && params["boundary"] != "" {
+		delete(params, "boundary") // new each time
+		ct = mime.FormatMediaType(mt, params)
+	}
+	return fmt.Sprintf("%t %t %q %q", h.Get("Cookie") != "", h.Get("Authorization") != "", h.Get("Content-Encoding"), ct)
 }
 
 // allKnown reports whether all of a request is known, and not too much. What

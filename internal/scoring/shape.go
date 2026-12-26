@@ -10,11 +10,15 @@ import (
 // and ids: two visitors who open the same page send the same shape. Unlike the
 // payload hash of an event, which tells whether a client tries something else,
 // it is as strict as can be. A quote more is another shape, and so is a value
-// that looks like base64, which can hold anything.
-func Shape(seed maphash.Seed, method, path, rawQuery, body string, form bool) uint64 {
+// that looks like base64, which can hold anything, or another address: numbers
+// count in a URL and in an IP address, or one that worked would stand for a
+// whole network. kind is what else has to be the same.
+func Shape(seed maphash.Seed, method, path, rawQuery, body, kind string, form bool) uint64 {
 	var h maphash.Hash
 	h.SetSeed(seed)
 	_, _ = h.WriteString(method)
+	_ = h.WriteByte(0)
+	_, _ = h.WriteString(kind)
 	_ = h.WriteByte(0)
 	shapeText(&h, path)
 	_ = h.WriteByte(0)
@@ -35,6 +39,8 @@ func shapeForm(h *maphash.Hash, raw string) {
 		for part := range strings.SplitSeq(pair, "=") {
 			if s, err := url.QueryUnescape(part); err == nil {
 				part = s
+			} else {
+				_ = h.WriteByte(6) // as it is
 			}
 			shapeText(h, part)
 			_ = h.WriteByte(1)
@@ -51,14 +57,41 @@ func shapeText(h *maphash.Hash, s string) {
 		if i < len(s) && (isAlnum(s[i]) || s[i] == '-' || s[i] == '_' || s[i] == '.' || s[i] == '+') {
 			continue
 		}
-		shapeWord(h, s[start:i])
-		if i < len(s) {
-			if s[i] < 8 {
-				_ = h.WriteByte(5)
+		if w := s[start:i]; isDotted(w) || i < len(s) && startsAddress(s[i:]) {
+			// An address: as it is, to its end.
+			end := start + len(w)
+			for end < len(s) && !strings.ContainsRune(" \t\r\n\"'<>&", rune(s[end])) {
+				end++
 			}
-			_ = h.WriteByte(s[i])
+			shapeLiteral(h, s[start:end])
+			i = end
+		} else {
+			shapeWord(h, w)
+		}
+		if i < len(s) {
+			shapeLiteral(h, s[i:i+1])
 		}
 		start = i + 1
+	}
+}
+
+// startsAddress reports whether a URL goes on here after its scheme, also with
+// escapes as in JSON or in another URL.
+func startsAddress(s string) bool {
+	return strings.HasPrefix(s, "://") || strings.HasPrefix(s, `:\/\/`) || len(s) >= 9 && strings.EqualFold(s[:9], "%3A%2F%2F")
+}
+
+// isDotted reports a number with more than one dot, such as an IPv4 address.
+func isDotted(w string) bool {
+	return w != "" && w[0] >= '0' && w[0] <= '9' && strings.Count(w, ".") > 1
+}
+
+func shapeLiteral(h *maphash.Hash, s string) {
+	for i := range len(s) {
+		if s[i] < 8 {
+			_ = h.WriteByte(5)
+		}
+		_ = h.WriteByte(s[i])
 	}
 }
 
