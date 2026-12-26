@@ -434,24 +434,6 @@ func TestPromotionThroughGateDoesNotTrip(t *testing.T) {
 	}
 }
 
-func TestLogSampler(t *testing.T) {
-	now := time.Unix(100, 0)
-	var dropped uint64
-	l := newLogSampler(3, func() time.Time { return now })
-	l.log = func(n uint64) { dropped = n }
-	ok := 0
-	for i := 0; i < 10; i++ {
-		if l.allow() {
-			ok++
-		}
-	}
-	now = now.Add(time.Second)
-	l.allow()
-	if ok != 3 || dropped != 7 {
-		t.Fatalf("allowed %d, dropped %d", ok, dropped)
-	}
-}
-
 // A bot signs the host it visits, and the client chooses the Host header
 // the signature is checked against, so the host must be one of ours.
 func TestWebBotAuthRefusesSignaturesForOtherSites(t *testing.T) {

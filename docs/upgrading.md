@@ -49,3 +49,4 @@ Your own scenarios can use `burst`, `cleared_by`, `spread` and `decision.others`
 - Decisions have a new scope, `client`. Its value is an address or an IPv6 /64, `|`, and a correlation key, `embedded` or `pictures`. Only Bindii itself can enforce it: a bouncer of your own has to skip it.
 - The status in the Admin API has `inspection`, `canary_reuse` and `warnings` as well, and a list of decisions that is cut off says so with `more` ([Admin](admin.md)).
 - Automatic decisions with scope `cidr` for a /64 come from scenarios as well now, not only from feeds.
+- The process log has at most 50 lines per second of each kind, and says in `log lines suppressed` how many it left out. The decision log is complete ([Observability](observability.md#process-log)).

@@ -114,6 +114,14 @@ An incoming W3C `traceparent` is continued and passed on to the upstream with Bi
 
 Decision log records carry the `trace.id`, so a SIEM alert links to its trace.
 
+## Process log
+
+What Bindii itself has to say goes to stderr, or to `logging.file`: starts and reloads, warnings, and in shadow mode too, the score of a request and what would have been done. `logging.level` can be changed without a restart.
+
+Many lines are about one request or connection, so each kind of line is written at most 50 times per second. The rest are counted in a line `log lines suppressed` with `line` (the text of the last one) and `count`, which comes with the next line of any kind. A scan therefore cannot fill the disk with them, or make the system's journal drop lines that matter. With `logging.level: debug` every line is written.
+
+Metrics count every request, and the decision log below has every detection.
+
 ## SIEM decision logs
 
 With `decisions_log.enabled`, every detection and every decision is written to a separate stream, one record per line:

@@ -69,12 +69,10 @@ type RolloutGate struct {
 	secret   []byte
 	bucketer atomic.Pointer[rollout.Bucketer]
 	rotation time.Duration // guarded by mu
-	// decisionLog bounds "rollout decision" log lines (metrics stay complete).
-	decisionLog *logSampler
-	bots        atomic.Pointer[rollout.BotVerifier]
-	wba         atomic.Pointer[rollout.WebBotAuth]
-	Breaker     *rollout.Breaker
-	Reporter    *rollout.Reporter
+	bots     atomic.Pointer[rollout.BotVerifier]
+	wba      atomic.Pointer[rollout.WebBotAuth]
+	Breaker  *rollout.Breaker
+	Reporter *rollout.Reporter
 	// sessionKey hashes the session token for canary_key: session.
 	sessionKey func(*RequestContext) string
 
@@ -142,10 +140,6 @@ func NewRolloutGate(cfg *config.Config, pipeline *Engine, o GateOptions, log *sl
 	}
 	g.ctx, g.cancel = context.WithCancel(context.Background())
 	g.allowCfg, g.allowRules = cfg.Allowlist, rememberFingerprint(cfg.Allowlist)
-	g.decisionLog = newLogSampler(decisionLogRate, o.Now)
-	g.decisionLog.log = func(n uint64) {
-		g.log.Info("rollout decision log lines suppressed", "count", n, "limit_per_second", decisionLogRate)
-	}
 	g.applyBucketer(cfg)
 	if err := g.applySettings(cfg); err != nil {
 		g.cancel()
@@ -625,9 +619,6 @@ func (g *RolloutGate) observe(rc *RequestContext) {
 			outcome = OutcomeShadow
 		}
 		actionsCounter.Inc(rc.Intended.Kind.String(), rc.Applied.Kind.String(), outcome)
-		if !g.decisionLog.allow() {
-			return
-		}
 		g.log.Info("rollout decision",
 			"request_id", rc.RequestID,
 			"intended", rc.Intended.Kind.String(),
@@ -1154,48 +1145,4 @@ func wireGate(g *RolloutGate, d *DeceptionService, score *ScoringService, scen *
 // WireGate is wireGate for the embeddable middleware.
 func WireGate(g *RolloutGate, d *DeceptionService, score *ScoringService, scen *ScenarioService) {
 	wireGate(g, d, score, scen)
-}
-
-// decisionLogRate bounds "rollout decision" log lines per second. Lines
-// beyond it are counted and reported in a summary line; metrics count
-// every decision.
-const decisionLogRate = 50
-
-// logSampler is a per-second log line budget.
-type logSampler struct {
-	mu         sync.Mutex
-	now        func() time.Time
-	rate       int
-	sec        int64
-	n          int
-	suppressed uint64
-	log        func(suppressed uint64)
-}
-
-func newLogSampler(rate int, now func() time.Time) *logSampler {
-	return &logSampler{rate: rate, now: now}
-}
-
-// allow reports whether a line may be logged now.
-func (l *logSampler) allow() bool {
-	sec := l.now().Unix()
-	l.mu.Lock()
-	if sec != l.sec {
-		dropped := l.suppressed
-		l.sec, l.n, l.suppressed = sec, 0, 0
-		cb := l.log
-		l.mu.Unlock()
-		if dropped > 0 && cb != nil {
-			cb(dropped)
-		}
-		l.mu.Lock()
-	}
-	ok := l.n < l.rate
-	if ok {
-		l.n++
-	} else {
-		l.suppressed++
-	}
-	l.mu.Unlock()
-	return ok
 }

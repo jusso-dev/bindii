@@ -75,7 +75,7 @@ The outcome recorded is one of:
 
 Both the intended and the applied action are recorded:
 
-- every gated request logs a `rollout decision` line with `intended`, `applied`, `shadow`, `outcome`, `scenario` and `mode`. At most 50 lines per second are written; any beyond that are counted in a summary line, so a scan cannot flood the logs;
+- every gated request logs a `rollout decision` line with `intended`, `applied`, `shadow`, `outcome`, `scenario` and `mode`. Like every line of the process log, at most 50 per second are written, so a scan cannot flood it (see [observability.md](observability.md), Process log);
 - the `bindii_actions_total{intended,applied,outcome}` counter tracks the same.
 
 `bindii_rollout_mode{mode}` and `bindii_rollback_active` expose the current state.

@@ -121,7 +121,7 @@ func New(w io.Writer, format string, level slog.Leveler) *slog.Logger {
 	} else {
 		h = slog.NewJSONHandler(w, ho)
 	}
-	return slog.New(oneComponent{base: h, full: h})
+	return slog.New(limit(oneComponent{base: h, full: h}))
 }
 
 const componentKey = "component"
