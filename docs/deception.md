@@ -33,6 +33,8 @@ With `exclude_if_upstream_serves: true`, Bindii runs a conflict check against ev
 - Results are replaced on each run, so a decoy that later answers 404 is enabled.
 - A decoy that is hit is checked again, at most every ten minutes, because the application may have got a page there since. If it has, the decoy is disabled, and the decisions for clients that hit it since the last check are removed. While the application is down, nothing changes.
 
+Leave `/wp-login.php` out of `decoys` if the site ran WordPress before. People who worked on it still have the page among their bookmarks, and a hit holds everyone at their address for a day.
+
 In embedded middleware mode there is no separate upstream to probe, so decoys are enabled as configured. Remove decoys for routes your application serves. If the decoy list is the built-in default, the API-shaped defaults (`/mcp`, `/v1/chat/completions`) are left out in embedded mode, on start-up and on every reload. Make sure `robots.txt` and sitemaps never mention decoy paths.
 
 Probe results are kept across configuration reloads, and decoys that a reload introduces stay disabled until the background check clears them. The probe talks to the upstream directly, so a name-based virtual host that serves a decoy path only for the public host name is not detected; list such paths outside `deception.decoys`.
