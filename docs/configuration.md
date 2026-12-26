@@ -64,7 +64,7 @@ YAML anchors and aliases work. Merge keys (`<<:`) are not supported by the stric
 | `admin.allow_remote` | `false` | Opt-in for a non-loopback admin listener |
 | `admin.tls.cert_file`, `admin.tls.key_file` | empty | Admin TLS. When set, the admin listener serves HTTPS and the key pair must load at startup. Required off loopback |
 | `upstream.url` | `http://127.0.0.1:3000` | `http` or `https` with a host |
-| `upstream.timeout` | `30s` | |
+| `upstream.timeout` | `30s` | How long the application may take to begin its answer; after that the client gets a 504. The shorter of this and `proxy.response_header_timeout` (also `30s`) applies, so raise both for an application with slow requests. The answer itself may take as long as it needs |
 | `mode` | `shadow` | `shadow`, `canary` or `enforce`. See [rollout.md](rollout.md) |
 | `logging.level` | `info` | `debug`, `info`, `warn`, `error`. Reloadable |
 | `logging.format` | `auto` | `json`, `text`, or `auto` (text when stderr is a terminal, otherwise JSON) |
