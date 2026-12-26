@@ -708,3 +708,35 @@ func TestTarpitLimitOfOneIPv6Host(t *testing.T) {
 		t.Fatal("no statistics")
 	}
 }
+
+// An MCP server is often mounted below /mcp and answers 404 there itself. Its
+// clients must not run into the decoy.
+func TestProbeFindsWhatIsBelowAPrefix(t *testing.T) {
+	for _, served := range []string{"/mcp/sse", "/mcp/messages/", "/mcp/v1", ""} {
+		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if served == "" || r.URL.Path != served {
+				http.NotFound(w, r)
+				return
+			}
+			if r.Method == http.MethodGet && served == "/mcp/sse" {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, "event: endpoint\n\n")
+				_ = http.NewResponseController(w).Flush()
+				<-r.Context().Done() // a stream does not end
+				return
+			}
+			w.WriteHeader(http.StatusBadRequest)
+		}))
+		mcp := &Decoy{Path: "/mcp", Match: MatchPrefix, Response: "mcp_fake", Canary: true}
+		start := time.Now()
+		res := ProbeUpstream(context.Background(), up.URL, []*Decoy{mcp}, &http.Client{Timeout: 500 * time.Millisecond}, nil)
+		if _, found := res.Served[mcp.Key()]; found != (served != "") || res.Clear[mcp.Key()] != (served == "") {
+			t.Errorf("upstream with %q: served %v, clear %v", served, res.Served, res.Clear)
+		}
+		if took := time.Since(start); took > 5*time.Second {
+			t.Errorf("upstream with %q: the check took %s", served, took)
+		}
+		up.CloseClientConnections()
+		up.Close()
+	}
+}

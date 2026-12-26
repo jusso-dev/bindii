@@ -46,13 +46,20 @@ func classify(status int) verdict {
 	}
 }
 
+// below lists, per template, what a real server that is mounted at the path of
+// a prefix decoy serves beneath it, often with a 404 for the path itself.
+var below = map[string][]string{
+	"mcp_fake": {"sse", "message", "messages", "stream", "session", "http", "rpc", "v1"},
+}
+
 // probeWorkers bounds concurrent probe requests.
 const probeWorkers = 8
 
 // ProbeUpstream checks which decoys the upstream legitimately serves, so a
 // decoy never shadows real content. For each decoy it probes the
 // normalised path (and, for exact decoys, every variant the matcher
-// serves) with the decoy's own methods and an empty body.
+// serves, and for prefix decoys what a real server may have below it) with
+// the decoy's own methods and an empty body.
 //
 //   - 404 or 410 everywhere: clear. So is 501, if a random path gets it too
 //     for that method: simple servers do not know POST at all.
@@ -182,6 +189,9 @@ func ProbeUpstream(ctx context.Context, upstream string, decoys []*Decoy, client
 		default:
 			root := strings.TrimSuffix(p, "/")
 			paths = []string{root, root + "/", root + "/index.html"}
+			for _, name := range below[d.Response] {
+				paths = append(paths, root+"/"+name, root+"/"+name+"/")
+			}
 		}
 		select {
 		case jobs <- job{d: d, paths: paths}:
