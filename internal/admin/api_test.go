@@ -666,6 +666,9 @@ func TestGuessingFromOneIPv6NetworkIsLimited(t *testing.T) {
 
 // Closing must not remove a socket another daemon has put at the path.
 func TestCloseKeepsForeignSocket(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix sockets")
+	}
 	dir, err := os.MkdirTemp("/tmp", "bdh-")
 	if err != nil {
 		t.Fatal(err)
