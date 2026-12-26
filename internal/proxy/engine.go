@@ -421,7 +421,7 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request, next http.Handler
 		}
 		rc.resp = ResponseMeta{Status: status, Bytes: rw.bytes, Duration: e.now().Sub(start)}
 		if rc.FromApp {
-			rc.resp.Broken = e.broken.note(r, status, start)
+			rc.resp.Broken = e.broken.note(rc, status, start)
 		}
 		if rw.bytes == 0 {
 			if sz, ok := w.(interface{ Size() int }); ok && sz.Size() > 0 {
