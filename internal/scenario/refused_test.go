@@ -282,3 +282,49 @@ func TestAnOutageIsNoRotation(t *testing.T) {
 		t.Errorf("an attacker who sends a good request first is held after %d", first)
 	}
 }
+
+// A crowd with the browser of their company, each at an address of their own. An
+// application begins to fail for all of them, and they go on opening pages, each
+// with seven queries at once. See brokenRequests in the proxy for what is broken.
+func TestCrowdInAnOutage(t *testing.T) {
+	type page struct {
+		at        time.Duration
+		who, part int
+	}
+	for _, people := range []int{8, 30} {
+		for seed := range uint64(12) {
+			r := rand.New(rand.NewPCG(seed, 5)) // #nosec G404 -- reproducible
+			var pages []page
+			for who := range people {
+				for at := time.Duration(r.IntN(25000)) * time.Millisecond; at < 4*time.Minute; at += time.Duration(20000+r.IntN(10000)) * time.Millisecond {
+					pages = append(pages, page{at, who, r.IntN(40)})
+				}
+			}
+			slices.SortFunc(pages, func(a, b page) int { return int(a.at - b.at) })
+			e := bundled(t)
+			worked, failedFor := map[string]bool{}, map[string]map[int]bool{}
+			for _, p := range pages {
+				for n := range 7 {
+					q := p.part*6 + n
+					body := fmt.Sprintf(`{"query":"query { %s { %s } }","page":"%s"}`, kitchen[q%24], kitchen[q/24%24], kitchen[p.part%24])
+					x := ev(fmt.Sprintf("203.0.%d.7", p.who), p.at+time.Duration(n)*2*time.Millisecond, "/", 200)
+					x.Method, x.ContentType, x.BrowserLike, x.Client.CorrelationKey, x.Took = "POST", asJSON, true, "browser", 40*time.Millisecond
+					x.SetText("/graphql", "", []byte(body))
+					if p.at < time.Minute {
+						worked[body] = true
+					} else {
+						x.SetStatus(500)
+						if failedFor[body] == nil {
+							failedFor[body] = map[int]bool{}
+						}
+						x.Broken = worked[body] || len(failedFor[body]) >= 2
+						failedFor[body][p.who] = true
+					}
+					if got := acted(run(e, x)); len(got) > 0 {
+						t.Fatalf("%d people, seed %d: %v at %s", people, seed, got, p.at)
+					}
+				}
+			}
+		}
+	}
+}

@@ -268,6 +268,7 @@ type source struct {
 	burst     int          // of n, what came together with the last that had its full weight
 	excess    int          // of n, what came together beyond the weight of one event, and doubt
 	doubt     int          // of n, errors that may be the fault of the application (see Evt.brokenNow)
+	level     int          // what a leaky bucket for this host alone would hold
 	at, fired int64        // when the last of them was, and when it was last in a match
 }
 
@@ -301,7 +302,11 @@ func (s *Scenario) needs() int {
 // has expired. Errors of an application that has served the host before add
 // nothing. Whoever passes the threshold alone has a part in any case.
 func (x source) part(s *Scenario) bool {
-	return x.n-x.excess >= s.minPart()*weightFull || x.n >= s.needs()*weightFull
+	alone := x.n >= s.needs()*weightFull
+	if s.Type == TypeLeaky {
+		alone = x.level > s.Capacity*weightFull
+	}
+	return x.n-x.excess >= s.minPart()*weightFull || alone
 }
 
 // maxSources bounds the hosts remembered for a group. It is more than a
@@ -321,7 +326,7 @@ func (g *group) took(s *Scenario, e *Evt, a netip.Addr, now time.Time, weight in
 	if s.Others() == "" || !a.IsValid() {
 		return
 	}
-	x := source{net: identity.HostNet(a), addr: a.Unmap(), n: weight, at: now.UnixNano()}
+	x := source{net: identity.HostNet(a), addr: a.Unmap(), n: weight, level: weight, at: now.UnixNano()}
 	if weight < weightFull {
 		x.burst = weight
 	}
@@ -329,6 +334,9 @@ func (g *group) took(s *Scenario, e *Evt, a netip.Addr, now time.Time, weight in
 		if y := g.from[i]; x.at-y.at <= int64(s.horizon()) {
 			x.n += y.n
 			x.excess, x.doubt = y.excess, y.doubt
+			if s.Leak > 0 {
+				x.level += max(0, y.level-int(max(0, x.at-y.at)*weightFull/int64(s.Leak)))
+			}
 			if x.burst > 0 {
 				if x.burst += y.burst; x.burst > weightFull && !e.brokenNow() {
 					x.excess += weight
