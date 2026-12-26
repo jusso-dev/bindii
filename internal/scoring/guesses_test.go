@@ -218,7 +218,7 @@ func TestSecretNames(t *testing.T) {
 		"otp_attempt": {true, true}, "cvv": {true, true}, "cardNumber": {true, true}, "smsCode": {false, true}, "code": {false, true},
 		"token": {false, true}, "mfaToken": {false, true}, "verificationToken": {false, true}, "client_secret": {false, true},
 		"logintoken": {}, "session_code": {}, "csrf_token": {}, "authenticity_token": {}, "csrfmiddlewaretoken": {}, "__RequestVerificationToken": {}, "captcha_code": {},
-		"push_token": {}, "session_token": {}, "pinned": {}, "spinner": {}, "user": {}, "": {}, "barcode": {false, true},
+		"push_token": {}, "session_token": {}, "pinned": {}, "spinner": {}, "user": {}, "": {}, "barcode": {}, "postalCode": {}, "zip_code": {}, "countryCode": {}, "voucherCode": {false, true},
 	} {
 		secret := func(codes bool) bool { k := kindOf(name, codes); return k == fieldPassword || k == fieldCode }
 		if got := [2]bool{secret(false), secret(true)}; got != want {
@@ -432,6 +432,7 @@ func TestLongTokensAreNoCodes(t *testing.T) {
 		{"/login/otp", asForm, "token=471100", true}, {"/login/otp", asForm, "code=KTL-471-100", true}, {"/login/otp", asForm, "code=" + strings.Repeat("0", 40) + "4711", true},
 		{"/pay", asForm, "cardNumber=4111+1111+1111+1111", true}, {"/login", asForm, "password=" + strings.Repeat("kettle-", 8), true},
 		{"/login", asForm, "password=kettle&token=" + jwt, true},
+		{"/auth/refresh", "application/json", `{"token":"48213:` + strings.Repeat("kT", 20) + `"}`, false}, {"/order/confirm", "application/json", `{"postcode":"70100 Stuttgart"}`, false},
 		{"/graphql/login", "application/json", `{"query":"mutation { verify(otp: 471100) { token user { id email name phone } } }"}`, true},
 		{"/login/otp", "application/json", `{"code":"4711\n\n\n\n\n\n\n\n\n\n\u0020\u0020\u0020"}`, true}, {"/login/otp", asForm, "code=4711" + strings.Repeat("%20", 12), true},
 		{"/login/otp", asForm, "code=" + strings.Repeat("+", 30) + "KTL-4711" + strings.Repeat("-", 30), true}, {"/login/otp", asForm, "code=" + strings.Repeat("-", 30), false},

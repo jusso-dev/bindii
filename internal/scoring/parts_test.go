@@ -58,7 +58,9 @@ func FuzzFiles(f *testing.F) {
 
 func TestBoundary(t *testing.T) {
 	for contentType, want := range map[string]string{
-		"multipart/form-data; boundary=b": "b", `Multipart/Form-Data; charset=utf-8; boundary="a b"`: "a b", "multipart/form-data": "", "application/json; boundary=b": "", "multipart/": "", "": "",
+		"multipart/form-data; boundary=b": "b", "multipart/form-data;boundary=----WebKitFormBoundary7MA4YWxkTrZu0gW": "----WebKitFormBoundary7MA4YWxkTrZu0gW", `multipart/form-data; boundary="a-b"`: "a-b",
+		"multipart/form-data; xboundary=real; boundary=fake": "", `multipart/form-data; charset="boundary=real"; boundary=fake`: "", `multipart/form-data; boundary="a\"b"`: "", "multipart/form-data; boundary*=us-ascii''fake": "",
+		"multipart/form-data; boundary=" + strings.Repeat("b", 71): "", "multipart/form-data; boundary=b ": "", "multipart/mixed; boundary=b": "", "multipart/form-data": "", "application/json; boundary=b": "", "multipart/": "", "": "",
 	} {
 		if got := boundaryOf(http.Header{"Content-Type": {contentType}}); got != want {
 			t.Errorf("%q: %q", contentType, got)
@@ -76,6 +78,9 @@ func TestBoundary(t *testing.T) {
 	}
 	if s := files(form[:strings.Index(form, "mugs")+2], "b"); len(s) != 2 || form[s[1].from:s[1].to] != "cups\r\nmu" {
 		t.Errorf("the start of a form: %v", s)
+	}
+	if got := boundaryOf(http.Header{"Content-Type": {"multipart/form-data; boundary=b", "multipart/form-data; boundary=c"}}); got != "" {
+		t.Errorf("two types: %q", got)
 	}
 	if got := files("--b\r\nContent-Disposition: form-data; name=\"a\"; filename=\"b\"\r\n\r\ntea\r\n--b--", ""); got != nil {
 		t.Errorf("without a boundary: %v", got)

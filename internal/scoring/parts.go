@@ -1,17 +1,27 @@
 package scoring
 
 import (
-	"mime"
 	"net/http"
+	"regexp"
 	"strings"
+)
+
+// Applications differ in how they read a form that is not written as browsers
+// write it: spaces, quotes in quotes, a second boundary, a file without a type.
+// What one takes for a file is a field to another. So only the usual way counts.
+var (
+	usualForm = regexp.MustCompile(`^multipart/form-data; ?boundary=(?:([0-9A-Za-z_.+-]{1,70})|"([0-9A-Za-z_.+-]{1,70})")$`)
+	usualFile = regexp.MustCompile(`^form-data; name="[^"\\]*"; filename="[^"\\]+"$`)
 )
 
 // boundaryOf returns what stands between the parts of a form, or nothing.
 func boundaryOf(header http.Header) string {
-	if ct := header.Get("Content-Type"); len(ct) >= 10 && strings.EqualFold(ct[:10], "multipart/") {
-		if _, params, err := mime.ParseMediaType(ct); err == nil {
-			return params["boundary"]
-		}
+	ct := header["Content-Type"]
+	if len(ct) != 1 {
+		return ""
+	}
+	if m := usualForm.FindStringSubmatch(ct[0]); m != nil {
+		return m[1] + m[2]
 	}
 	return ""
 }
@@ -20,9 +30,9 @@ func boundaryOf(header http.Header) string {
 type span struct{ from, to int }
 
 // files returns where in a form files are, which nobody types. An attacker would
-// like a field to be taken for one, and applications differ in what they make of
-// a form that is not as it should be. So only one that is has any: each boundary
-// is a line of its own, and all lines but those of files end as they have to.
+// like a field to be taken for one. So only a form that is as it should be has any:
+// each boundary is a line of its own, and all lines but those of files end as they
+// have to.
 func files(form, boundary string) (out []span) {
 	if boundary == "" {
 		return nil
@@ -58,26 +68,26 @@ func files(form, boundary string) (out []span) {
 	return out
 }
 
-// namesFile reports whether the head of a part gives a name for a file. There may
-// be no second line for that, and none that goes on in the next. Go reads
-// filename* as well, but PHP does not.
+// namesFile reports whether the head of a part is that of a file: what it is
+// called, and its type.
 func namesFile(head string) bool {
-	disposition := ""
+	disposition, kind := "", ""
 	for line := range strings.SplitSeq(head, "\r\n") {
-		name, value, ok := strings.Cut(line, ":")
-		if !ok || name == "" || strings.Trim(lowerASCII(name), "abcdefghijklmnopqrstuvwxyz-") != "" || strings.ContainsAny(value, "\r\n") {
+		name, value, ok := strings.Cut(line, ": ")
+		to := &disposition
+		switch lowerASCII(name) {
+		case "content-disposition":
+		case "content-type":
+			to = &kind
+		case "content-length":
+			continue
+		default:
 			return false
 		}
-		if strings.EqualFold(name, "Content-Disposition") {
-			if disposition != "" {
-				return false
-			}
-			disposition = strings.TrimSpace(value)
+		if !ok || *to != "" {
+			return false
 		}
+		*to = value
 	}
-	if strings.Contains(lowerASCII(disposition), "filename*") {
-		return false
-	}
-	kind, params, err := mime.ParseMediaType(disposition)
-	return err == nil && kind == "form-data" && params["filename"] != ""
+	return kind != "" && usualFile.MatchString(disposition)
 }

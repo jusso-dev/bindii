@@ -314,10 +314,11 @@ var escaped = regexp.MustCompile(`%[2-7][0-9a-fA-F]|%0[0-9a-fA-F]|\\u00[0-7][0-9
 // plainCode returns the letters and digits of a code. Applications take away what
 // is around them, and some of them what is between. If it begins with digits
 // alone, words may come after it that have nothing to do with it, as in GraphQL:
-// verify(otp: 4711) { token }.
+// verify(otp: 4711) { token }. But 4711:9f8e... is the token of user 4711.
 func plainCode(code []byte) []byte {
 	code = escaped.ReplaceAll(code, nil)
-	out, digits := make([]byte, 0, len(code)), 0
+	const longestWord = 30
+	out, digits, token := make([]byte, 0, len(code)), 0, false
 	for word := range bytes.SplitSeq(code, []byte{0}) {
 		n := len(out)
 		for _, c := range word {
@@ -328,8 +329,9 @@ func plainCode(code []byte) []byte {
 		if digits == n && isInt(string(out[n:])) {
 			digits = len(out)
 		}
+		token = token || len(out)-n > longestWord
 	}
-	if digits >= minSecret-1 {
+	if digits >= minSecret-1 && (!token || digits == len(out)) {
 		return out[:digits]
 	}
 	return out
@@ -468,6 +470,10 @@ func (ev *Event) isForm() bool {
 	return ev.Method == "POST" && (ev.ContentType == "application/x-www-form-urlencoded" || ev.ContentType == "multipart/form-data")
 }
 
+// namesThing matches names of codes that stand for a place or a thing, and that
+// everybody may know.
+var namesThing = regexp.MustCompile(`(?i)(post|postal|zip|bar|country|lang|language|locale|currency|area|city|state|region|colou?r|product|item|article|status|error)[-_]?code$`)
+
 // noSecret matches names of tokens that a page has, and nobody has to know.
 var noSecret = regexp.MustCompile(`(?i)(csrf|xsrf|authenticity|antiforgery|requestverification|captcha|viewstate|^logintoken$|^session_code$)`)
 
@@ -505,7 +511,7 @@ func secretKind(name string, codes bool) fieldKind {
 		}
 		return fieldCode
 	case strings.Contains(lower, "cardnum") || strings.Contains(lower, "card_num") || strings.Contains(lower, "ccnum"),
-		codes && (strings.HasSuffix(lower, "code") || strings.Contains(lower, "secret") || strings.HasSuffix(lower, "token") && secretToken.MatchString(name)):
+		codes && (strings.HasSuffix(lower, "code") && !namesThing.MatchString(name) || strings.Contains(lower, "secret") || strings.HasSuffix(lower, "token") && secretToken.MatchString(name)):
 		return fieldCode
 	}
 	return fieldOther

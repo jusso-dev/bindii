@@ -362,13 +362,14 @@ var beginsLikeData = regexp.MustCompile(`^\s*(?:[{\["<]|--|[\w.%\[\]-]{1,100}=)`
 // fields follows the names of the values in a text. It is generous: parsers are,
 // too, and whoever wants to hide a password writes "pin" : 4711.
 type fields struct {
-	parts bool   // in a multipart form
-	last  string // the word before
-	value string // the field that it was a value of
-	list  string // the field of a JSON array: "otp":["4","8"]
-	head  bool   // in the head of a part of a multipart form
-	part  string // the field of that part
-	in    bool   // its value has begun
+	parts  bool   // in a multipart form
+	last   string // the word before
+	value  string // the field that it was a value of
+	list   string // the field of a JSON array: "otp":["4","8"]
+	head   bool   // in the head of a part of a multipart form
+	part   string // the field of that part
+	in     bool   // its value has begun
+	direct bool   // the word before began a value: what comes after another colon belongs to it
 }
 
 // joins reports whether delimiters are what stands between a name and its
@@ -396,6 +397,8 @@ func joins(before string) (value, list bool) {
 func (f *fields) next(w word) (name string) {
 	list := ""
 	value, isList := joins(w.before)
+	goesOn := f.direct && (w.before == ":" || w.before == "=")
+	f.direct = false
 	switch {
 	case f.in && strings.Contains(w.before, "\n") && strings.HasPrefix(w.text, "--"):
 		f.part, f.head, f.in = "", false, false // the next part
@@ -407,8 +410,10 @@ func (f *fields) next(w word) (name string) {
 		f.head = true
 	case f.head && value && strings.EqualFold(f.last, "name"):
 		f.part = w.text
+	case goesOn:
+		name, f.direct = f.value, true
 	case value:
-		name = f.last
+		name, f.direct = f.last, true
 		if isList {
 			list = f.last
 		}
@@ -555,7 +560,7 @@ func payload(normPath, params, rawQuery string, body []byte, basic uint64, conte
 	}
 	if n := min(len(body), maxBodySignature); n > 0 {
 		text := string(body[:n])
-		if boundary == "" { // nobody escapes letters between the parts of a form
+		if boundary == "" || !strings.HasPrefix(text, "--"+boundary) { // nobody escapes letters between the parts of a form
 			text = plainLetters(text)
 		}
 		section("b:", text)

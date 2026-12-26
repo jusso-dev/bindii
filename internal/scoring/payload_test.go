@@ -58,7 +58,8 @@ func TestNamesOfValues(t *testing.T) {
 		"<l><user>cook</user><pin>4711</pin></l>":                "user:cook pin:4711",
 		`<pin nonce="">4711</pin>`:                               "",
 		"{\"x\":\"form-data\",\"name\":\"zz\",\n\n\"pin\":4711}": "x:form-data name:zz pin:4711",
-		"pin 4711":                                                    "",
+		"pin 4711":                              "",
+		`{"token":"48213:ab:cd","user":"cook"}`: "token:48213 token:ab token:cd user:cook", "x=pin=4711&pin=1234": "x:pin x:4711 pin:1234", "{a:1,pin:4711}": "a:1 a:pin pin:4711",
 		"password=ab/cd,ef;gh&user=cook":                              "password:ab password:cd password:ef password:gh user:cook",
 		`{"password":"ab/(cd)","user":"cook"}`:                        "password:ab password:cd user:cook",
 		"<pin>47/11</pin><user>cook</user>":                           "pin:47 pin:11 user:cook",
@@ -127,7 +128,12 @@ func TestWhatIsAFile(t *testing.T) {
 		disposition, head string
 		file              bool
 	}{
-		{"", "", false}, {`; filename="a.sql"`, "", true}, {"; filename=a.sql", "", true}, {`; filename="a b.sql"`, "Content-Type: text/plain\r\n", true},
+		{"", "", false}, {`; filename="a.sql"`, "Content-Type: text/plain\r\n", true}, {`; filename="a b.sql"`, "Content-Type: text/plain\r\n", true},
+		{`; filename="a.sql"`, "Content-Length: 40\r\nContent-Type: text/plain\r\n", true},
+		// PHP, busboy, formidable or Starlette read these as fields.
+		{`; filename="a.sql"`, "", false}, {"; filename=a.sql", "Content-Type: text/plain\r\n", false}, {`; filename ="a.sql"`, "Content-Type: text/plain\r\n", false},
+		{`; x='; filename="y"; z='`, "Content-Type: text/plain\r\n", false}, {`; x="\\"; filename=y`, "Content-Type: text/plain\r\n", false},
+		{`; filename="a.sql"`, "Content-Type: text/plain\r\nX-Y: z\r\n", false}, {`; filename="a.sql"`, "Content-Type: text/plain\r\nContent-Type: a/b\r\n", false},
 		{`; filename=""`, "", false}, {`; filename=""`, "Content-Type: text/plain\r\n", false}, {"; filename*=x", "", false}, {"; filename", "", false},
 		{"; filename=", "", false}, {"", "X: filename=a.sql\r\n", false}, {"", "X-Name: filename\r\n", false}, {`; x="filename"`, "", false},
 		{`; x="; filename=y"`, "", false}, {`; x="a\"; filename=y"`, "", false}, {"", "X-Y: form-data; filename=y\r\n", false},

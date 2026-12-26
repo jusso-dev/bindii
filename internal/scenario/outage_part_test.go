@@ -137,3 +137,31 @@ func TestDifferentRequestsTellOfAnOutage(t *testing.T) {
 		}
 	}
 }
+
+// What was an outage an hour ago is none now, and what failed then does not help
+// to tell of another one.
+func TestSignsOfAnOutageWearOff(t *testing.T) {
+	s, now := newSigStore(10), time.Duration(0)
+	send := func(query string, worked int) bool {
+		x := ev("203.0.113.1", now, "/", 0)
+		x.Worked = worked
+		x.SetText("/a", query, nil)
+		x.SetStatus(500)
+		s.noteFailing(x)
+		return s.outage(x)
+	}
+	if !send("q=kettle", 2) || !send("q=teapot", 1) || !send("q=saucer", 0) {
+		t.Fatal("no outage")
+	}
+	for i, query := range []string{"q=cup", "q=mug", "q=jug", "q=lid"} {
+		now += time.Hour
+		if send(query, 1) {
+			t.Errorf("%d: one a while ago, and one now", i)
+		}
+	}
+	for i, query := range []string{"q=beans", "q=sugar"} {
+		if now += time.Minute; send(query, 1) != (i == 1) {
+			t.Errorf("%s: an outage %t", query, i != 1)
+		}
+	}
+}

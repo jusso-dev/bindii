@@ -227,8 +227,11 @@ func (s *sigStore) noteFailing(ev *scoring.Event) {
 	if x.endpoint != endpoint {
 		x.endpoint, x.at, x.once = endpoint, time.Time{}, [2]uint64{}
 	}
+	if ev.Time.Sub(x.touched) > failingFor { // that was another time
+		x.once = [2]uint64{}
+	}
 	x.touched = ev.Time
-	if ev.Worked == 1 && x.at.IsZero() {
+	if ev.Worked == 1 && ev.Time.Sub(x.at) > failingFor {
 		for i, h := range x.once {
 			if h == ev.PayloadHash {
 				return
@@ -239,7 +242,7 @@ func (s *sigStore) noteFailing(ev *scoring.Event) {
 			}
 		}
 	}
-	x.at = ev.Time
+	x.at, x.once = ev.Time, [2]uint64{}
 }
 
 // outage reports whether the application has failed there lately for what had
