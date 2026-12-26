@@ -146,6 +146,29 @@ func TestScannersDoNotSwitchDecoysOff(t *testing.T) {
 	}
 }
 
+// Servers often send whoever asks for their address to the right name. If that is
+// known, it is what counts.
+func TestTheAddressOfASiteWithANameDoesNotCount(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != "shop.example" {
+			http.Redirect(w, r, "https://shop.example"+r.URL.Path, http.StatusMovedPermanently)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(up.Close)
+	cfg := deceptionConfig(t, up.URL, config.ModeEnforce)
+	cfg.Upstream.PreserveHost = true
+	decoys := decoysFromConfig(&cfg)
+	for _, names := range [][]string{nil, {"shop.example"}} {
+		cfg.TLS.ACME.Domains = names
+		served, clear, pending := probeAll(t.Context(), &cfg, nil, decoys, newKnownEndpoints(), slog.New(slog.DiscardHandler))
+		if want := len(decoys) * len(names); len(clear) != want || len(served) != len(decoys)-want || pending != 0 {
+			t.Errorf("with the names %v: %d served, %d of %d clear, %d pending", names, len(served), len(clear), len(decoys), pending)
+		}
+	}
+}
+
 // With routes, nothing goes to upstream.url, and nobody has to set it.
 func TestConflictCheckAsksOnlyWhereRequestsGo(t *testing.T) {
 	cfg := deceptionConfig(t, "http://127.0.0.1:1", config.ModeEnforce)

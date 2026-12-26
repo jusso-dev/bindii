@@ -122,13 +122,13 @@ func ProbeUpstream(ctx context.Context, upstream, host string, decoys []*Decoy, 
 	case verdictUnknown:
 		res.Errors = len(decoys)
 		log.Warn("decoy conflict check could not reach the upstream; decoys stay disabled until a probe succeeds",
-			"component", "deception", "upstream", base.Host)
+			"component", "deception", "upstream", base.Host, "host", host)
 		return res
 	case verdictServed:
 		for _, d := range decoys {
 			res.Served[d.Key()] = ReasonCatchAll
 		}
-		log.Warn("upstream answers unknown paths; all decoys disabled for it", "component", "deception", "upstream", base.Host)
+		log.Warn("upstream answers unknown paths; all decoys disabled for it", "component", "deception", "upstream", base.Host, "host", host)
 		return res
 	}
 

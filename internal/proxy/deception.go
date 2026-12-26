@@ -190,8 +190,10 @@ func (d *DeceptionService) sweep(ctx context.Context) {
 // address.
 type site struct {
 	upstream, host string
-	// asked is whether only visitors have named it, who may name anything.
-	asked bool
+	// pages is whether nothing counts but a page that is there. Visitors may
+	// name anything, and the address of a server whose name is known may lead
+	// there, whatever the path.
+	pages bool
 }
 
 // sites returns where requests may go, and the routes to each. A route that
@@ -212,6 +214,7 @@ func sites(cfg *config.Config, asked []string) (all []site, routes map[site][]co
 			for i, n := range names {
 				if !strings.HasPrefix(n, "*") && strings.HasSuffix(hostName(hostOnly(n)), name) && !slices.Contains(names[:min(i, known)], n) {
 					to = append(to, site{r.Upstream, n, i >= known})
+					to[0].pages = to[0].pages || i < known
 				}
 			}
 		}
@@ -227,9 +230,7 @@ func sites(cfg *config.Config, asked []string) (all []site, routes map[site][]co
 
 // probeAll probes every site that requests may go to (see sites). A decoy is
 // clear only when it is on all of them; served on any wins. What an upstream has
-// is noted in known. Of a site that only visitors have named, nothing counts but
-// a page: scanners ask for an address, and may be sent to the right name then,
-// whatever the path.
+// is noted in known.
 func probeAll(ctx context.Context, cfg *config.Config, asked []string, decoys []*deception.Decoy, known *knownEndpoints, log *slog.Logger) (served map[string]string, clear map[string]bool, pending int) {
 	all, routes := sites(cfg, asked)
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
@@ -238,9 +239,13 @@ func probeAll(ctx context.Context, cfg *config.Config, asked []string, decoys []
 	clear = map[string]bool{}
 	votes := map[string]int{}
 	for _, s := range all {
-		res := deception.ProbeUpstream(ctx, s.upstream, s.host, decoys, nil, log)
+		siteLog := log
+		if s.pages { // that it answers everything alike, or not at all, has no effect
+			siteLog = slog.New(slog.DiscardHandler)
+		}
+		res := deception.ProbeUpstream(ctx, s.upstream, s.host, decoys, nil, siteLog)
 		for k, v := range res.Served {
-			if !s.asked || v != deception.ReasonCatchAll {
+			if !s.pages || v != deception.ReasonCatchAll {
 				served[k] = v
 			}
 		}
@@ -258,7 +263,7 @@ func probeAll(ctx context.Context, cfg *config.Config, asked []string, decoys []
 			}
 		}
 		for _, dc := range decoys {
-			if k := dc.Key(); res.Clear[k] || s.asked {
+			if k := dc.Key(); res.Clear[k] || s.pages {
 				votes[k]++
 			}
 		}
