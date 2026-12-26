@@ -508,7 +508,10 @@ func payload(normPath, params, rawQuery string, body []byte, basic uint64, conte
 			t := normToken(last, w)
 			if content := prefix == "b:" && file || f.in && f.file; !content {
 				if isHostName(t) || w.before == ":" && isInt(t) { // or a port, see normToken: often nothing else differs
-					add(prefix, strings.ToLower(t), 3)
+					// Words that differ in the last letter have much the same hash,
+					// which is as it should be for msg-17 and msg-18, but not here.
+					t = strings.ToLower(t)
+					add(prefix, t+prefix+t, 3)
 				} else if isMeasure(t) {
 					add(prefix, "{int}", 1)
 				} else {
