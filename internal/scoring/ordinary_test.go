@@ -212,6 +212,28 @@ func TestAddressesOfOneHostAreNoVisitors(t *testing.T) {
 	}
 }
 
+// The same without a fingerprint that stays: the browser is another each time.
+func TestNewAddressAndBrowserEachTime(t *testing.T) {
+	probe := func(address func(i int) string) (peak float64) {
+		s := newSim(t)
+		for i := range 50 {
+			c := client(address(i), fmt.Sprint("agent-", i))
+			c.UserAgent = "one" // more than a few make a shared address of it, which does not score as much
+			ev := req(c, "POST", "/api/search", "", fuzzPayloads[i%len(fuzzPayloads)]+fmt.Sprint("v", i), 400)
+			peak = max(peak, s.step(ev, 300*time.Millisecond).Score)
+		}
+		return peak
+	}
+	one := probe(func(int) string { return "2001:470:1:1::1" })
+	many := probe(func(i int) string { return fmt.Sprintf("2001:470:1:1::%x", i+1) })
+	if many != one || one < 40 {
+		t.Errorf("50 rejected probes score %.1f from one address, and %.1f from one /64", one, many)
+	}
+	if home := probe(func(i int) string { return fmt.Sprintf("fd00:1:1:1::%x", i+1) }); home >= one {
+		t.Errorf("50 people on an internal network score %.1f together", home)
+	}
+}
+
 // A client alone in its network is no corroboration of itself. Another one that
 // misbehaves there is.
 func TestContextTakesSomeoneElse(t *testing.T) {

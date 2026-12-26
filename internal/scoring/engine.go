@@ -13,6 +13,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/jusso-dev/bindii/internal/identity"
 )
 
 // Weights are the points each detector contributes at full strength.
@@ -270,9 +272,7 @@ func (e *Engine) keysFor(ev *Event, s *Settings) []Key {
 		var v string
 		switch k {
 		case KeyIP:
-			if ev.Client.IP.IsValid() {
-				v = ev.Client.IP.String()
-			}
+			v = identity.HostName(ev.Client.IP) // an IPv6 host may use another address each time
 		case KeyJA4:
 			v = ev.Client.JA4
 		case KeyCorrelation:

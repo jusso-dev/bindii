@@ -363,8 +363,11 @@ func (g *RolloutGate) ShadowForKey(k scoring.Key, t time.Time) bool {
 	}
 	var prefix string
 	switch k.Kind {
-	case scoring.KeyIP:
-		prefix = "ip:"
+	case scoring.KeyIP, scoring.KeyPrefix:
+		if host, ok := hostOf(k); ok {
+			return !g.bucketer.Load().InCanary("ip:"+host, s.percent, t)
+		}
+		prefix = k.Kind.String() + ":"
 	case scoring.KeyCorrelation:
 		prefix = "corr:"
 	case scoring.KeySession:
@@ -373,6 +376,20 @@ func (g *RolloutGate) ShadowForKey(k scoring.Key, t time.Time) bool {
 		prefix = k.Kind.String() + ":"
 	}
 	return !g.bucketer.Load().InCanary(prefix+k.Val, s.percent, t)
+}
+
+// hostOf returns the client that a key for an address, or for the /64 of an IPv6
+// host, stands for. A wider network is no client.
+func hostOf(k scoring.Key) (host string, ok bool) {
+	a, err := netip.ParseAddr(k.Val)
+	if k.Kind == scoring.KeyPrefix {
+		var p netip.Prefix
+		p, err = netip.ParsePrefix(k.Val)
+		if a = p.Addr(); p != identity.HostNet(a) {
+			return "", false
+		}
+	}
+	return identity.HostName(a), err == nil
 }
 
 // ShadowForClient is ShadowForKey for a decision on a correlation key at one
@@ -559,7 +576,7 @@ func (g *RolloutGate) inCanary(rc *RequestContext, s *gateSettings) bool {
 	switch s.canaryKey {
 	case "ip":
 		if rc.Client.IP.IsValid() {
-			key = "ip:" + rc.Client.IP.String()
+			key = "ip:" + identity.HostName(rc.Client.IP)
 		}
 	case "session":
 		if g.sessionKey != nil {
@@ -575,7 +592,7 @@ func (g *RolloutGate) inCanary(rc *RequestContext, s *gateSettings) bool {
 	if key == "" && rc.Client.IP.IsValid() {
 		// Without the configured key, fall back to the IP so the client is
 		// still bucketed stably.
-		key = "ip:" + rc.Client.IP.String()
+		key = "ip:" + identity.HostName(rc.Client.IP)
 	}
 	if key == "" {
 		return false

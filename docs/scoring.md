@@ -35,7 +35,7 @@ Events are timestamped when the request arrives and recorded when its response c
 
 ## Keys
 
-`scoring.keys` selects the identities tracked, from `ip`, `ja4`, `correlation`, `session`, `prefix` and `asn`. The default is `[ip, correlation, session, prefix]`.
+`scoring.keys` selects the identities tracked, from `ip`, `ja4`, `correlation`, `session`, `prefix` and `asn`. The default is `[ip, correlation, session, prefix]`. For `ip`, all addresses of one public IPv6 /64 are one client, because every host has that many and may use another each time.
 
 Keys fall into two groups:
 

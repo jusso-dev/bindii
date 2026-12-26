@@ -24,7 +24,7 @@ Decisions created while Bindii is in shadow mode or forced shadow, or in canary 
 | `canary_key` | Bucketed by | Notes |
 | --- | --- | --- |
 | `correlation` | Correlation key (TLS, HTTP/2 and header fingerprints) | Default. Common browser fingerprints are flagged `common` and fall back to the IP |
-| `ip` | Client IP | Clients behind one NAT share a bucket |
+| `ip` | Client IP, or the /64 of a public IPv6 address | Clients behind one NAT share a bucket |
 | `session` | Salted hash of the session cookie or `Authorization` header | Falls back to the IP for requests without a session |
 
 Canary selection is a rollout tool, not a security boundary. A client that can change its key can move between buckets:

@@ -54,6 +54,11 @@ func TestDecoyGivesWayToANewPage(t *testing.T) {
 		t.Fatal("a client that hit a decoy is not held")
 	}
 
+	// An IPv6 host that comes with a second address is held at all of them.
+	getAs(t, base, "/mcp", "2001:470:1:5::1", nil)
+	getAs(t, base, "/mcp", "2001:470:1:5::2", nil)
+	waitFor(t, func() bool { return held("2001:470:1:5::3") })
+
 	down.Store(true)
 	deployed.Store(true)
 	getAs(t, base, "/mcp", "203.0.113.92", nil)
@@ -62,7 +67,7 @@ func TestDecoyGivesWayToANewPage(t *testing.T) {
 		t.Error("a decoy gave way while the application was down")
 	}
 	down.Store(false)
-	waitFor(t, func() bool { return !held("203.0.113.92") })
+	waitFor(t, func() bool { return !held("203.0.113.92") && !held("2001:470:1:5::3") })
 	if _, body := getAs(t, base, "/mcp", "203.0.113.92", nil); !strings.Contains(body, "app /mcp") {
 		t.Errorf("the client gets %.60q", body)
 	}

@@ -2,11 +2,14 @@ package observe
 
 import (
 	"fmt"
+	"net/netip"
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/jusso-dev/bindii/internal/identity"
 )
 
 // Condition is the current state of an alert rule.
@@ -188,11 +191,21 @@ func (d *CampaignDetector) SetOptions(o CampaignOptions) { d.opts.Store(&o) }
 // backdated or future timestamp cannot hide or stretch the window. It
 // never blocks; if the detector falls behind the observation is dropped.
 func (d *CampaignDetector) Observe(client, scenario string, asn uint32, ja4, decoy string) {
+	client = hostOf(client)
 	select {
 	case d.in <- campaignObs{at: d.now(), client: client, scenario: scenario, asn: asn, ja4: ja4, decoy: decoy}:
 	default:
 		d.drop.Add(1)
 	}
+}
+
+// hostOf returns what stands for a client: an IPv6 host has a /64, and is no
+// campaign with it.
+func hostOf(client string) string {
+	if a, err := netip.ParseAddr(client); err == nil {
+		return identity.HostName(a)
+	}
+	return client
 }
 
 func (d *CampaignDetector) run() {
@@ -229,6 +242,7 @@ func (d *CampaignDetector) run() {
 // do not count towards the campaign thresholds (decoys are not agentic
 // scenarios), but a campaign's summary lists the decoys it touched.
 func (d *CampaignDetector) ObserveDecoy(client, decoy string) {
+	client = hostOf(client)
 	select {
 	case d.in <- campaignObs{context: true, at: d.now(), client: client, decoy: decoy}:
 	default:

@@ -10,6 +10,7 @@ import (
 
 	"github.com/jusso-dev/bindii/internal/deception"
 	"github.com/jusso-dev/bindii/internal/decision"
+	"github.com/jusso-dev/bindii/internal/identity"
 	"github.com/jusso-dev/bindii/internal/scoring"
 )
 
@@ -236,6 +237,9 @@ func (d *DeceptionService) release(visitors, others []deception.Hit) (removed in
 				case scoring.KeyIP:
 					at, _ = netip.ParseAddr(k.Val)
 					f(held{decision.ScopeIP, k.Val}, h.Time)
+					if n := identity.HostNet(at); !n.IsSingleIP() {
+						f(held{decision.ScopeCIDR, n.String()}, h.Time) // see scenario.Match
+					}
 				case scoring.KeyCorrelation:
 					f(held{decision.ScopeCorrelation, k.Val}, h.Time)
 					if at.IsValid() {

@@ -98,6 +98,8 @@ Only an answer of the application clears a value, and only for the host that was
 
 `groupby`, `distinct` and `spread` take a plain event field such as `evt.Client.IP`, `evt.Client.CorrelationKey`, `evt.SessionKey`, `evt.Path` or `evt.PayloadSig`, so group keys stay bounded. `groupby` defaults to `evt.Client.IP`.
 
+**IPv6:** every IPv6 host has a /64 and may send each request from another address of it, so `groupby: evt.Client.IP` counts the addresses of one public /64 as one client, like the people behind one IPv4 address. With `scope: ip`, the decision is for the one address if nothing that counted came from another, and for the whole /64 (scope `cidr`) if something did, or as soon as the client goes on from another. The addresses of an internal network count one by one. In filters, `distinct` and `spread`, `evt.Client.IP` is the exact address. Somebody who has many /64 networks (a home connection often has 16 or 256) and pretends to be another browser each time is as many clients, as with many IPv4 addresses.
+
 ### Decisions on a fingerprint
 
 A correlation key is a fingerprint, not an identity. Behind a proxy that ends TLS it is little more than the browser, its version and its language, and until more than 50 addresses use it within ten minutes it does not count as common. Whoever has the same browser as an attacker, who may have chosen it for that reason, would suffer from a decision on the key.

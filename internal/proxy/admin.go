@@ -68,9 +68,13 @@ func (b *AdminBackend) Decisions() *decision.Store { return b.s.decep.DecisionSt
 // Passed implements admin.Backend.
 func (b *AdminBackend) Passed(d decision.Decision) bool {
 	host, _, ok := decision.SplitClient(d.Value)
-	if d.Scope == decision.ScopeIP {
+	switch d.Scope {
+	case decision.ScopeIP:
 		a, err := netip.ParseAddr(d.Value)
 		host, ok = identity.HostNet(a), err == nil
+	case decision.ScopeCIDR: // all addresses of an IPv6 host
+		p, err := netip.ParsePrefix(d.Value)
+		host, ok = p, err == nil
 	}
 	return ok && b.s.chal.passedAt(host)
 }
@@ -330,7 +334,7 @@ func (b *AdminBackend) Inspect(key string) (admin.Inspect, error) {
 			c.ASN = b.s.ident.enricher.Lookup(a).ASN
 		}
 		out.ASN = c.ASN
-		sk = scoring.Key{Kind: scoring.KeyIP, Val: out.Key}
+		sk = scoring.Key{Kind: scoring.KeyIP, Val: identity.HostName(a)}
 		if r, ok := b.allowReason(c); ok {
 			out.Allowlisted = r
 		}

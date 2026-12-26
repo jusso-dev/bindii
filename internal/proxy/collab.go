@@ -174,14 +174,20 @@ func (s *CollabService) observe(rc *RequestContext) {
 // Matched reports IP-scoped scenario matches that act on traffic. Log-only
 // and staged scenarios are not evidence the operator has accepted.
 func (s *CollabService) Matched(m scenario.Match) {
-	if m.Key.Kind != scoring.KeyIP || m.Action == "" || m.Action == "log" || strings.HasSuffix(m.Scenario, "@staged") {
+	ip := m.Key.Val
+	if _, ok := hostOf(m.Key); ok && m.Key.Kind == scoring.KeyPrefix {
+		ip = m.ClientIP // all addresses of an IPv6 host
+	} else if m.Key.Kind != scoring.KeyIP {
 		return
 	}
-	c, ok := s.client(m.Key.Val, "")
+	if m.Action == "" || m.Action == "log" || strings.HasSuffix(m.Scenario, "@staged") {
+		return
+	}
+	c, ok := s.client(ip, "")
 	if !ok || s.allowlisted(c) {
 		return
 	}
-	s.Client.Report(collab.Observation{IP: m.Key.Val, ASN: c.ASN, Scenario: m.Scenario, Evidence: collab.EvidenceScenarioMatch, ObservedAt: m.Time})
+	s.Client.Report(collab.Observation{IP: ip, ASN: c.ASN, Scenario: m.Scenario, Evidence: collab.EvidenceScenarioMatch, ObservedAt: m.Time})
 }
 
 func corrOrEmpty(rc *RequestContext) string {

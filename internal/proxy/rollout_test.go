@@ -363,6 +363,19 @@ func TestCanaryDecisionsOutsideCanaryAreShadow(t *testing.T) {
 	if agree != 300 {
 		t.Fatalf("request and key bucketing disagree for %d of 300", 300-agree)
 	}
+	// An IPv6 host is in the canary with all its addresses or with none, and a
+	// decision on all of them follows.
+	for i := range 100 {
+		host := fmt.Sprintf("2001:db8:7:%x::", i)
+		want := g.ShadowForKey(scoring.Key{Kind: scoring.KeyPrefix, Val: host + "/64"}, now)
+		for n := range 5 {
+			ip := netip.MustParseAddr(fmt.Sprintf("%s%x", host, n+1))
+			byReq := g.ShadowForRequest(&RequestContext{ReceivedAt: now, Client: identity.Client{IP: ip}})
+			if byKey := g.ShadowForKey(scoring.Key{Kind: scoring.KeyIP, Val: ip.String()}, now); byReq != want || byKey != want {
+				t.Fatalf("%s: a decision on the /64 is a shadow: %t, one on the address: %t, the request is outside the canary: %t", ip, want, byKey, byReq)
+			}
+		}
+	}
 	if shadow < 200 || shadow > 270 {
 		t.Fatalf("%d of 300 shadow at 20%% canary", shadow)
 	}

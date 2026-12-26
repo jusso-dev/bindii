@@ -77,6 +77,18 @@ func HostNet(ip netip.Addr) netip.Prefix {
 	return p
 }
 
+// HostName returns HostNet as text: an address, or a /64.
+func HostName(ip netip.Addr) string {
+	p := HostNet(ip)
+	switch {
+	case !p.IsValid():
+		return ""
+	case p.IsSingleIP():
+		return p.Addr().String()
+	}
+	return p.String()
+}
+
 func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s

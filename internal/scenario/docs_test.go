@@ -22,7 +22,7 @@ func TestFieldsAreDocumented(t *testing.T) {
 	code := map[string]string{}
 	fields := func(prefix string, v any) {
 		for i := range reflect.TypeOf(v).NumField() {
-			if f := reflect.TypeOf(v).Field(i); f.Type != reflect.TypeOf(Client{}) {
+			if f := reflect.TypeOf(v).Field(i); f.IsExported() && f.Type != reflect.TypeOf(Client{}) {
 				code[prefix+f.Name] = types[f.Type.Kind()]
 			}
 		}

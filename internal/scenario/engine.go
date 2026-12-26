@@ -258,6 +258,9 @@ type group struct {
 	seq         []seqLevel    // a sequence's steps
 	latest      int64         // the latest event of a sequence, in nanoseconds
 	from        []source      // see Match.From; at most maxSources, latest last
+	addr        netip.Addr    // where what counted came from, if the group is a host
+	moves       bool          // the host has used more than that one address
+	held        netip.Prefix  // what the last decision on the host was for
 	counted     time.Time     // when the last value with its full weight came
 	countedTook time.Duration // until that was answered
 	lastFire    time.Time
@@ -334,7 +337,12 @@ func (s *Scenario) horizon() time.Duration {
 
 // took records that an event from an address counted.
 func (g *group) took(s *Scenario, e *Evt, a netip.Addr, now time.Time, weight int) {
-	if s.Others() == "" || !a.IsValid() {
+	if !a.IsValid() {
+		return
+	}
+	g.moves = g.moves || g.addr.IsValid() && g.addr != a
+	g.addr = a
+	if s.Others() == "" {
 		return
 	}
 	x := source{net: identity.HostNet(a), addr: a.Unmap(), n: weight, level: weight, at: now.UnixNano()}
@@ -835,10 +843,19 @@ func (st *scenState) fire(s *Scenario, g *group, ev *scoring.Event, groupVal str
 			return Match{}, false
 		}
 	}
+	at := g.host(ev.Client.IP)
+	if s.perHost() {
+		fresh = g.held.IsValid() && !g.held.Contains(at.Addr())
+	}
 	if guard := time.Duration(s.ReentryGuard); guard > 0 && !g.lastFire.IsZero() && now.Sub(g.lastFire) < guard && !fresh {
 		return Match{}, false
 	}
 	m := st.match(s, ev, groupVal, now)
+	if s.perHost() {
+		if g.held = at; !at.IsSingleIP() {
+			m.Key = scoring.Key{Kind: scoring.KeyPrefix, Val: at.String()}
+		}
+	}
 	if m.Key.Val == "" {
 		return Match{}, false // no value for the decision scope (for example no session)
 	}
@@ -852,13 +869,24 @@ func (st *scenState) fire(s *Scenario, g *group, ev *scoring.Event, groupVal str
 	return m, true
 }
 
+// host returns the addresses that a decision on a host has to be for. An IPv6
+// host has a /64. If it has used one address only, that is enough, because in
+// some networks others have the rest.
+func (g *group) host(a netip.Addr) netip.Prefix {
+	a = a.Unmap()
+	if g.moves {
+		return identity.HostNet(a)
+	}
+	return netip.PrefixFrom(a, a.BitLen())
+}
+
 func (st *scenState) match(s *Scenario, ev *scoring.Event, groupVal string, now time.Time) Match {
 	var val string
 	c := ev.Client
 	switch s.scope {
 	case scoring.KeyIP:
 		if c.IP.IsValid() {
-			val = c.IP.String()
+			val = c.IP.Unmap().String()
 		}
 	case scoring.KeyCorrelation:
 		val = c.CorrelationKey

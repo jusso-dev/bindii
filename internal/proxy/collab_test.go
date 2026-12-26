@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -82,12 +83,15 @@ func TestCollabScoreAndScenarioThresholds(t *testing.T) {
 	s.Matched(scenario.Match{Scenario: "bindii/x", Key: scoring.Key{Kind: scoring.KeyIP, Val: "203.0.113.6"}, Action: "log", Time: now})
 	s.Matched(scenario.Match{Scenario: "bindii/x@staged", Key: scoring.Key{Kind: scoring.KeyIP, Val: "203.0.113.7"}, Action: "block", Time: now})
 	s.Matched(scenario.Match{Scenario: "bindii/x", Key: scoring.Key{Kind: scoring.KeyCorrelation, Val: "c"}, Action: "block", Time: now})
+	// For all addresses of one host, and for a network.
+	s.Matched(scenario.Match{Scenario: "bindii/x", Key: scoring.Key{Kind: scoring.KeyPrefix, Val: "2001:470:1:2::/64"}, ClientIP: "2001:470:1:2::9", Action: "block", Time: now})
+	s.Matched(scenario.Match{Scenario: "bindii/x", Key: scoring.Key{Kind: scoring.KeyPrefix, Val: "203.0.113.0/24"}, ClientIP: "203.0.113.8", Action: "block", Time: now})
 	got := map[string]collab.Evidence{}
 	for _, sg := range queued(s) {
 		got[sg.IP] = sg.Evidence
 	}
-	want := map[string]collab.Evidence{"203.0.113.2": collab.EvidenceScoreThreshold, "203.0.113.5": collab.EvidenceScenarioMatch}
-	if len(got) != len(want) || got["203.0.113.2"] != want["203.0.113.2"] || got["203.0.113.5"] != want["203.0.113.5"] {
+	want := map[string]collab.Evidence{"203.0.113.2": collab.EvidenceScoreThreshold, "203.0.113.5": collab.EvidenceScenarioMatch, "2001:470:1:2::9": collab.EvidenceScenarioMatch}
+	if !maps.Equal(got, want) {
 		t.Fatalf("signals %v, want %v", got, want)
 	}
 	// min_score is hot-reloadable.
@@ -95,7 +99,7 @@ func TestCollabScoreAndScenarioThresholds(t *testing.T) {
 	c.Collab.Enabled, c.Collab.ShareSignals, c.Collab.MinScore = true, true, 40
 	s.Reload(&c)
 	s.observe(rc("203.0.113.1", 50))
-	if len(queued(s)) != 3 {
+	if len(queued(s)) != 4 {
 		t.Fatal("min_score reload not applied")
 	}
 }

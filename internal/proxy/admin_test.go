@@ -310,6 +310,11 @@ func TestStatusOfInspectionAndPasses(t *testing.T) {
 			t.Errorf("%s has passed: %t", v, got)
 		}
 	}
+	for v, want := range map[string]bool{"2001:db8:1:2::/64": true, "2001:db8:1:3::/64": false, "2001:db8:1::/48": false, "203.0.113.0/24": false} {
+		if got := passed(decision.ScopeCIDR, v); got != want {
+			t.Errorf("%s has passed: %t", v, got)
+		}
+	}
 	if !passed(decision.ScopeClient, "203.0.113.9|k") || passed(decision.ScopeCorrelation, "203.0.113.9") || passed(decision.ScopeASN, "64500") {
 		t.Error("passes belong to addresses")
 	}

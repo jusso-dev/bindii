@@ -438,9 +438,12 @@ func TestCampaignDetection(t *testing.T) {
 	for i := 0; i < 100; i++ {
 		d.Observe("203.0.113."+string(rune('1'+i%5)), "bindii/x", 64500, "ja4a", "")
 	}
+	for i := range 100 { // an IPv6 host has a /64
+		d.Observe("2001:470:1:2::"+itoa(i+1), "bindii/x", 64500, "ja4a", "")
+	}
 	d.Flush()
 	if d.Evaluate().Firing {
-		t.Fatal("five clients counted as a campaign")
+		t.Fatal("six clients counted as a campaign")
 	}
 	// Many distinct clients; some also hit a decoy, and decoy hits alone
 	// (from clients outside the campaign) neither count nor appear.
@@ -458,7 +461,7 @@ func TestCampaignDetection(t *testing.T) {
 	}
 	var n Notification
 	c.Fill(&n)
-	if len(n.TopScenarios) == 0 || n.TopASNs[0] != 64500 || len(n.TopDecoys) != 1 || n.TopDecoys[0] != "/.env" || n.Details["distinct_clients"] != 35 {
+	if len(n.TopScenarios) == 0 || n.TopASNs[0] != 64500 || len(n.TopDecoys) != 1 || n.TopDecoys[0] != "/.env" || n.Details["distinct_clients"] != 36 {
 		t.Fatalf("summary: %+v", n)
 	}
 	// The window slides: everything expires.

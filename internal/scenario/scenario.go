@@ -314,11 +314,11 @@ func compileNode(file string, n *yaml.Node) (*Scenario, Errors) {
 		}
 	}
 	if def.GroupBy != "" {
-		if s.groupBy = groupFields[def.GroupBy]; s.groupBy == nil {
+		if s.groupBy = groupField(def.GroupBy); s.groupBy == nil {
 			add("groupby", "must be one of the event fields %s", fieldList())
 		}
 	} else {
-		s.groupBy = groupFields["evt.Client.IP"]
+		s.groupBy = groupField("evt.Client.IP")
 	}
 	if def.Distinct != "" {
 		if s.distinct = groupFields[def.Distinct]; s.distinct == nil {
@@ -472,6 +472,20 @@ func compileNode(file string, n *yaml.Node) (*Scenario, Errors) {
 		return nil, errs
 	}
 	return s, nil
+}
+
+// groupField returns the extractor of a groupby field. An address stands for
+// a client there, and an IPv6 host may use another of its /64 each time.
+func groupField(name string) func(*Evt) string {
+	if name == "evt.Client.IP" {
+		return func(e *Evt) string { return e.host }
+	}
+	return groupFields[name]
+}
+
+// perHost reports whether the scenario counts by address and decides on it.
+func (s *Scenario) perHost() bool {
+	return s.scope == scoring.KeyIP && (s.GroupBy == "" || s.GroupBy == "evt.Client.IP")
 }
 
 func historyGroupable(groupBy string) bool {

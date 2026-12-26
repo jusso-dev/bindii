@@ -292,7 +292,7 @@ func (s *sigStore) history(ev *scoring.Event, e *Evt) map[string]history {
 	out := make(map[string]history, len(groupKinds))
 	endpoint := s.endpoint(ev)
 	for _, k := range groupKinds {
-		v := groupFields[k](e)
+		v := groupField(k)(e)
 		if v == "" {
 			continue
 		}
