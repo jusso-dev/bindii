@@ -133,7 +133,7 @@ func TestCLIAgainstDaemon(t *testing.T) {
 		}
 	}
 	for _, args := range [][]string{{"feeds", "list"}, {"rollout", "report"}, {"decisions", "list", "--scope", "ja4"}, {"decoys", "list"}} {
-		if code, out, errOut = run(append([]string{"--config", cfg, "-o", "json"}, args...)...); code == 0 && strings.Contains(out, "null") {
+		if code, out, _ = run(append([]string{"--config", cfg, "-o", "json"}, args...)...); code == 0 && strings.Contains(out, "null") {
 			t.Errorf("%v: %q", args, out)
 		}
 	}

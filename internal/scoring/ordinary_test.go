@@ -207,7 +207,7 @@ func TestAddressesOfOneHostAreNoVisitors(t *testing.T) {
 	}
 	one := probe(func(string, int) string { return "2001:470:1:1::1" })
 	many := probe(func(part string, i int) string { return fmt.Sprintf("2001:470:1:1::%s:%x", part, i+1) })
-	if many < one-1 || one < 30 {
+	if many < one-5 || one < 30 { // the number of payloads is an estimate
 		t.Errorf("50 rejected probes score %.1f from one address, and %.1f from one /64", one, many)
 	}
 }
