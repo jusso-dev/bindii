@@ -78,6 +78,9 @@ type ResponseMeta struct {
 	Status   int
 	Bytes    int64
 	Duration time.Duration
+	// Broken reports a server error of an endpoint that answers everything
+	// with one (see brokenEndpoints).
+	Broken bool
 }
 
 // RequestContext carries per-request state through the pipeline. It is

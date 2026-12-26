@@ -191,18 +191,67 @@ func TestFingerprintSafeguardIsFinal(t *testing.T) {
 	}
 }
 
-// An IPv6 host has a /64, and does not pass for many visitors with it.
+// An IPv6 host has a /64, and does not pass for many visitors with it: it scores
+// as much as from one address.
 func TestAddressesOfOneHostAreNoVisitors(t *testing.T) {
-	s := newSim(t)
-	for i := range 60 {
-		s.step(req(client(fmt.Sprintf("2001:470:1:1::a:%x", i+1), "agent"), "GET", "/", "", "", 200), 20*time.Millisecond)
+	probe := func(address func(part string, i int) string) (peak float64) {
+		s := newSim(t)
+		for i := range 60 {
+			s.step(req(client(address("a", i), "agent"), "GET", "/", "", "", 200), 20*time.Millisecond)
+		}
+		for i := range 50 {
+			ev := req(client(address("b", i), "agent"), "POST", "/api/search", "", fuzzPayloads[i%len(fuzzPayloads)]+fmt.Sprint("v", i), 400)
+			peak = max(peak, s.step(ev, 300*time.Millisecond).Score)
+		}
+		return peak
 	}
-	peak := 0.0
-	for i := range 50 {
-		ev := req(client(fmt.Sprintf("2001:470:1:1::b:%x", i+1), "agent"), "POST", "/api/search", "", fuzzPayloads[i%len(fuzzPayloads)]+fmt.Sprint("v", i), 400)
-		peak = max(peak, s.step(ev, 300*time.Millisecond).Score)
+	one := probe(func(string, int) string { return "2001:470:1:1::1" })
+	many := probe(func(part string, i int) string { return fmt.Sprintf("2001:470:1:1::%s:%x", part, i+1) })
+	if many < one-1 || one < 30 {
+		t.Errorf("50 rejected probes score %.1f from one address, and %.1f from one /64", one, many)
 	}
-	if peak < DefaultSettings().Thresholds.Challenge {
-		t.Errorf("50 rejected probes from one /64 score %.1f at most", peak)
+}
+
+// A client alone in its network is no corroboration of itself. Another one that
+// misbehaves there is.
+func TestContextTakesSomeoneElse(t *testing.T) {
+	probe := func(addresses ...string) Result {
+		s := newSim(t)
+		var r Result
+		for i := range 60 {
+			for n, a := range addresses {
+				c := client(a, fmt.Sprint("agent-", n))
+				r = s.step(req(c, "POST", "/api/search", "", fuzzPayloads[(i+n)%len(fuzzPayloads)]+fmt.Sprint("v", i), 400), 200*time.Millisecond)
+			}
+		}
+		return r
+	}
+	if r := probe("203.0.113.5"); hasReason(r, "context") || r.Score < DefaultSettings().Thresholds.Challenge {
+		t.Errorf("one: %+v", r)
+	}
+	if r := probe("203.0.113.5", "203.0.113.6"); !hasReason(r, "context") {
+		t.Errorf("two: %+v", r)
+	}
+}
+
+// Whoever copies files to a share asks for many names, and creates them.
+func TestCopyingFilesIsNoEnumeration(t *testing.T) {
+	copyFiles := func(created int) Result {
+		s := newSim(t)
+		var r Result
+		for i := range 200 {
+			p := "/files/" + letters(1000+i)
+			r = s.step(req(client("198.51.100.7", "sync"), "HEAD", p, "", "", 404), 50*time.Millisecond)
+			if i%created == 0 {
+				r = s.step(req(client("198.51.100.7", "sync"), "PUT", p, "", "x", 201), 50*time.Millisecond)
+			}
+		}
+		return r
+	}
+	if r := copyFiles(1); hasReason(r, "enumeration") {
+		t.Errorf("a file for each name: %+v", r)
+	}
+	if r := copyFiles(20); !hasReason(r, "enumeration") || r.Score < 25 {
+		t.Errorf("a file for every twentieth name: %+v", r)
 	}
 }

@@ -2,6 +2,7 @@ package actors
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"maps"
 	"net/url"
@@ -25,6 +26,8 @@ var runners = map[string]func(ctx context.Context, a *Actor, env *Env){
 	"scanner":            runScanner,
 	"phone_visitor":      runPhoneVisitor,
 	"dashboard":          runDashboard,
+	"file_sync":          runFileSync,
+	"broken_page":        runBrokenPage,
 	"probe_mutate_retry": runProbeMutateRetry,
 	"encoding_rotation":  runEncodingRotation,
 	"enumerator":         runEnumerator,
@@ -266,6 +269,51 @@ func runDashboard(ctx context.Context, a *Actor, env *Env) {
 		}
 		a.do(ctx, env, a.ip(0), "GET", "/api/suggest?q="+url.QueryEscape(term), "", "", nil)
 		if !pause(ctx, env, a.jittered(30*time.Second, 10*time.Second)) {
+			return
+		}
+	}
+}
+
+// runFileSync copies files to a share, as fast as it can. It asks for the list
+// without a password first, looks whether each file is there before it sends
+// it, and asks for the file that a file manager would keep next to it.
+func runFileSync(ctx context.Context, a *Actor, env *Env) {
+	auth := map[string]string{"Authorization": "Basic " + base64.StdEncoding.EncodeToString([]byte("sync:correct-horse"))}
+	for i := 0; ctx.Err() == nil; i++ {
+		a.do(ctx, env, a.ip(0), "GET", "/files/", "", "", nil)
+		a.do(ctx, env, a.ip(0), "GET", "/files/", "", "", auth)
+		for n := 0; n < 40 && ctx.Err() == nil; n++ {
+			word := func(i int) string { return parts[i%len(parts)] }
+			name := fmt.Sprintf("%s-%s-%s.odt", word(n), word(n/len(parts)+i), word(a.rng.IntN(len(parts))))
+			dir := "/files/" + strings.ToLower(a.ID) + "/" + word(i) + "/"
+			a.do(ctx, env, a.ip(0), "HEAD", dir+name, "", "", auth)
+			a.do(ctx, env, a.ip(0), "PUT", dir+name, "application/octet-stream", "minutes of the meeting", auth)
+			a.do(ctx, env, a.ip(0), "HEAD", dir+"._"+name, "", "", auth)
+		}
+		if !pause(ctx, env, a.jittered(60*time.Second, 20*time.Second)) {
+			return
+		}
+	}
+}
+
+// runBrokenPage reads pages with parts that are broken: whatever they ask for
+// together, the answer is an error.
+func runBrokenPage(ctx context.Context, a *Actor, env *Env) {
+	if !pause(ctx, env, a.jittered(10*time.Second, 10*time.Second)) {
+		return
+	}
+	for i := 0; ctx.Err() == nil; i++ {
+		a.loadPage(ctx, env, 0, pages[a.rng.IntN(len(pages))])
+		var wg sync.WaitGroup
+		for n := range 6 {
+			tab := &Actor{ID: a.ID, Type: a.Type, Label: a.Label, IPs: a.IPs, UA: a.UA, AcceptLang: a.AcceptLang, seq: a.seqPtr(), client: a.httpClient(env)}
+			q := queries[(i*6+n)%len(queries)]
+			wg.Go(func() {
+				tab.do(ctx, env, tab.ip(0), "POST", "/broken/graphql", "application/json", fmt.Sprintf(`{"query": "query { %s }", "page": "%s"}`, q, parts[i%len(parts)]), nil)
+			})
+		}
+		wg.Wait()
+		if !pause(ctx, env, a.jittered(25*time.Second, 10*time.Second)) {
 			return
 		}
 	}

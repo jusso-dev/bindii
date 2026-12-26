@@ -16,9 +16,11 @@
     "slow_low": 0
   },
   "benign": {
+    "broken_page": 8,
     "browser": 40,
     "crawler": 2,
     "dashboard": 3,
+    "file_sync": 2,
     "mobile_api": 10,
     "partner_api": 2,
     "phone_visitor": 20,

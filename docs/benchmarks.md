@@ -71,6 +71,8 @@ Benign:
 | `replay` | Plays back sanitised benign sessions from `test/harness/fixtures/sessions.jsonl` (browsing, search, a mistyped sign-in, an abandoned form) |
 | `phone_visitor` | Visitors with the same phone, which is not one of the popular ones, on a site without the icons that the phone looks for. They share a fingerprint that is not common |
 | `dashboard` | A single-page application on a company's managed browser: it loads twelve parts at once, from endpoints of their own and from one GraphQL endpoint, looks things up as its user types, abandoning each request at the next letter, and signs in again when its session has expired and every part answers 401 |
+| `file_sync` | A program that copies files to a share as fast as it can: it asks for the list without the password first, looks whether each file is there before it sends it, and asks for the file that a file manager would keep next to it |
+| `broken_page` | Visitors of pages with six parts that load together and whose backend is down, so each answers 500 |
 
 Adversarial:
 

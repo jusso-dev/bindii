@@ -148,6 +148,7 @@ type Engine struct {
 	stageTimer atomic.Pointer[StageTimer]
 	responders sync.Map // ActionKind -> Responder
 	breaker    *breaker
+	broken     brokenEndpoints
 	limiter    *logging.ErrorLimiter
 	now        func() time.Time
 
@@ -419,6 +420,9 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request, next http.Handler
 			status = 0
 		}
 		rc.resp = ResponseMeta{Status: status, Bytes: rw.bytes, Duration: e.now().Sub(start)}
+		if rc.FromApp {
+			rc.resp.Broken = e.broken.note(r, status, start)
+		}
 		if rw.bytes == 0 {
 			if sz, ok := w.(interface{ Size() int }); ok && sz.Size() > 0 {
 				rc.resp.Bytes = int64(sz.Size())

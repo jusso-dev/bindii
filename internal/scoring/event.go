@@ -61,6 +61,7 @@ type Event struct {
 	SessionEstablished bool
 	MatchedRule        string // upstream WAF or app rule id if exposed
 	Decoy              bool   // request hit a decoy route
+	Broken             bool   // a server error of an endpoint that answers everything with one, whoever asks
 	ByBindii           bool   // answered by Bindii (a decoy, tarpit or block), not the application
 	Credentials        bool   // carried a password: basic authentication, or a field for one
 	basic              uint64 // a hash of the user name and password of basic authentication
@@ -214,15 +215,22 @@ var signIn = regexp.MustCompile(`(?i)(log-?[io]n|sign-?[io]n|auth|session|token|
 // asked, so that a client can learn from the answer. It cannot when its
 // session has expired (401, unless it sent a password or people sign in there),
 // when it was too slow or too fast (408, 429), when a gateway answers because
-// the application is down (from 502), or when Bindii answered.
+// the application is down (from 502), when the endpoint answers everything with
+// an error, or when Bindii answered.
 func (ev *Event) Rejected() bool {
 	switch {
-	case ev.ByBindii || ev.Status < 400 || ev.Status >= 502 || ev.Status == 408 || ev.Status == 429:
+	case ev.ByBindii || ev.Broken || ev.Status < 400 || ev.Status >= 502 || ev.Status == 408 || ev.Status == 429:
 		return false
 	case ev.Status == 401:
 		return ev.Credentials || signIn.MatchString(ev.Path)
 	}
 	return true
+}
+
+// Created reports that the client put something there. PUT is for that, and 201
+// says so.
+func (ev *Event) Created() bool {
+	return !ev.ByBindii && (ev.Status == 201 || ev.Method == "PUT" && ev.Status >= 200 && ev.Status < 300)
 }
 
 // RequestPath returns the escaped path of u for inspection, at most

@@ -118,6 +118,8 @@ func Enumeration(s *Summary, _ *Event) (float64, string) {
 		nf = ramp(float64(s.Distinct404), 8, 40) * ramp(float64(s.ShortNotFound)/float64(s.ShortRequests), 0.3, 0.7)
 	}
 	score := math.Max(math.Max(paths, qkeys), math.Max(walk, nf))
+	// Whoever puts a file there for every few that it asks for is copying them.
+	score *= 1 - ramp(float64(s.ShortCreated)/float64(max(s.ShortRequests, 1)), 0, 0.25)
 	if score == 0 {
 		return 0, ""
 	}

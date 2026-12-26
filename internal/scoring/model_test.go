@@ -113,6 +113,7 @@ func (w *plainWindow) check(s *Summary, now int64) string {
 	same("ShortNotFound", s.ShortNotFound, count(time.Second, 60, status(404, 404)))
 	same("ShortRejected", s.ShortRejected, count(time.Second, 60, rejected))
 	same("ShortDecoy", s.ShortDecoy, count(time.Second, 60, func(ev *Event) bool { return ev.Decoy }))
+	same("ShortCreated", s.ShortCreated, count(time.Second, 60, func(ev *Event) bool { return ev.Method == "PUT" && ev.Status == 200 && !ev.ByBindii }))
 	same("LongRequests", s.LongRequests, count(time.Minute, 30, status(0, 999)))
 	same("LongErrors", s.LongErrors, count(time.Minute, 30, status(400, 999)))
 
@@ -139,7 +140,7 @@ func (w *plainWindow) check(s *Summary, now int64) string {
 	distinct("DistinctQKeys", s.DistinctQKeys, func(ev *Event) []string { return ev.QueryKeys })
 	distinct("DistinctIPs", s.DistinctIPs, func(ev *Event) []string { return one(ev.Client.IP.String()) })
 	distinct("DistinctBadIPs", s.DistinctBadIPs, func(ev *Event) []string {
-		if s.Key.Kind != KeyCorrelation || !rejected(ev) && !ev.Decoy {
+		if s.Key.Kind == KeyIP || s.Key.Kind == KeySession || !rejected(ev) && !ev.Decoy {
 			return nil
 		}
 		return one(ev.Client.IP.String())
@@ -263,7 +264,7 @@ func TestStoreAgainstModel(t *testing.T) {
 					t.Fatalf("seed %d, operation %d: swept %d keys, want %d", seed, op, got, removed)
 				}
 			}
-			ev := Event{Time: now, Method: pick("GET", "GET", "POST"), Path: pick("/a", "/b", "/c", "/d/{int}", "/e", "/login"), ByBindii: r.IntN(10) == 0,
+			ev := Event{Time: now, Method: pick("GET", "GET", "POST", "PUT"), Path: pick("/a", "/b", "/c", "/d/{int}", "/e", "/login"), ByBindii: r.IntN(10) == 0,
 				Status: []int{0, 200, 200, 302, 401, 404, 404, 500, 503}[r.IntN(9)], Decoy: r.IntN(20) == 0, ContentType: pick("text/plain", "application/json"),
 				Encoding: EncodingFlags(r.IntN(3)), PayloadSig: []uint64{0, 1, 0xff, 0xffff}[r.IntN(4)], PayloadHash: r.Uint64N(12) * 0x9e3779b97f4a7c15,
 				IDValue: r.Int64N(4), SessionKey: pick("", "s1", "s2", "s3", "s4", "s5", "s6", "s7"), SessionEstablished: r.IntN(2) == 0,

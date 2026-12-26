@@ -43,3 +43,7 @@ actors:
     count: 20
   - type: dashboard
     count: 3
+  - type: file_sync
+    count: 2
+  - type: broken_page
+    count: 8

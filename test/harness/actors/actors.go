@@ -302,7 +302,7 @@ type Spec struct {
 // Types lists every actor type with its label.
 var Types = map[string]Label{
 	"browser": Benign, "mobile_api": Benign, "partner_api": Benign, "replay": Benign, "service": Benign, "crawler": Benign, "shared_nat": Benign, "scanner": Benign,
-	"phone_visitor": Benign, "dashboard": Benign,
+	"phone_visitor": Benign, "dashboard": Benign, "file_sync": Benign, "broken_page": Benign,
 	"probe_mutate_retry": Adversarial, "encoding_rotation": Adversarial, "enumerator": Adversarial,
 	"schema_fuzzer": Adversarial, "machine_cadence": Adversarial, "proxy_rotator": Adversarial,
 	"decoy_seeker": Adversarial, "canary_replayer": Adversarial, "slow_low": Adversarial, "adaptive": Adversarial,
@@ -476,6 +476,10 @@ func fingerprint(kind string, r *rand.Rand) (ua, lang string) {
 		return "ExampleShop/4.2.1 (iOS 18.1; iPhone15,2)", "en-AU"
 	case "phone_visitor":
 		return "Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Mobile/15E148 Safari/604.1", "en-AU,en;q=0.9"
+	case "file_sync":
+		return "rclone/v1.71.0", ""
+	case "broken_page":
+		return "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0", "en-NZ,en;q=0.8"
 	case "dashboard":
 		// The managed browser of one company.
 		return "Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36", "en-AU"

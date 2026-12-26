@@ -34,6 +34,8 @@ type App struct {
 	o  Options
 	mu sync.Mutex
 	rl map[string]*bucket
+	// shared are the names of the files on the share.
+	shared map[string]bool
 }
 
 type bucket struct {
@@ -46,7 +48,7 @@ func New(o Options) *App {
 	if o.Items <= 0 {
 		o.Items = 500
 	}
-	return &App{o: o, rl: map[string]*bucket{}}
+	return &App{o: o, rl: map[string]*bucket{}, shared: map[string]bool{}}
 }
 
 // Handler returns the app's routes.
@@ -67,6 +69,12 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("GET /api/dash/{part}", a.me)
 	mux.HandleFunc("POST /graphql", a.me)
 	mux.HandleFunc("GET /api/suggest", a.suggest)
+	mux.HandleFunc("GET /files/{name...}", a.files)
+	mux.HandleFunc("PUT /files/{name...}", a.files)
+	mux.HandleFunc("POST /broken/graphql", func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(60 * time.Millisecond)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "something went wrong"})
+	})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok") })
 	return a.limit(mux)
 }
@@ -178,6 +186,33 @@ func (a *App) suggest(w http.ResponseWriter, r *http.Request) {
 	case <-r.Context().Done():
 	case <-time.After(250 * time.Millisecond):
 		writeJSON(w, http.StatusOK, map[string]any{"q": r.URL.Query().Get("q"), "suggestions": []string{}})
+	}
+}
+
+// files is a share for files, with a password. It keeps their names only.
+func (a *App) files(w http.ResponseWriter, r *http.Request) {
+	if _, password, _ := r.BasicAuth(); password != "correct-horse" {
+		w.Header().Set("WWW-Authenticate", `Basic realm="files"`)
+		http.Error(w, "sign in required", http.StatusUnauthorized)
+		return
+	}
+	name := r.PathValue("name")
+	a.mu.Lock()
+	there := a.shared[name]
+	if r.Method == http.MethodPut {
+		if len(a.shared) > 100000 {
+			a.shared = map[string]bool{}
+		}
+		a.shared[name] = true
+	}
+	a.mu.Unlock()
+	switch {
+	case r.Method == http.MethodPut && !there:
+		w.WriteHeader(http.StatusCreated)
+	case r.Method == http.MethodPut:
+		w.WriteHeader(http.StatusNoContent)
+	case name != "" && !there:
+		http.NotFound(w, r)
 	}
 }
 

@@ -448,7 +448,8 @@ func (e *Engine) Score(ev *Event) Result {
 			}
 			own = max(own, math.Min(score, s.IPOnlyCap))
 		case aggregate(sum, ev, s):
-			if score > context.Score {
+			// Alone in it, the client would be its own corroboration.
+			if score > context.Score && sum.DistinctBadIPs >= 2 {
 				context = r
 			}
 		default:

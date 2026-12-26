@@ -73,6 +73,7 @@ type Bucket struct {
 	NotFound uint32
 	Rejected uint32 // see Event.Rejected
 	Decoy    uint32
+	Created  uint32 // see Event.Created
 }
 
 // recent is a compact record of a recent request for sequence detectors.
@@ -251,7 +252,7 @@ type Window struct {
 	sigs      distinctWindow
 	queryKeys distinctWindow
 	ips       distinctWindow
-	badIPs    distinctWindow // those with a rejected request or a decoy hit; correlation keys only
+	badIPs    distinctWindow // those with a rejected request or a decoy hit; keys that several clients can have only
 	sessions  distinctWindow // established sessions only (see Event.SessionEstablished)
 	allSess   distinctWindow // every session key, for the churn guard
 	uas       distinctWindow
@@ -285,6 +286,7 @@ type Summary struct {
 	ShortNotFound  int
 	ShortRejected  int
 	ShortDecoy     int
+	ShortCreated   int
 	LongRequests   int // last 30 min
 	LongErrors     int
 	DistinctPaths  int
@@ -356,7 +358,7 @@ func (w *Window) bucket(b []Bucket, slot int64) *Bucket {
 
 // observe folds an event into the window. methodCode and ctHash are small
 // hashes used for switching detection.
-func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, fingerprint bool) {
+func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, several bool) {
 	w.decay(now)
 	if w.FirstSeen == 0 {
 		w.FirstSeen = now
@@ -394,6 +396,9 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, fingerprint bo
 		if ev.Decoy {
 			b.Decoy++
 		}
+		if ev.Created() {
+			b.Created++
+		}
 	}
 
 	gen := shortGen(now)
@@ -412,7 +417,7 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, fingerprint bo
 		b := identity.HostNet(ev.Client.IP).Addr().As16() // an IPv6 host has a /64
 		h := maphash.Bytes(seed, b[:])
 		w.ips.add(h, gen)
-		if fingerprint && (rejected || ev.Decoy) {
+		if several && (rejected || ev.Decoy) {
 			w.badIPs.add(h, gen)
 		}
 	}
@@ -528,6 +533,7 @@ func (w *Window) summary(k Key, now int64) Summary {
 			s.ShortNotFound += int(b.NotFound)
 			s.ShortRejected += int(b.Rejected)
 			s.ShortDecoy += int(b.Decoy)
+			s.ShortCreated += int(b.Created)
 		}
 	}
 	mn := now / int64(time.Minute)
@@ -707,7 +713,7 @@ func (s *MemStore) Observe(ev *Event, keys []Key) {
 			sh.m[k] = el
 		}
 		w := &el.Value.(*entry).w
-		w.observe(ev, now, s.seed, k.Kind == KeyCorrelation)
+		w.observe(ev, now, s.seed, k.Kind != KeyIP && k.Kind != KeySession)
 		if k.Kind == KeyIP {
 			ipSessions = w.allSess.count(w.allSess.gen) // this event's session is in it, if it has one
 		}
