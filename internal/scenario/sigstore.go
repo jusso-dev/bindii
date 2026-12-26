@@ -148,7 +148,7 @@ func (e *sigEntry) seen(ev *scoring.Event, endpoint uint64, rejected bool) (h hi
 func (s *sigStore) endpoint(ev *scoring.Event) uint64 {
 	var h maphash.Hash
 	h.SetSeed(s.seed)
-	_, _ = h.WriteString(ev.Method)
+	_, _ = h.WriteString(scoring.Verb(ev.Method))
 	for seg := range strings.SplitSeq(strings.ToLower(ev.Path), "/") { // many servers do not look at the case
 		_ = h.WriteByte('/')
 		id := seg == "{int}" || seg == "{uuid}" || seg == "{hex}" || seg == "{b64}"

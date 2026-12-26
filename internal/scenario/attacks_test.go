@@ -63,7 +63,14 @@ func TestTypicalAttacks(t *testing.T) {
 		"ports to load": {func(i int) request {
 			return post("/preview", asJSON, fmt.Sprintf(`{"url":"http://127.0.0.1:%d/"}`, 1000+i))
 		}, 500, asJSON, 0},
-		"injection, 500":              {func(i int) request { return get("/items", "q="+word(i)+"'+union+select+"+word(i*3)) }, 500, page, 20},
+		"injection, 500": {func(i int) request { return get("/items", "q="+word(i)+"'+union+select+"+word(i*3)) }, 500, page, 20},
+		"injection, behind the script, 500": {func(i int) request {
+			return get("/search.php/"+word(i), "q="+word(i)+"'+union+select+"+word(i*3))
+		}, 500, page, 40},
+		"injection, behind the script, 400": {func(i int) request { return post("/api/search/"+word(i), asJSON, `{"q":"`+word(i*3)+`'"}`) }, 400, asJSON, 40},
+		"injection, a new method each time": {func(i int) request {
+			return request{method: strings.ToUpper(word(i)), path: "/api/search", contentType: asJSON, body: `{"q":"` + word(i*3) + `'"}`}
+		}, 500, asJSON, 20},
 		"blind injection, some 500":   {func(i int) request { return get("/items", "id="+strings.ReplaceAll(blind(i), " ", "+")) }, -500, page, 60},
 		"blind injection in a cookie": {func(i int) request { return with("Cookie", "lang=en; id="+strings.ReplaceAll(blind(i), ",", "%2C")) }, -500, page, 60},
 		"paths of files":              {func(i int) request { return get("/download", "file="+strings.Repeat("..%2F", 1+i%8)+"etc%2F"+word(i)) }, 400, page, 60},

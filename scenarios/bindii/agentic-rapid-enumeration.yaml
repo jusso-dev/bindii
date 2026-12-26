@@ -1,9 +1,12 @@
 name: bindii/agentic-rapid-enumeration
-description: Many distinct normalised paths in a short window, typical of automated content and object enumeration.
+description: Many distinct normalised paths that the application refuses in a short window, typical of automated content enumeration.
 type: counter
-version: 3
-# File managers ask for files of their own next to every file or folder.
-filter: '!evt.IsAsset && (evt.Status == 401 || evt.Rejected && evt.Status in [403, 404]) && !(evt.Path matches `(?i)/(\._[^/]+|\.DS_Store|desktop\.ini|Thumbs\.db|autorun\.inf)$`)'
+version: 4
+# File managers ask for files of their own next to every file or folder. Many
+# scripts take any path behind their name (/search.php/x), so whoever adds
+# another each time tries things out there, and gets other errors than 404.
+# Copying files to a full disk does, too.
+filter: '!evt.IsAsset && (evt.Status == 401 || evt.Rejected && (evt.Status in [403, 404] || evt.Status in [400, 405, 422, 500, 501] && !evt.Outage && evt.Method != "PUT")) && !(evt.Path matches `(?i)/(\._[^/]+|\.DS_Store|desktop\.ini|Thumbs\.db|autorun\.inf)$`)'
 groupby: evt.Client.IP
 distinct: evt.Path
 # A path that works after all was no guess: a client that signs in when it is

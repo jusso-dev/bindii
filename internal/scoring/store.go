@@ -446,7 +446,7 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, several bool) 
 	}
 
 	gen := shortGen(now)
-	ph := maphash.String(seed, ev.Method+" "+strings.ToLower(ev.Path)) // many servers do not look at the case
+	ph := maphash.String(seed, Verb(ev.Method)+" "+strings.ToLower(ev.Path)) // many servers do not look at the case
 	if !loaded {
 		w.paths.add(ph, gen)
 	}
@@ -587,6 +587,19 @@ const retryGap = 10 * time.Second
 
 // atOnce is the longest time in which a page sends the requests it begins with.
 const atOnce = time.Second
+
+// Verb returns the method that a request to an endpoint counts under: the name
+// itself for those that HTTP and WebDAV clients use, and one for all others. An
+// application takes them for the same, or refuses them, and anybody can make up
+// another for each request.
+func Verb(method string) string {
+	switch method {
+	case "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "QUERY",
+		"PROPFIND", "PROPPATCH", "MKCOL", "COPY", "MOVE", "LOCK", "UNLOCK", "REPORT", "SEARCH", "MKCALENDAR":
+		return method
+	}
+	return "?"
+}
 
 func methodCode(m string) uint8 {
 	switch m {

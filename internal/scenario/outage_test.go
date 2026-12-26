@@ -84,3 +84,35 @@ func TestPagesDuringAnOutage(t *testing.T) {
 		_ = s.Close(t.Context())
 	}
 }
+
+// An application that fails for every path is no reason to hold those who use
+// it, although they get as many errors as somebody who looks for its files.
+func TestFailingPathsAreNoEnumeration(t *testing.T) {
+	name := func(i int) string { return kitchen[i%24] + "-" + kitchen[(i*7+i/24)%24] }
+	for what, c := range map[string]struct {
+		method        string
+		path          func(i int) string
+		status        int
+		atOnce, times int
+		every         time.Duration
+	}{
+		"photos are copied to a full disk":  {"PUT", func(i int) string { return "/dav/files/" + name(i) + ".heic" }, 500, 1, 200, 400 * time.Millisecond},
+		"prices of all products on a page":  {"GET", func(i int) string { return "/api/products/" + name(i) + "/price" }, 500, 24, 6, 10 * time.Second},
+		"somebody looks at every page":      {"GET", func(i int) string { return "/articles/" + name(i) }, 500, 1, 60, 3 * time.Second},
+		"a page with ten parts, one a time": {"GET", func(i int) string { return "/api/" + name(i) }, 400, 10, 12, 5 * time.Second},
+	} {
+		e, n := bundled(t), 0
+		for i := range c.times {
+			for k := range c.atOnce {
+				x := ev("203.0.113.9", time.Duration(i)*c.every+time.Duration(k)*8*time.Millisecond, "/", 0)
+				x.Method, x.Took = c.method, 90*time.Millisecond
+				x.SetText(c.path(n), "", nil)
+				x.SetStatus(c.status)
+				if got := acted(run(e, x)); len(got) > 0 {
+					t.Fatalf("%s: held after %d requests by %v", what, n+1, got)
+				}
+				n++
+			}
+		}
+	}
+}
