@@ -936,12 +936,51 @@ func tokens(s string) []string {
 }
 
 // normToken replaces id-like values so cache busters, timestamps and
-// object ids do not change the payload signature.
-func normToken(t string) string {
-	if ph := classify(t); ph != "" {
+// object ids do not change the payload signature. before is the token before
+// it, which may be its name.
+func normToken(before, t string) string {
+	switch ph := classify(t); {
+	case ph != "":
 		return ph
+	case isTime(t):
+		return "{time}"
+	case numbersRequests[strings.ToLower(before)] && isPlain(t):
+		return "{id}"
 	}
 	return strings.ToLower(t)
+}
+
+// numbersRequests are names of values that are new with every request, whatever
+// it is about. An application has no use for them but to tell requests apart, or
+// to name a function in the answer.
+var numbersRequests = map[string]bool{
+	"requestid": true, "request_id": true, "request-id": true, "reqid": true, "req_id": true, "x-request-id": true,
+	"correlationid": true, "correlation_id": true, "traceid": true, "trace_id": true, "spanid": true, "span_id": true,
+	"nonce": true, "cachebuster": true, "cache_buster": true, "callback": true, "jsonp": true, "_": true,
+}
+
+// isPlain reports a short word of letters, digits, hyphens and underscores.
+func isPlain(t string) bool {
+	for i := range len(t) {
+		if !isAlnum(t[i]) && t[i] != '-' && t[i] != '_' {
+			return false
+		}
+	}
+	return len(t) <= 40
+}
+
+// isTime reports a date, a time, or a part of them as tokens leaves it:
+// 2026-12-26T08, 07.123Z. An address is none.
+func isTime(t string) bool {
+	if t == "" || len(t) > 40 || t[0] < '0' || t[0] > '9' || isDotted(t) {
+		return false
+	}
+	for i := range len(t) {
+		if (t[i] < '0' || t[i] > '9') && strings.IndexByte("-.+TZtz", t[i]) < 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // Payload fingerprints the normalised path, query and body prefix in two
@@ -975,8 +1014,9 @@ func payload(normPath, params, rawQuery string, body []byte, basic uint64) (sig,
 	}
 	if params != "" {
 		hash = fnvByte(hash, 2)
+		before := ""
 		for _, t := range tokens(params) {
-			t = normToken(t)
+			before, t = t, normToken(before, t)
 			add("m:", t, 1)
 			hash = fnvString(fnvByte(hash, 0), t)
 		}
@@ -985,15 +1025,17 @@ func payload(normPath, params, rawQuery string, body []byte, basic uint64) (sig,
 	if dq, err := url.QueryUnescape(q); err == nil {
 		q = dq
 	}
+	before := ""
 	for _, t := range tokens(q) {
-		t = normToken(t)
+		before, t = t, normToken(before, t)
 		add("q:", t, 1)
 		hash = fnvString(fnvByte(hash, 0), t)
 	}
 	if len(body) > 0 {
 		hash = fnvByte(hash, 1)
+		before = ""
 		for _, t := range tokens(string(body[:min(len(body), maxBodySignature)])) {
-			t = normToken(t)
+			before, t = t, normToken(before, t)
 			add("b:", t, 1)
 			hash = fnvString(fnvByte(hash, 0), t)
 		}

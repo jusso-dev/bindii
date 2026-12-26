@@ -25,6 +25,10 @@ type sigStore struct {
 type sigEntry struct {
 	key  string
 	last []endpointSig // latest first, at most maxEndpoints
+	// refused are the payloads that were rejected, whatever the endpoint, oldest
+	// first, at most maxRefused.
+	refused []uint32
+	tries   scoring.Tries
 }
 
 // endpointSig is the signature of the latest payload sent to an endpoint, and
@@ -36,7 +40,7 @@ type endpointSig struct {
 
 // history is what an event looks like next to those of its group before it.
 type history struct {
-	changed  bool // the payload differs materially from the one before
+	changed  bool // the payload differs materially from the one before, and from those rejected before
 	rejected bool // the application often rejects the group here
 }
 
@@ -65,9 +69,18 @@ const (
 // requests to many at once, and a client that probes one goes back to it.
 const maxEndpoints = 16
 
+// maxRefused bounds the rejected payloads remembered for a group. It is more
+// than a page shows at once.
+const maxRefused = 64
+
 // seen records a request to the endpoint and compares it with those before
-// it. The first one that an endpoint gets differs from none.
-func (e *sigEntry) seen(endpoint, sig uint64, rejected bool) (h history) {
+// it. The first one that an endpoint gets differs from none. One that is like
+// one that was rejected before changes nothing, either, unless the client tries
+// out one thing after another (scoring.Tries): a dashboard whose source of data
+// is down asks for the same again and again, in turn. payload is an exact hash
+// of endpoint and payload.
+func (e *sigEntry) seen(ev *scoring.Event, endpoint uint64, payload uint32, rejected bool) (h history) {
+	sig := ev.PayloadSig
 	i := slices.IndexFunc(e.last, func(x endpointSig) bool { return x.endpoint == endpoint })
 	share := float32(0)
 	switch {
@@ -86,6 +99,17 @@ func (e *sigEntry) seen(endpoint, sig uint64, rejected bool) (h history) {
 		share += rejectedWeight
 	}
 	e.last[0] = endpointSig{endpoint: endpoint, sig: sig, rejected: share}
+	if rejected {
+		if slices.Contains(e.refused, payload) {
+			h.changed = h.changed && e.tries.Several(ev.Time)
+		} else {
+			e.tries.Note(ev)
+			if len(e.refused) >= maxRefused {
+				e.refused = slices.Delete(e.refused, 0, 1)
+			}
+			e.refused = append(e.refused, payload)
+		}
+	}
 	return h
 }
 
@@ -148,6 +172,7 @@ func groupKind(field string) string {
 func (s *sigStore) history(ev *scoring.Event, e *Evt) map[string]history {
 	out := make(map[string]history, len(groupKinds))
 	endpoint := s.endpoint(ev)
+	payload := uint32(maphash.Comparable(s.seed, [3]uint64{endpoint, ev.PayloadSig, ev.PayloadHash})) // #nosec G115 -- a hash
 	for _, k := range groupKinds {
 		v := groupFields[k](e)
 		if v == "" {
@@ -156,7 +181,7 @@ func (s *sigStore) history(ev *scoring.Event, e *Evt) map[string]history {
 		key := k + "\x00" + v
 		if el, ok := s.m[key]; ok {
 			s.lru.MoveToFront(el)
-			out[k] = el.Value.(*sigEntry).seen(endpoint, ev.PayloadSig, e.Rejected)
+			out[k] = el.Value.(*sigEntry).seen(ev, endpoint, payload, e.Rejected)
 			continue
 		}
 		for s.lru.Len() >= s.max {
@@ -165,7 +190,7 @@ func (s *sigStore) history(ev *scoring.Event, e *Evt) map[string]history {
 			s.lru.Remove(back)
 		}
 		ent := &sigEntry{key: key}
-		ent.seen(endpoint, ev.PayloadSig, e.Rejected)
+		ent.seen(ev, endpoint, payload, e.Rejected)
 		s.m[key] = s.lru.PushFront(ent)
 	}
 	return out

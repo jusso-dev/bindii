@@ -3,6 +3,7 @@ package scenario
 import (
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -176,5 +177,68 @@ func TestPasswordGuessingMatches(t *testing.T) {
 				t.Errorf("%s from %d addresses: %d matches, want any: %t", name, addresses, matched, c.want)
 			}
 		}
+	}
+}
+
+// brokenDashboard returns the requests of a dashboard whose source of data is
+// down, as Grafana sends them: a query for each panel, all of them again with
+// every refresh, and each with a number of its own.
+func brokenDashboard(ip, key string, panels int, every, total time.Duration, status int) (evs []*scoring.Event) {
+	n := 100
+	for at := time.Duration(0); at < total; at += every {
+		for p := range panels {
+			x := ev(ip, at+time.Duration(p)*3*time.Millisecond, "/api/ds/query", status)
+			x.Method, x.ContentType, x.BrowserLike, x.Client.CorrelationKey, x.Took = "POST", "application/json", true, key, 80*time.Millisecond
+			now := t0.Add(at).UnixMilli()
+			x.SetText("/api/ds/query", fmt.Sprintf("ds_type=prometheus&requestId=SQR%d", n), fmt.Appendf(nil,
+				`{"queries":[{"refId":"A","datasource":{"type":"prometheus","uid":"prom"},"expr":"rate(kettle_%s_total[5m])","requestId":"%dA","utcOffsetSec":39600,"intervalMs":15000,"maxDataPoints":242}],"from":"%d","to":"%d"}`,
+				[]string{"boiled", "filled", "emptied", "dropped"}[p%4]+strings.Repeat("_again", p/4), p+1, now-3600000, now))
+			evs = append(evs, x)
+			n++
+		}
+	}
+	return evs
+}
+
+// Whoever watches a dashboard while its source of data is down sends what is
+// refused again and again. That is no reaction to the errors, and it is when the
+// dashboard is needed most.
+func TestDashboardWithoutItsSourceMatchesNothing(t *testing.T) {
+	for _, status := range []int{400, 403, 422, 500} {
+		for _, every := range []time.Duration{time.Second, 5 * time.Second, 30 * time.Second} {
+			for _, panels := range []int{1, 2, 4, 12, 40} {
+				e := bundled(t)
+				if got := acted(run(e, brokenDashboard("203.0.113.7", "browser", panels, every, 10*time.Minute, status)...)); len(got) > 0 {
+					t.Errorf("%d for %d panels every %s: %v", status, panels, every, got)
+				}
+			}
+		}
+	}
+	// Nor do ten colleagues with the same browser, wherever they are.
+	e := bundled(t)
+	var all []*scoring.Event
+	for i := range 10 {
+		all = append(all, brokenDashboard(fmt.Sprintf("203.0.%d.7", i), "browser", 12, 5*time.Second, 5*time.Minute, 400)...)
+	}
+	slices.SortStableFunc(all, func(a, b *scoring.Event) int { return a.Time.Compare(b.Time) })
+	if got := acted(run(e, all...)); len(got) > 0 {
+		t.Errorf("ten colleagues: %v", got)
+	}
+}
+
+// The same endpoint and the same errors, but something new each time.
+func TestQueriesTriedOutStillMatch(t *testing.T) {
+	r := rand.New(rand.NewPCG(3, 4)) // #nosec G404 -- reproducible
+	words := strings.Fields("union select from where or and sleep null users information_schema tables concat char like having group order limit cast")
+	e := bundled(t)
+	var got []string
+	for i := range 40 {
+		x := ev("203.0.113.8", time.Duration(i)*4*time.Second, "/api/ds/query", 400)
+		x.Method, x.ContentType = "POST", "application/json"
+		x.SetText("/api/ds/query", fmt.Sprintf("requestId=SQR%d", i), fmt.Appendf(nil, `{"expr":"%s' %s %s(%d) %s"}`, words[r.IntN(len(words))], words[r.IntN(len(words))], words[r.IntN(len(words))], i, words[r.IntN(len(words))]))
+		got = append(got, acted(run(e, x))...)
+	}
+	if !slices.Contains(got, "bindii/agentic-probe-mutate-retry") {
+		t.Errorf("only %v", got)
 	}
 }

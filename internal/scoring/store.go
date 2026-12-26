@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"hash/maphash"
 	"math"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -123,6 +124,19 @@ func (d *Distinct) Add(h uint64) {
 	d.Add(h)
 }
 
+// Has reports whether an item has been recorded. A sketch says so of others too,
+// the more of them the fuller it is, and from a quarter on it says no.
+func (d *Distinct) Has(h uint64) bool {
+	if d.sketch == nil {
+		return slices.Contains(d.exact, h)
+	}
+	i, set := h%sketchBits, 0
+	for _, w := range d.sketch {
+		set += popcount(w)
+	}
+	return set <= sketchBits/4 && d.sketch[i/64]&(1<<(i%64)) != 0
+}
+
 // Count estimates the number of distinct items.
 func (d *Distinct) Count() int {
 	if d.sketch == nil {
@@ -225,6 +239,19 @@ func (w *distinctWindow) add(h uint64, gen int64) {
 	}
 }
 
+// has reports whether an item was added in the last minute, or in the one before.
+func (w *distinctWindow) has(h uint64, gen int64) bool {
+	switch gen - w.gen {
+	case 0:
+		return w.cur.Has(h) || w.prev.Has(h)
+	case 1:
+		return w.cur.Has(h)
+	case -1: // a late event, see count
+		return w.prev.Has(h)
+	}
+	return false
+}
+
 // count returns distinct items over the current and previous generation,
 // which covers at least the last minute and at most the last two.
 func (w *distinctWindow) count(gen int64) int {
@@ -270,6 +297,7 @@ type Window struct {
 	movedOn        float64 // the same after a request that was not rejected
 	triedAt        int64   // when the last request that counted in full for one of those two came
 	triedTook      time.Duration
+	tries          Tries
 	encodingShifts float64 // encoding changes between failures
 	seqWalk        float64 // sequential id steps
 	lastDecay      int64
@@ -406,7 +434,12 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, several bool) 
 	var pb [16]byte
 	binary.LittleEndian.PutUint64(pb[:8], ev.PayloadHash)
 	binary.LittleEndian.PutUint64(pb[8:], ph)
-	w.sigs.add(maphash.Bytes(seed, pb[:]), gen)
+	payload := maphash.Bytes(seed, pb[:])
+	again := w.sigs.has(payload, gen)
+	w.sigs.add(payload, gen)
+	if rejected && !again {
+		w.tries.Note(ev)
+	}
 	for _, k := range ev.QueryKeys {
 		w.queryKeys.add(maphash.String(seed, k), gen)
 	}
@@ -464,10 +497,10 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, several bool) 
 			} else {
 				w.triedAt, w.triedTook = ev.Time.UnixNano(), ev.Took
 			}
-			if prev.rejected {
-				w.retryLoops += weight
-			} else {
+			if !prev.rejected {
 				w.movedOn += weight
+			} else if !again || w.tries.Several(ev.Time) {
+				w.retryLoops += weight
 			}
 		}
 		// Error-feedback chasing: after a failure the client changes how

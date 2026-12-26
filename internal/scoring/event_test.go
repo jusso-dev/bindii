@@ -2,6 +2,7 @@ package scoring
 
 import (
 	"fmt"
+	"math/rand/v2"
 	"net/url"
 	"regexp"
 	"slices"
@@ -226,5 +227,69 @@ func BenchmarkInspectText(b *testing.B) {
 				inspectText(c[0], body)
 			}
 		})
+	}
+}
+
+// What is new with every request, whatever it is about, does not make another
+// payload. Everything else does.
+func TestPayloadIgnoresWhatNumbersRequests(t *testing.T) {
+	hash := func(query, body string) uint64 {
+		_, h := Payload("/api/query", query, []byte(body))
+		return h
+	}
+	for _, c := range []struct {
+		a, b string // queries
+		same bool
+	}{
+		{"requestId=SQR101", "requestId=SQR102", true},
+		{"traceId=a-1&q=tea", "traceId=b_2&q=tea", true},
+		{"callback=jQuery18_1", "callback=jQuery18_2", true},
+		{"from=2026-12-26T08:00:07.123Z", "from=2026-12-26T08:00:12.9Z", true},
+		{"from=2026-12-26T08:00:07%2B11:00", "from=2026-12-26T09:13:07%2B11:00", true},
+		{"day=2026-12-26", "day=2026-12-27", true},
+
+		{"requestId=SQR101&q=tea", "requestId=SQR102&q=cup", false},
+		{"requestId='or 1", "requestId='and 1", true}, // a word there says nothing
+		{"requestId=1'or sleep(1)", "requestId=1'or char(1)", false},
+		{"requestId=$ne", "requestId=$gt", false},
+		{"code=SAVE101", "code=SAVE102", false},
+		{"user=cook1", "user=cook2", false},
+		{"url=127.0.0.1", "url=169.254.169.254", false},
+		{"day=2026-12-26", "day=2026-12-26'", true}, // see tokens: quotes separate
+		{"day=2026-12-26", "day=2026-12-26x", false},
+	} {
+		if got := hash(c.a, "") == hash(c.b, ""); got != c.same {
+			t.Errorf("queries %s and %s: same %t", c.a, c.b, got)
+		}
+		ja, jb := `{"`+strings.Replace(c.a, "=", `":"`, 1)+`"}`, `{"`+strings.Replace(c.b, "=", `":"`, 1)+`"}`
+		if got := hash("", ja) == hash("", jb); got != c.same && !strings.Contains(c.a, "%") && !strings.Contains(c.a, "&") {
+			t.Errorf("bodies %s and %s: same %t", ja, jb, got)
+		}
+	}
+}
+
+func TestDistinctHas(t *testing.T) {
+	var d Distinct
+	r := rand.New(rand.NewPCG(5, 6)) // #nosec G404 -- reproducible
+	var in []uint64
+	for range 2000 {
+		h := r.Uint64()
+		wrong := 0
+		for range 50 {
+			if d.Has(r.Uint64()) {
+				wrong++
+			}
+		}
+		if wrong > 30 { // a quarter, give or take
+			t.Fatalf("after %d items it claims to have %d of 50 others", len(in), wrong)
+		}
+		d.Add(h)
+		in = append(in, h)
+		if len(in) <= 100 && !d.Has(in[r.IntN(len(in))]) {
+			t.Fatalf("an item is missing after %d", len(in))
+		}
+	}
+	if d.Has(in[0]) {
+		t.Error("a sketch that is full claims to know")
 	}
 }

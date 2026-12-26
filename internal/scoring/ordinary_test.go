@@ -255,3 +255,34 @@ func TestCopyingFilesIsNoEnumeration(t *testing.T) {
 		t.Errorf("a file for every twentieth name: %+v", r)
 	}
 }
+
+// See the test of the same name for the scenarios.
+func TestDashboardWithoutItsSourceIsNotChallenged(t *testing.T) {
+	for _, status := range []int{400, 403, 422, 500} {
+		for _, every := range []time.Duration{time.Second, 5 * time.Second, 30 * time.Second} {
+			for _, panels := range []int{1, 2, 4, 12, 40} {
+				s := newSim(t)
+				c := client("198.51.100.78", "browser")
+				c.UserAgent = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0"
+				var peak Result
+				for i := range min(panels*60, 1200) {
+					p := i % panels
+					ev := req(c, "POST", "/api/ds/query", fmt.Sprintf("ds_type=prometheus&requestId=SQR%d", i),
+						fmt.Sprintf(`{"queries":[{"refId":"A","datasource":{"type":"prometheus","uid":"prom"},"expr":"rate(kettle_%s_total[5m])","requestId":"%dA","intervalMs":15000}],"from":"%d","to":"%d"}`,
+							[]string{"boiled", "filled", "emptied", "dropped"}[p%4]+strings.Repeat("_again", p/4), p+1, 1798272008626+i, 1798275608626+i), status)
+					ev.SessionKey, ev.AcceptsHTML, ev.ContentType, ev.Took = "session", false, "application/json", 80*time.Millisecond
+					gap := 3 * time.Millisecond
+					if p == 0 {
+						gap = every
+					}
+					if res := s.step(ev, gap); res.Score > peak.Score {
+						peak = Result{Score: res.Score, Reasons: slices.Clone(res.Reasons)}
+					}
+				}
+				if peak.Score >= DefaultSettings().Thresholds.Challenge {
+					t.Errorf("%d for %d panels every %s scores %.1f: %+v", status, panels, every, peak.Score, peak.Reasons)
+				}
+			}
+		}
+	}
+}

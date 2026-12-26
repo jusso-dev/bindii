@@ -166,6 +166,43 @@ func (w *plainWindow) check(s *Summary, now int64) string {
 			bad = append(bad, fmt.Sprintf("%s = %v, want %v", name, got, want))
 		}
 	}
+	// Repetitions count only for whoever has tried several things in a row that
+	// were new and rejected.
+	again, several := make([]bool, len(w.evs)), make([]bool, len(w.evs))
+	exact, perMinute := true, map[int64]map[string]bool{} // see Distinct.Has
+	var tries []int64                                     // when those came that nothing came together with
+	last, took, alone, latest := int64(0), time.Duration(0), false, int64(0)
+	for i := range w.evs {
+		cur, minute := &w.evs[i], w.at[i]/int64(time.Minute)
+		for j := range i { // two minutes are kept, and an event looks at its own and the one before
+			m := w.at[j] / int64(time.Minute)
+			if (m == latest || m == latest-1) && (m == minute || m == minute-1) && endpoint(cur) == endpoint(&w.evs[j]) && cur.PayloadHash == w.evs[j].PayloadHash {
+				again[i] = true
+			}
+		}
+		latest = max(latest, minute)
+		if perMinute[minute] == nil {
+			perMinute[minute] = map[string]bool{}
+		}
+		perMinute[minute][fmt.Sprint(endpoint(cur), cur.PayloadHash)] = true
+		exact = exact && len(perMinute[minute]) <= exactSetMax
+		if rejected(cur) && !again[i] {
+			gap := time.Duration(w.at[i] - last).Abs()
+			if last != 0 && (gap < 100*time.Millisecond || gap < time.Second && gap < took) {
+				if alone {
+					tries, alone = tries[:len(tries)-1], false
+				}
+			} else {
+				last, took, alone = max(last, w.at[i]), cur.Took, true // time does not run backwards
+				tries = append(tries, last)
+			}
+		}
+		n := 0.0
+		for _, at := range tries {
+			n += math.Exp2(-float64(max(last, w.at[i])-at) / float64(time.Minute))
+		}
+		several[i] = n >= 4
+	}
 	// Retries after a rejection and after an accepted request share the time
 	// in which only the first counts in full, so they are told apart later.
 	retried := func(afterRejection bool) float64 {
@@ -186,13 +223,15 @@ func (w *plainWindow) check(s *Summary, now int64) string {
 			} else {
 				full, answered = w.at[i], w.at[i]+int64(cur.Took)
 			}
-			if rejected(prev) == afterRejection {
+			if rejected(prev) == afterRejection && (!afterRejection || !again[i] || several[i]) {
 				sum += weight * math.Exp2(-float64(now-clock)/float64(time.Minute))
 			}
 		}
 		return sum
 	}
-	decayed("RetryLoops", s.RetryLoops, retried(true))
+	if exact {
+		decayed("RetryLoops", s.RetryLoops, retried(true))
+	}
 	decayed("MovedOn", s.MovedOn, retried(false))
 	decayed("EncodingShifts", s.EncodingShifts, w.decayed(now, func(prev, cur *Event, gap time.Duration) bool {
 		if !rejected(prev) || gap > 10*time.Second {
