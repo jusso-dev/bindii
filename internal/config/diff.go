@@ -40,7 +40,17 @@ var hotReloadable = map[string]bool{
 	"allowlist":                                    true,
 	"rollback":                                     true,
 	"challenge":                                    true,
+	"deception.enabled":                            true,
+	"deception.decoys":                             true,
+	"deception.hit_action":                         true,
+	"deception.hit_decision_duration":              true,
+	"deception.shadow_serve_decoys":                true,
+	"tarpit.enabled":                               true,
+	"tarpit.llm_bait":                              true,
+	"responses":                                    true,
 	"feeds":                                        true,
+	"collab.enabled":                               true, // off, and on again if it was on at the start
+	"collab.share_signals":                         true, // likewise
 	"collab.community_feed":                        true,
 	"collab.receive_community_feed":                true,
 	"collab.min_score":                             true,

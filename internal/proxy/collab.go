@@ -26,6 +26,7 @@ type CollabService struct {
 	Client   *collab.Client
 	log      *slog.Logger
 	minScore atomic.Uint64 // math.Float64bits
+	paused   atomic.Bool
 	cancel   context.CancelFunc
 	wg       sync.WaitGroup
 	gate     *RolloutGate
@@ -83,10 +84,17 @@ func (s *CollabService) Start() {
 	go func() { defer s.wg.Done(); s.Client.Run(ctx) }()
 }
 
-// Reload applies the hot-reloadable settings.
+// Reload applies the hot-reloadable settings. Sharing can be switched off, and
+// on again if it was on at the start.
 func (s *CollabService) Reload(c *config.Config) {
-	if s != nil {
-		s.minScore.Store(math.Float64bits(c.Collab.MinScore))
+	if s == nil {
+		return
+	}
+	s.minScore.Store(math.Float64bits(c.Collab.MinScore))
+	paused := !c.Collab.Enabled || !c.Collab.ShareSignals
+	s.Client.SetPaused(paused)
+	if s.paused.Swap(paused) != paused {
+		s.log.Info("collaborative signal sharing switched", "on", !paused)
 	}
 }
 

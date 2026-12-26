@@ -92,11 +92,40 @@ func TestCollabScoreAndScenarioThresholds(t *testing.T) {
 	}
 	// min_score is hot-reloadable.
 	c := config.Defaults()
-	c.Collab.MinScore = 40
+	c.Collab.Enabled, c.Collab.ShareSignals, c.Collab.MinScore = true, true, 40
 	s.Reload(&c)
 	s.observe(rc("203.0.113.1", 50))
 	if len(queued(s)) != 3 {
 		t.Fatal("min_score reload not applied")
+	}
+}
+
+// Whoever switches sharing off expects that nothing is shared any longer, not
+// that it is after the next restart.
+func TestCollabSwitchedOffByReload(t *testing.T) {
+	for _, off := range []func(*config.Config){func(c *config.Config) { c.Collab.Enabled = false }, func(c *config.Config) { c.Collab.ShareSignals = false }} {
+		s := testCollab(t)
+		hit := func(ip string) {
+			s.onHit(deception.Hit{Kind: deception.HitDecoy, Decoy: "/.env", Keys: []scoring.Key{{Kind: scoring.KeyIP, Val: ip}}, Time: time.Now()})
+		}
+		hit("203.0.113.7")
+		cfg := config.Defaults()
+		cfg.Collab.Enabled, cfg.Collab.ShareSignals = true, true
+		off(&cfg)
+		s.Reload(&cfg)
+		hit("203.0.113.8")
+		if got := queued(s); len(got) != 1 || s.Client.Status().Sharing {
+			t.Errorf("after switching off: %d signals, sharing %t", len(got), s.Client.Status().Sharing)
+		}
+		if err := s.Client.Flush(t.Context(), true); err != nil {
+			t.Errorf("something is sent: %v", err) // there is no such service
+		}
+		cfg.Collab.Enabled, cfg.Collab.ShareSignals = true, true
+		s.Reload(&cfg)
+		hit("203.0.113.9")
+		if got := queued(s); len(got) != 2 {
+			t.Errorf("after switching on again: %d signals", len(got))
+		}
 	}
 }
 

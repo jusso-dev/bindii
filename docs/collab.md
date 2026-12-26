@@ -27,7 +27,7 @@ collab:
     action: challenge            # log | challenge | tarpit | block
 ```
 
-`collab.community_feed`, `receive_community_feed` and `min_score` apply on a hot reload. The other settings, including `collab.enabled`, need a restart.
+`collab.community_feed`, `receive_community_feed` and `min_score` apply on a hot reload. So does switching `collab.enabled` or `share_signals` off: nothing is queued or sent from then on. Switching them on takes a restart, unless they were on when Bindii started. The other settings need a restart.
 
 The endpoint and feed URL must use HTTPS. TLS certificates are always verified.
 

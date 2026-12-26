@@ -580,6 +580,30 @@ func TestHotReloadableKeysMatchDocs(t *testing.T) {
 	if rr := RestartRequired(&a, &b); len(rr) != 0 {
 		t.Fatalf("hot-reloadable keys reported as needing a restart: %v", rr)
 	}
+	// The list in the documentation and the one in the code are the same.
+	doc, err := os.ReadFile(filepath.Join("..", "..", "docs", "configuration.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, list, _ := strings.Cut(string(doc), "Keys that are applied on reload today:")
+	list, _, _ = strings.Cut(list, "Other keys")
+	documented := map[string]bool{}
+	for line := range strings.SplitSeq(list, "\n") {
+		line, _, _ = strings.Cut(line, ";") // what needs a restart comes after it
+		for _, m := range regexp.MustCompile("`([a-z0-9_]+(?:\\.[a-z0-9_*]+)*)`").FindAllStringSubmatch(line, -1) {
+			documented[strings.TrimSuffix(m[1], ".*")] = true
+		}
+	}
+	for k := range hotReloadable {
+		if !documented[k] {
+			t.Errorf("%s is applied on reload, and docs/configuration.md does not say so", k)
+		}
+	}
+	for k := range documented {
+		if !isHot(k) {
+			t.Errorf("docs/configuration.md says that %s is applied on reload; Bindii would warn that it needs a restart", k)
+		}
+	}
 	c := Defaults()
 	c.Scenarios.QueueSize = 99
 	c.Scoring.MaxEntries = 5000

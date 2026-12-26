@@ -43,7 +43,7 @@ type Server struct {
 	decep  *DeceptionService
 	collab *CollabService
 	obs    *ObservabilityService
-	// collabEnabled is collab.enabled at start (restart-only).
+	// collabEnabled is collab.enabled at start.
 	collabEnabled bool
 	gate          *RolloutGate
 	db            *decision.DB
@@ -462,10 +462,13 @@ func (s *Server) reload(cfg *config.Config) {
 	s.decep.Apply(cfg)
 	s.gate.Reload(cfg)
 	s.chal.Apply(cfg)
-	// collab.enabled needs a restart: the community feed follows the
-	// value the daemon started with, like signal sharing does.
+	// Sharing signals and the community feed can be switched off at any
+	// time, but only be switched on if they were at the start.
 	fcfg := *cfg
-	fcfg.Collab.Enabled = s.collabEnabled
+	fcfg.Collab.Enabled = cfg.Collab.Enabled && s.collabEnabled
+	if cfg.Collab.Enabled && (!s.collabEnabled || cfg.Collab.ShareSignals && s.collab == nil) {
+		s.log.Warn("collaboration was off when Bindii started; it takes a restart to switch it on")
+	}
 	s.feeds.Reload(&fcfg, FeedOptions{BindiiVersion: s.Version})
 	s.collab.Reload(cfg)
 	s.obs.Reload(cfg)

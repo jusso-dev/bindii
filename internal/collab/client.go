@@ -94,6 +94,7 @@ type Client struct {
 	backoff    time.Duration
 	registered bool
 	revoked    bool
+	paused     bool
 	// pending is the signed batch being delivered. It is resent with the
 	// same bytes and batch id until the service acknowledges it, so a
 	// lost acknowledgement is answered with 409 rather than counted twice.
@@ -276,6 +277,9 @@ func (c *Client) Report(ob Observation) {
 	k := signalKey(s)
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.paused {
+		return
+	}
 	if q, ok := c.queue[k]; ok {
 		q.merge(s)
 		return
@@ -402,7 +406,7 @@ func (c *Client) register(ctx context.Context, now time.Time) error {
 func (c *Client) Flush(ctx context.Context, force bool) error {
 	now := c.o.Now()
 	c.mu.Lock()
-	if !force && now.Before(c.nextTry) {
+	if c.paused || !force && now.Before(c.nextTry) {
 		c.mu.Unlock()
 		return nil
 	}
@@ -534,6 +538,14 @@ func (c *Client) post(ctx context.Context, path string, raw []byte) error {
 	return nil
 }
 
+// SetPaused stops or resumes sharing. While paused nothing is queued, and what
+// is in the queue stays there.
+func (c *Client) SetPaused(paused bool) {
+	c.mu.Lock()
+	c.paused = paused
+	c.mu.Unlock()
+}
+
 // Run flushes every batch interval and persists the queue until ctx ends.
 func (c *Client) Run(ctx context.Context) {
 	t := time.NewTicker(c.o.BatchInterval)
@@ -572,7 +584,7 @@ type Status struct {
 func (c *Client) Status() Status {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return Status{NodeID: c.NodeID(), Endpoint: c.o.Endpoint, Sharing: c.o.ShareSignals, Queued: len(c.queue), Dropped: c.dropped,
+	return Status{NodeID: c.NodeID(), Endpoint: c.o.Endpoint, Sharing: c.o.ShareSignals && !c.paused, Queued: len(c.queue), Dropped: c.dropped,
 		Uploaded: c.uploaded, Registered: c.registered, Revoked: c.revoked, Pending: c.pending != nil, LastUpload: c.lastUpload, LastError: c.lastError,
 		NextTry: c.nextTry}
 }
