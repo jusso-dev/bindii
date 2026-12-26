@@ -127,6 +127,7 @@ func (s *ScoringStage) Observe(rc *RequestContext) {
 		ev = s.buildEvent(rc)
 	}
 	ev.SetStatus(rc.Response.Status)
+	ev.Took = rc.Response.Duration
 	ev.RespBytes = rc.Response.Bytes
 	ev.ByBindii = !rc.FromApp
 	s.engine.Enqueue(*ev)

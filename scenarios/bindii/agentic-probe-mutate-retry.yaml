@@ -7,7 +7,7 @@ groupby: evt.Client.CorrelationKey
 distinct: evt.PayloadSig
 # What a page sends at once cannot be a reaction to errors. If the application
 # is down, all of it fails.
-burst: 250ms
+burst: 1s
 capacity: 8
 leak: 10s
 min_distinct: 6

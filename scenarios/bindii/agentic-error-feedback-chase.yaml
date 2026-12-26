@@ -5,7 +5,7 @@ version: 3
 filter: "evt.Rejected && evt.OftenRejected && evt.Status < 500 && evt.Status != 404 && evt.PayloadChanged"
 groupby: evt.Client.CorrelationKey
 distinct: evt.PayloadSig
-burst: 250ms # what a page sends at once cannot be a reaction to errors
+burst: 1s # what a page sends at once cannot be a reaction to errors
 window: 1m
 threshold: 15
 labels:

@@ -309,6 +309,33 @@ func TestVisitorsDuringAnOutageAreNotOneAttacker(t *testing.T) {
 	v.check("203.0.1.8", iPhone, "/", "back again")
 }
 
+// A page asks for a dozen different things together. If what answers them is
+// down, that is no reason to hold its visitors up as well.
+func TestPageWithABrokenBackend(t *testing.T) {
+	v := newVisitors(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/graphql" {
+			_, _ = io.WriteString(w, "a page")
+			return
+		}
+		time.Sleep(80 * time.Millisecond)
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+	words := strings.Fields("viewer cart orders reviews products banners stock prices wishlist messages badges stores offers search menu footer profile address coupons returns")
+	for page := range 5 {
+		v.check("203.0.113.4", iPhone, fmt.Sprintf("/page-%c", 'a'+page), "a page")
+		var wg sync.WaitGroup
+		for i := range 12 {
+			wg.Go(func() {
+				w := func(k int) string { return words[(page*12+i*7+k*3)%20] }
+				_, _ = v.send("203.0.113.4", iPhone, http.MethodPost, "/graphql", fmt.Sprintf(`{"query":"{ %s { id %s { %s } } }"}`, w(0), w(1), w(page)), 5*time.Second)
+			})
+		}
+		wg.Wait()
+	}
+	time.Sleep(300 * time.Millisecond)
+	v.check("203.0.113.4", iPhone, "/", "a page")
+}
+
 // Guessing passwords, on the other hand, is told apart by the same answer.
 func TestPasswordGuessingIsProbing(t *testing.T) {
 	v := newVisitors(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) })

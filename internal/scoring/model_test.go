@@ -162,7 +162,8 @@ func (w *plainWindow) check(s *Summary, now int64) string {
 	// Retries after a rejection and after an accepted request share the time
 	// in which only the first counts in full, so they are told apart later.
 	retried := func(afterRejection bool) float64 {
-		sum, clock, full := 0.0, int64(0), int64(0)
+		sum, clock := 0.0, int64(0)
+		full, answered := int64(0), int64(0) // of the last one that counted in full
 		for i := range w.evs {
 			clock = max(clock, w.at[i]) // time does not run backwards for a late event
 			if i == 0 {
@@ -173,10 +174,10 @@ func (w *plainWindow) check(s *Summary, now int64) string {
 				continue
 			}
 			weight := 1.0
-			if full != 0 && time.Duration(w.at[i]-full).Abs() < 250*time.Millisecond {
+			if since := max(w.at[i]-full, full-w.at[i]); full != 0 && since < int64(time.Second) && since < answered-full {
 				weight = 0.1
 			} else {
-				full = w.at[i]
+				full, answered = w.at[i], w.at[i]+int64(cur.Took)
 			}
 			if rejected(prev) == afterRejection {
 				sum += weight * math.Exp2(-float64(now-clock)/float64(time.Minute))
@@ -270,6 +271,7 @@ func TestStoreAgainstModel(t *testing.T) {
 			for range r.IntN(3) {
 				ev.QueryKeys = append(ev.QueryKeys, fmt.Sprint("q", r.IntN(50)))
 			}
+			ev.Took = time.Duration(r.Int64N(int64(3 * time.Second)))
 			if r.IntN(8) == 0 {
 				ev.Time = now.Add(-time.Duration(r.Int64N(int64(100 * time.Second)))) // it took long to complete
 			}

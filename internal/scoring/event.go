@@ -41,7 +41,8 @@ const (
 // and consumed by the state store, detectors and (later) the scenario
 // engine.
 type Event struct {
-	Time        time.Time
+	Time        time.Time     // when the request came
+	Took        time.Duration // until it was answered
 	Client      identity.Client
 	Method      string
 	Host        string
@@ -98,6 +99,15 @@ func (ev *Event) SetStatus(status int) {
 
 func (ev *Event) basicRefused() bool {
 	return ev.Status == 401 && ev.basic != 0 && !ev.passwordField
+}
+
+// Together reports whether the request came before an earlier one, of which the
+// time and the duration are given, was answered, and within limit of it. Then it
+// cannot be a reaction to the answer: a page sends a dozen requests before it
+// has any.
+func (ev *Event) Together(at time.Time, took, limit time.Duration) bool {
+	since := ev.Time.Sub(at).Abs() // it may be recorded after a later one
+	return since < limit && since < took
 }
 
 // passwordFields are parts of the names that fields for a password have, in
@@ -329,6 +339,11 @@ func placeholder(seg string) string {
 	}
 	if algo, sum, ok := strings.Cut(seg, ":"); ok && isWord(algo) && len(sum) >= 16 && isHexRun(sum) {
 		return algo + ":{hex}"
+	}
+	if len(seg) > 16 && (seg[0] == '!' || seg[0] == '$') { // rooms and events in Matrix: !opaque:example.org
+		if id, _, _ := strings.Cut(seg[1:], ":"); len(id) >= 16 && isBase64(id+strings.Repeat("x", 24)) {
+			return seg[:1] + "{b64}"
+		}
 	}
 	stem, ext, ok := strings.Cut(seg, ".")
 	if !ok || !isWord(strings.ReplaceAll(ext, ".", "")) {

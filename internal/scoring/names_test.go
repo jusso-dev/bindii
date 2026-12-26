@@ -10,18 +10,21 @@ import (
 func TestNormalisePathOfGeneratedNames(t *testing.T) {
 	const sum = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
 	for in, want := range map[string]string{
-		"/v2/app/blobs/sha256:" + sum:                  "/v2/app/blobs/sha256:{hex}",
-		"/v2/app/manifests/latest":                     "/v2/app/manifests/latest",
-		"/0c3ib0bydp0vmpjlnpmksnqpbd5j8fg0.narinfo":    "/{b64}.narinfo",
-		"/nar/" + sum + ".nar.xz":                      "/nar/{hex}.nar.xz",
-		"/f/8f14e45f-ceea-467f-a0e6-1c2d3e4f5a6b.json": "/f/{uuid}.json",
-		"/backup-2024-01-01-database-full.sql":         "/backup-2024-01-01-database-full.sql",
-		"/reportfortheyear2024summary.pdf":             "/reportfortheyear2024summary.pdf",
-		"/wp-config.php.bak":                           "/wp-config.php.bak",
-		"/time:" + sum[:8]:                             "/time:" + sum[:8],
-		"/" + sum + ".' or 1=1":                        "/" + sum + ".' or 1=1",
-		"/.env":                                        "/.env",
-		"/123.json":                                    "/123.json",
+		"/v2/app/blobs/sha256:" + sum:                         "/v2/app/blobs/sha256:{hex}",
+		"/v2/app/manifests/latest":                            "/v2/app/manifests/latest",
+		"/0c3ib0bydp0vmpjlnpmksnqpbd5j8fg0.narinfo":           "/{b64}.narinfo",
+		"/nar/" + sum + ".nar.xz":                             "/nar/{hex}.nar.xz",
+		"/f/8f14e45f-ceea-467f-a0e6-1c2d3e4f5a6b.json":        "/f/{uuid}.json",
+		"/backup-2024-01-01-database-full.sql":                "/backup-2024-01-01-database-full.sql",
+		"/reportfortheyear2024summary.pdf":                    "/reportfortheyear2024summary.pdf",
+		"/wp-config.php.bak":                                  "/wp-config.php.bak",
+		"/time:" + sum[:8]:                                    "/time:" + sum[:8],
+		"/" + sum + ".' or 1=1":                               "/" + sum + ".' or 1=1",
+		"/rooms/!KcZotuqLJQgVvCnjFz:example.org/state":        "/rooms/!{b64}/state",
+		"/rooms/$1Kq7hE2zUqLm0dZ3bYb8Zm3XkQwT9fVnRjP5sAaBcDe": "/rooms/${b64}",
+		"/rooms/!short:example.org":                           "/rooms/!short:example.org",
+		"/.env":                                               "/.env",
+		"/123.json":                                           "/123.json",
 	} {
 		if got, _ := NormalisePath(in); got != want {
 			t.Errorf("%s: %s, want %s", in, got, want)

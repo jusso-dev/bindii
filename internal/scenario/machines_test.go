@@ -13,7 +13,7 @@ import (
 )
 
 // Programs that use a site for what it is there for: container registries,
-// file shares, build caches, repositories. Many ask for a file before they
+// file shares, build caches, repositories, and pages that do much. Many ask for a file before they
 // create it, or without a password before they send one, and some for files of
 // their own that no server has. None of them can solve a challenge.
 func TestMachineClientsMatchNothing(t *testing.T) {
@@ -70,6 +70,11 @@ func TestMachineClientsMatchNothing(t *testing.T) {
 			p := "/debian/pool/" + slug(i) + "_1.2_amd64.deb"
 			return "GET " + p + " 401, GET " + p + " 200"
 		}},
+		"page whose session has expired": {40 * time.Millisecond, false, func(i int) string { return "GET /api/" + slug(i%60) + " 401" }},
+		"chat that opens a big room": {15 * time.Millisecond, false, func(i int) string {
+			return "GET /_matrix/client/v3/rooms/!" + strings.Repeat(string(rune('a'+i%26)), 9) + "KcZotuqLJ" + string(rune('A'+i/26)) + "%3Aexample.org/state/m.room.avatar 404"
+		}},
+		"fast enumeration":         {2 * time.Millisecond, true, func(i int) string { return "GET /" + slug(i) + " 404" }},
 		"enumeration":              {100 * time.Millisecond, true, func(i int) string { return "GET /" + slug(i) + " 404" }},
 		"padded enumeration":       {100 * time.Millisecond, true, func(i int) string { return "GET / 200, GET /" + slug(i) + " 404" }},
 		"enumeration, preflighted": {100 * time.Millisecond, true, func(i int) string { return "GET /" + slug(i) + " 404, OPTIONS /" + slug(i) + " 204" }},
@@ -86,7 +91,10 @@ func TestMachineClientsMatchNothing(t *testing.T) {
 				path, query, _ := strings.Cut(f[1], "?")
 				status, _ := strconv.Atoi(f[2])
 				n++
-				x := scoring.Event{Time: at, Method: f[0], ContentType: f[3]}
+				x := scoring.Event{Time: at, Took: c.gap / 3, Method: f[0], ContentType: f[3]}
+				if strings.HasPrefix(what, "page") || strings.HasPrefix(what, "chat") {
+					x.Took = 120 * time.Millisecond // so they send many at once
+				}
 				x.SetText(path, query, nil)
 				x.Client.IP, x.Client.CorrelationKey, x.Client.UserAgent = ev("198.51.100.77", 0, "/", 0).Client.IP, "machine", "client/1.0"
 				if res := s.Score(&x); res.Score > best.Score {
