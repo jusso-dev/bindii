@@ -2,6 +2,7 @@ package scenario
 
 import (
 	"fmt"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -15,50 +16,123 @@ version: 1
 filter: "evt.Status == 400"
 groupby: evt.Client.CorrelationKey
 window: 1m
-threshold: 3
+threshold: 4
 decision: {action: tarpit, duration: 30m, scope: correlation, others: challenge}
 reentry_guard: 5m
 `
 
-// A match names the addresses that took part, and an address that joins in
-// while the scenario is guarded against repeating itself is not overlooked.
+// A match names the addresses that had more than next to no part in it, and
+// all that had any. One that joins in while the scenario is guarded against
+// repeating itself is not overlooked.
 func TestMatchNamesWhoTookPart(t *testing.T) {
 	e := engineWith(t, mustParse(t, othersYAML))
-	send := func(at time.Duration, status int, ips ...string) (got []string) {
-		for _, ip := range ips {
-			x := ev(ip, at, "/", status)
+	str := func(as []netip.Addr) (out []string) {
+		for _, a := range as {
+			out = append(out, a.String()[len("192.0.2."):])
+		}
+		slices.Sort(out)
+		return out
+	}
+	// send makes requests from the addresses that end in the given numbers,
+	// a second apart, and returns "from/took" for each match.
+	now := time.Duration(0)
+	send := func(status int, ends string) string {
+		var got []string
+		for _, end := range strings.Fields(ends) {
+			now += time.Second
+			x := ev("192.0.2."+end, now, "/", status)
 			x.Client.CorrelationKey = "same"
 			for _, m := range e.Process(x, 0) {
 				if m.Others != "challenge" || m.Action != "tarpit" || m.Key.Val != "same" {
 					t.Errorf("match %+v", m)
 				}
-				for _, a := range m.From {
-					got = append(got, a.String())
-				}
+				got = append(got, strings.Join(str(m.From), ",")+"/"+strings.Join(str(m.Took), ","))
 			}
 		}
-		slices.Sort(got)
-		return got
+		return strings.Join(got, " ")
 	}
-	check := func(what string, got []string, want ...string) {
-		t.Helper()
-		if !slices.Equal(got, want) {
-			t.Errorf("%s: %v took part, want %v", what, got, want)
+	for _, c := range []struct {
+		what   string
+		status int
+		ends   string
+		want   string
+	}{
+		{"a visitor", 200, "9 9 9", ""},
+		{"one address, and another once", 400, "1 2 1 1", "1/1,2"},
+		{"the same again, guarded", 400, "1 1 1 1", ""},
+		{"a third joins in", 400, "3 3 3 3", "1,3/1,2,3"},
+	} {
+		if got := send(c.status, c.ends); got != c.want {
+			t.Errorf("%s: %q, want %q", c.what, got, c.want)
 		}
 	}
-	send(0, 200, "192.0.2.9") // a visitor
-	check("two addresses", send(time.Second, 400, "192.0.2.1", "192.0.2.2", "192.0.2.1"), "192.0.2.1", "192.0.2.2")
-	check("the same again, guarded", send(10*time.Second, 400, "192.0.2.1", "192.0.2.2", "192.0.2.1"))
-	check("a third joins in", send(20*time.Second, 400, "192.0.2.3", "192.0.2.3", "192.0.2.3"), "192.0.2.1", "192.0.2.2", "192.0.2.3")
-	check("later, one alone", send(10*time.Minute, 400, "192.0.2.4", "192.0.2.4", "192.0.2.4"), "192.0.2.4")
+	now += 10 * time.Minute
+	if got, want := send(400, "4 5 6 7"), "/4,5,6,7"; got != want {
+		t.Errorf("four addresses, once each: %q, want %q", got, want)
+	}
 
 	var many []string
 	for i := range 200 {
-		many = append(many, fmt.Sprintf("198.51.100.%d", i))
+		many = append(many, fmt.Sprint(i))
 	}
-	e = engineWith(t, mustParse(t, strings.Replace(othersYAML, "threshold: 3", "threshold: 200", 1)))
-	if got := send(0, 400, many...); len(got) != maxSources {
-		t.Errorf("%d addresses remembered, want %d", len(got), maxSources)
+	e = engineWith(t, mustParse(t, strings.Replace(othersYAML, "threshold: 4", "threshold: 200", 1)))
+	if got := send(400, strings.Join(many, " ")); strings.Count(got, ",") != 0 && strings.Count(got, ",")+1 > maxSources {
+		t.Errorf("%d addresses remembered, want at most %d", strings.Count(got, ",")+1, maxSources)
+	}
+}
+
+// What a client repeats adds nothing, so it is no part either.
+func TestRepeatsAreNoPart(t *testing.T) {
+	y := strings.Replace(othersYAML, "window: 1m", "distinct: evt.Path\nwindow: 1m", 1)
+	for name, src := range map[string]string{
+		"counter": y,
+		"leaky":   strings.NewReplacer("type: counter", "type: leaky", "window: 1m\nthreshold: 4", "capacity: 3\nleak: 1m").Replace(y),
+	} {
+		e := engineWith(t, mustParse(t, src))
+		var got []string
+		for i := range 40 {
+			ip, path := fmt.Sprintf("192.0.2.%d", 1+i%8), "/icon" // everyone misses the icon
+			if i%8 == 7 {
+				path = fmt.Sprintf("/word-%c", 'a'+i/8) // but one looks for more
+			}
+			x := ev(ip, time.Duration(i)*time.Second, path, 400)
+			x.Client.CorrelationKey = "same"
+			for _, m := range e.Process(x, 0) {
+				got = append(got, fmt.Sprint(m.From, m.Took))
+			}
+		}
+		if len(got) == 0 || got[0] != "[192.0.2.8] [192.0.2.1 192.0.2.8]" {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}
+
+// Every step of a sequence counts for the address it came from.
+func TestSequenceNamesEveryAddress(t *testing.T) {
+	e := engineWith(t, mustParse(t, `
+name: t/chain
+type: sequence
+version: 1
+groupby: evt.Client.CorrelationKey
+window: 10m
+steps:
+  - {name: recon, filter: "evt.Status == 404", count: 4}
+  - {name: exploit, filter: "evt.Status == 500"}
+decision: {action: tarpit, duration: 1h, scope: correlation, others: none}
+`))
+	got := ""
+	for i, c := range []struct {
+		end    int
+		status int
+	}{{1, 404}, {2, 404}, {1, 404}, {3, 200}, {1, 404}, {4, 500}} {
+		x := ev(fmt.Sprintf("192.0.2.%d", c.end), time.Duration(i)*time.Second, "/", c.status)
+		x.Client.CorrelationKey = "agent"
+		for _, m := range e.Process(x, 0) {
+			got += fmt.Sprint(m.From, m.Took)
+		}
+	}
+	if want := "[192.0.2.1] [192.0.2.2 192.0.2.1 192.0.2.4]"; got != want {
+		t.Errorf("%s, want %s", got, want)
 	}
 }
 

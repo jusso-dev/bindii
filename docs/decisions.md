@@ -24,12 +24,14 @@ Bindii separates deciding from enforcing:
 
 | Field | Values |
 | --- | --- |
-| `scope` | `ip`, `cidr`, `correlation`, `session`, `ja4`, `asn` |
+| `scope` | `ip`, `cidr`, `correlation`, `session`, `ja4`, `asn`, `client` |
 | `action` | `log`, `challenge`, `tarpit`, `block` |
 | `origin` | `scoring`, `scenario`, `decoy`, `feed`, `manual`, `collab` |
 | `shadow` | recorded but never enforced (shadow mode, forced shadow, clients outside a canary, allowlisted clients) |
 | `enforce_in_shadow` | manual decisions only. Enforced in shadow mode and for allowlisted clients too |
 | `exempt`, `except` | allowlist resolution for bouncers (see below) |
+
+The value of a `client` decision is an address, `|` and a correlation key: one fingerprint at one address, or anywhere in one public IPv6 /64 (`203.0.113.9|a1b2c3d4e5f60718`, `2001:db8:7:7::/64|a1b2c3d4e5f60718`). It holds one client without holding everyone at its address, or everyone with its browser.
 
 Manual decisions apply to every client (no canary selection) and stay active during forced shadow, both at L7 and at the bouncers. In shadow mode and for allowlisted clients they apply only with `enforce_in_shadow`.
 
@@ -258,7 +260,7 @@ http:
 
 ### bindii-bouncer-cloud (Cloudflare and AWS WAF)
 
-Cloud bouncers enforce only `block` decisions on `ip` and `cidr` scopes. L7 scopes (correlation, session, JA4) can only be enforced at L7.
+Cloud bouncers enforce only `block` decisions on `ip` and `cidr` scopes. L7 scopes (correlation, client, session, JA4) can only be enforced at L7.
 
 Syncing works like this:
 

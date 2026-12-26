@@ -1,9 +1,9 @@
 name: bindii/agentic-proxy-rotation
 description: The same non-common client fingerprint seen from many IP addresses, each with requests of its own that fail (the IP rotation companion to the behaviour scenarios above). Visitors who share a fingerprint and run into the same few errors do not count.
 type: counter
-version: 2
+version: 3
 # During an outage every page may answer 500, so there it takes a changed payload.
-filter: "!evt.Client.CommonKey && evt.Client.CorrelationKey != '' && evt.Rejected && (evt.Status < 500 || evt.PayloadChanged)"
+filter: "!evt.IsAsset && !evt.Client.CommonKey && evt.Client.CorrelationKey != '' && evt.Rejected && (evt.Status < 500 || evt.PayloadChanged)"
 groupby: evt.Client.CorrelationKey
 distinct: evt.PayloadSig
 spread: evt.Client.IP

@@ -63,7 +63,7 @@ Each detector is a pure function of the key's summary and the current event, ret
 | `decoy_hit` | 60 | Requests to decoy routes (issue #6) |
 | `cross_ip` | 0.5 (share) | A correlation key seen from several IPs lends half of its own score, scaled by how many IPs, to each request using it, unless the key is `common` |
 
-A request counts as rejected if the application turned it down for what it asked: with a 4xx or 5xx, but not with a 401 (except on paths where people sign in), 408, 429, or 502 and above, and not if Bindii answered. A page whose session has expired, or that asks for its data during an outage or while it is challenged, has nothing to learn from the answers. Scenarios see the same as `evt.Rejected`.
+A request counts as rejected if the application turned it down for what it asked: with a 4xx or 5xx, but not with a 401 (unless the request carried a password, or its path is one where people sign in), 408, 429, or 502 and above, and not if Bindii answered. A page whose session has expired, or that asks for its data during an outage or while it is challenged, has nothing to learn from the answers. Scenarios see the same as `evt.Rejected`.
 
 A single behaviour saturates at its own weight. Reaching the default challenge threshold (40) takes either a decoy hit or a combination of behaviours, such as a fuzzing loop (retry, mutation and error feedback together). Single-pattern detections are the job of declarative scenarios (issue #5).
 
@@ -81,7 +81,7 @@ Session windows are not created for an IP that already carries 64 distinct sessi
 
 ### Fingerprints that visitors have too
 
-A correlation key is an actor key: what one address does with it counts for the next, which is how a client that rotates its address is caught. A visitor may have the same fingerprint, though. An address that has had nothing rejected and has hit no decoy in the last minute scores below the tarpit threshold from its correlation key (reason `shared_fingerprint_safeguard`), so it can be challenged at most. If at least two addresses with the key have done nothing wrong, and more than those that have, the key counts as an aggregate key, and `cross_ip` is disabled for it.
+A correlation key is an actor key: what one address does with it counts for the next, which is how a client that rotates its address is caught. A visitor may have the same fingerprint, though. An address that has had nothing rejected and has hit no decoy in the last minute stays below the tarpit threshold, whatever its correlation key, network and TLS stack add (reason `shared_fingerprint_safeguard`), so it can be challenged at most. What it does by itself is not limited. If at least two addresses with the key have done nothing wrong, and more than those that have, the key counts as an aggregate key, and `cross_ip` is disabled for it.
 
 ### Common fingerprints
 

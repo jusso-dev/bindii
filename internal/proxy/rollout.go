@@ -375,6 +375,15 @@ func (g *RolloutGate) ShadowForKey(k scoring.Key, t time.Time) bool {
 	return !g.bucketer.Load().InCanary(prefix+k.Val, s.percent, t)
 }
 
+// ShadowForClient is ShadowForKey for a decision on a correlation key at one
+// address: it follows whichever of the two requests are bucketed by.
+func (g *RolloutGate) ShadowForClient(a netip.Addr, correlationKey string, t time.Time) bool {
+	if g.settings.Load().canaryKey == "correlation" {
+		return g.ShadowForKey(scoring.Key{Kind: scoring.KeyCorrelation, Val: correlationKey}, t)
+	}
+	return g.ShadowForKey(scoring.Key{Kind: scoring.KeyIP, Val: a.Unmap().String()}, t)
+}
+
 // Apply implements Gate. Every request passes through it (so the breaker
 // sees the total); only enforcing and decoy actions are gated. A panic here
 // is recovered by the engine, which fails safe to shadow.
@@ -625,6 +634,10 @@ func (g *RolloutGate) followStore(s *decision.Store) {
 			// verified crawlers, Web Bot Auth) are exempt too, so bouncers
 			// never block what L7 lets through.
 			return g.dynamicallyAllowed(a), nil
+		case decision.ScopeClient:
+			// A user agent rule cannot be told from the value; the gate knows.
+			host, _, ok := decision.SplitClient(d.Value)
+			return ok && host.IsSingleIP() && g.exempts(identity.Client{IP: host.Addr()}), nil
 		case decision.ScopeASN:
 			n, err := strconv.ParseUint(d.Value, 10, 32)
 			if err != nil {

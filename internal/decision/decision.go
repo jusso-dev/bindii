@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jusso-dev/bindii/internal/identity"
 )
 
 // Scope is what a decision applies to.
@@ -23,10 +25,14 @@ const (
 	ScopeSession     Scope = "session"
 	ScopeJA4         Scope = "ja4"
 	ScopeASN         Scope = "asn"
+	// ScopeClient is a correlation key at one address, or one public IPv6
+	// /64 (see ClientValue): not everyone at the address, nor everyone with
+	// the fingerprint.
+	ScopeClient Scope = "client"
 )
 
 // AllScopes lists every scope.
-var AllScopes = []Scope{ScopeIP, ScopeCIDR, ScopeCorrelation, ScopeSession, ScopeJA4, ScopeASN}
+var AllScopes = []Scope{ScopeIP, ScopeCIDR, ScopeCorrelation, ScopeSession, ScopeJA4, ScopeASN, ScopeClient}
 
 // Actions, weakest first.
 const (
@@ -106,6 +112,38 @@ const (
 	MaxDuration = 365 * 24 * time.Hour
 )
 
+// ClientValue returns the value of a ScopeClient decision.
+func ClientValue(a netip.Addr, correlationKey string) string {
+	return hostName(identity.HostNet(a)) + "|" + correlationKey
+}
+
+// SplitClient returns the address, or IPv6 /64, and the correlation key of a
+// ScopeClient value.
+func SplitClient(value string) (host netip.Prefix, correlationKey string, ok bool) {
+	at, key, _ := strings.Cut(strings.TrimSpace(value), "|")
+	if key == "" || len(value) > MaxValue || strings.ContainsAny(key, "\r\n\x00") {
+		return netip.Prefix{}, "", false
+	}
+	p, err := netip.ParsePrefix(at)
+	if err != nil {
+		a, err := netip.ParseAddr(at)
+		if err != nil || a.Zone() != "" {
+			return netip.Prefix{}, "", false
+		}
+		p = netip.PrefixFrom(a, a.BitLen())
+	}
+	// Whatever part of a host's network was given, the decision is for the host.
+	host = identity.HostNet(p.Addr())
+	return host, key, p.Bits() >= host.Bits()
+}
+
+func hostName(p netip.Prefix) string {
+	if p.IsSingleIP() {
+		return p.Addr().String()
+	}
+	return p.String()
+}
+
 // Normalise validates d and canonicalises its value (IPs unmapped,
 // prefixes masked, ASNs without an AS prefix).
 func Normalise(d *Decision) error {
@@ -149,6 +187,12 @@ func Normalise(d *Decision) error {
 			return fmt.Errorf("invalid asn %q", d.Value)
 		}
 		d.Value = strconv.FormatUint(n, 10)
+	case ScopeClient:
+		host, key, ok := SplitClient(d.Value)
+		if !ok {
+			return fmt.Errorf("invalid client %q: want an address, \"|\" and a correlation key", d.Value)
+		}
+		d.Value = hostName(host) + "|" + key
 	case ScopeCorrelation, ScopeSession, ScopeJA4:
 		if d.Value == "" || len(d.Value) > MaxValue || strings.ContainsAny(d.Value, "\r\n\x00") {
 			return fmt.Errorf("invalid %s value", d.Scope)

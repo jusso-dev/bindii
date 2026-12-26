@@ -118,6 +118,14 @@ func TestObservabilityEndToEnd(t *testing.T) {
 	}
 	// Decisions from the store are counted and logged.
 	now := time.Now()
+	_, _ = srv.decep.DecisionStore().Add(context.Background(), decision.Decision{Scope: decision.ScopeClient, Value: "203.0.113.88|0123456789abcdef", Action: "tarpit",
+		Origin: decision.OriginScenario, CreatedAt: now, ExpiresAt: now.Add(time.Hour)})
+	for !strings.Contains(logBuf.String(), `|0123456789abcdef"`) && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if got := logBuf.String(); strings.Contains(got, "203.0.113.88") || !strings.Contains(got, `|0123456789abcdef"`) {
+		t.Errorf("a decision for a client is not logged with its address hashed: %s", got)
+	}
 	_, _ = srv.decep.DecisionStore().Add(context.Background(), decision.Decision{Scope: decision.ScopeIP, Value: "203.0.113.9", Action: "block",
 		Origin: decision.OriginManual, CreatedAt: now, ExpiresAt: now.Add(time.Hour)})
 	for !strings.Contains(logBuf.String(), `"dataset":"bindii.decision"`) && time.Now().Before(deadline) {

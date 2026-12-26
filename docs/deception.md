@@ -41,7 +41,7 @@ A decoy hit:
 1. Serves a plausible decoy response (below).
 2. Emits a hit with sanitised, truncated method, path and user agent, so decoy content cannot carry log or prompt injection into tools that read the logs.
 3. Adds the `decoy_hit` weight to the behaviour score.
-4. Creates a decision (`hit_action`, default `tarpit`) for `hit_decision_duration` on the client's IP, and one on its correlation key, so the client does not simply go on from another IP with the same fingerprint. A fingerprint can be imitated, and visitors may have the same one without it being `common`, so the decision on the correlation key is a challenge at most, which a browser passes by itself, for at most one hour. It is not made at all if at least two other addresses used the key within `identity.correlation.common_window`.
+4. Creates a decision (`hit_action`, default `tarpit`) for `hit_decision_duration` on the client's IP (for an IPv6 host also on its fingerprint anywhere in its /64), and one on its correlation key, so the client does not simply go on from another IP with the same fingerprint. A fingerprint can be imitated, and visitors may have the same one without it being `common`, so the decision on the correlation key is a challenge at most, which a browser passes by itself, for at most one hour. It is not made at all if at least two other addresses used the key within `identity.correlation.common_window`.
 
 The decoy hit is also recorded by behavioural scoring (the `decoy_hit` weight) and by the `bindii/decoy-hit` scenario.
 

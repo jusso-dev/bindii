@@ -85,8 +85,8 @@ func markExact(steps []Step) {
 }
 
 // sequence adds an event to a group and reports whether it completes the
-// sequence.
-func (g *group) sequence(s *Scenario, in input, now time.Time) bool {
+// sequence, and whether it is one of any step.
+func (g *group) sequence(s *Scenario, in input, now time.Time) (complete, counted bool) {
 	t := now.UnixNano()
 	if g.seq == nil {
 		g.seq = make([]seqLevel, len(s.steps))
@@ -121,6 +121,7 @@ func (g *group) sequence(s *Scenario, in input, now time.Time) bool {
 		if ok, err := step.Filter.match(in); err != nil || !ok {
 			continue
 		}
+		counted = true
 		switch {
 		case step.exact:
 			start = l.add(step.Count, within, t, start, g.latest)
@@ -147,11 +148,11 @@ func (g *group) sequence(s *Scenario, in input, now time.Time) bool {
 		}
 		if i == len(s.steps)-1 {
 			g.seq = nil
-			return true
+			return true, true
 		}
 		l.start = max(l.start, start)
 	}
-	return false
+	return false, counted
 }
 
 // add counts an event towards a step that needs count of them within a

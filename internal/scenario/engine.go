@@ -34,10 +34,11 @@ type Match struct {
 	JA4      string
 	Path     string // normalised path of that event
 	// Others, if set, is the action for the addresses that have the
-	// correlation key Key but took no part ("none" for no action), and From
-	// are those that did, which the action is for.
-	Others string
-	From   []netip.Addr
+	// correlation key Key but took no part, or next to none ("none" for no
+	// action). From are those that did, which the action is for, and Took
+	// all that had any part in it.
+	Others     string
+	From, Took []netip.Addr
 }
 
 // EngineOptions configure an Engine.
@@ -243,7 +244,29 @@ type group struct {
 // source is an address that took part in what a scenario counts.
 type source struct {
 	addr      netip.Addr
-	at, fired int64 // when it last did, and when it was last in a match
+	n         int   // the events that counted, within the horizon of one another
+	at, fired int64 // when the last of them was, and when it was last in a match
+}
+
+// minPart is how many of the counted events an address needs for the action,
+// or as many as the scenario does if that is fewer. A visitor who mistypes a
+// password while someone with the same browser guesses them has one.
+const minPart = 3
+
+func (s *Scenario) minPart() int {
+	n := 1
+	switch s.Type {
+	case TypeLeaky:
+		n = s.Capacity + 1
+	case TypeCounter:
+		n = s.Threshold
+	case TypeSequence:
+		n = 0
+		for _, st := range s.steps {
+			n += st.Count
+		}
+	}
+	return min(n, minPart)
 }
 
 // maxSources bounds the addresses remembered for a group. It is more than a
@@ -258,14 +281,18 @@ func (s *Scenario) horizon() time.Duration {
 	return time.Duration(s.Window)
 }
 
-// took records that an address took part.
-func (g *group) took(a netip.Addr, now time.Time) {
-	if !a.IsValid() {
+// took records that an event from an address counted.
+func (g *group) took(s *Scenario, a netip.Addr, now time.Time) {
+	if s.Others() == "" || !a.IsValid() {
 		return
 	}
-	x := source{addr: a.Unmap(), at: now.UnixNano()}
+	x := source{addr: a.Unmap(), n: 1, at: now.UnixNano()}
 	if i := slices.IndexFunc(g.from, func(y source) bool { return y.addr == x.addr }); i >= 0 {
-		x.fired, x.at = g.from[i].fired, max(x.at, g.from[i].at)
+		if y := g.from[i]; x.at-y.at <= int64(s.horizon()) {
+			x.n += y.n
+			x.at = max(x.at, y.at)
+		}
+		x.fired = g.from[i].fired
 		g.from = slices.Delete(g.from, i, i+1)
 	} else if len(g.from) >= maxSources {
 		g.from = slices.Delete(g.from, 0, 1)
@@ -273,17 +300,22 @@ func (g *group) took(a netip.Addr, now time.Time) {
 	g.from = append(g.from, x)
 }
 
-// sources returns the addresses that took part within the horizon, and
-// whether one of them has not been in a match within the guard.
-func (g *group) sources(s *Scenario, now time.Time) (addrs []netip.Addr, unguarded bool) {
+// sources returns the addresses that had a part within the horizon, those
+// among them that had more than next to none, and whether one of the latter
+// has not been in a match within the guard.
+func (g *group) sources(s *Scenario, now time.Time) (took, from []netip.Addr, unguarded bool) {
 	since, guard := now.Add(-s.horizon()).UnixNano(), now.Add(-time.Duration(s.ReentryGuard)).UnixNano()
-	for i := range g.from {
-		if x := &g.from[i]; x.at >= since || i == len(g.from)-1 {
-			addrs = append(addrs, x.addr)
+	for _, x := range g.from {
+		if x.at < since && s.Type != TypeTrigger {
+			continue
+		}
+		took = append(took, x.addr)
+		if x.n >= s.minPart() {
+			from = append(from, x.addr)
 			unguarded = unguarded || x.fired <= guard
 		}
 	}
-	return addrs, unguarded
+	return took, from, unguarded
 }
 
 func newScenState(s *Scenario, max int) *scenState {
@@ -407,10 +439,11 @@ func (st *scenState) process(s *Scenario, ev *scoring.Event, in input) (Match, b
 			gr = st.get(groupVal, now)
 		}
 		gr.lastSeen = now
-		if gr.sequence(s, in, now) {
-			if s.Others() != "" {
-				gr.took(ev.Client.IP, now)
-			}
+		complete, counted := gr.sequence(s, in, now)
+		if counted {
+			gr.took(s, ev.Client.IP, now)
+		}
+		if complete {
 			return st.fire(s, gr, ev, groupVal, now)
 		}
 		return Match{}, false
@@ -424,10 +457,8 @@ func (st *scenState) process(s *Scenario, ev *scoring.Event, in input) (Match, b
 	}
 	g := st.get(groupVal, now)
 	g.lastSeen = now
-	if s.Others() != "" {
-		g.took(ev.Client.IP, now)
-	}
 	if s.Type == TypeTrigger {
+		g.took(s, ev.Client.IP, now)
 		return st.fire(s, g, ev, groupVal, now)
 	}
 	var dh uint64
@@ -456,6 +487,7 @@ func (st *scenState) process(s *Scenario, ev *scoring.Event, in input) (Match, b
 			}
 			g.hits = appendCapped(g.hits, hit{at: now, h: dh}, limit)
 		}
+		g.took(s, ev.Client.IP, now)
 		g.level++
 		if g.level > float64(s.Capacity) && (s.MinDistinct == 0 || len(g.hits) >= s.MinDistinct) {
 			fired = true
@@ -467,7 +499,11 @@ func (st *scenState) process(s *Scenario, ev *scoring.Event, in input) (Match, b
 		if s.distinct != nil {
 			g.hits = expire(g.hits, now.Add(-time.Duration(s.Window)))
 			count = mostWithin(g.hits, hit{at: now, h: dh}, time.Duration(s.Window))
-			if s.spread != nil && !containsHash(g.hits, dh) {
+			fresh := !containsHash(g.hits, dh)
+			if fresh {
+				g.took(s, ev.Client.IP, now)
+			}
+			if s.spread != nil && fresh {
 				g.spread = appendDistinct(g.spread, hit{at: now, h: maphash.String(st.seed, s.spread(in.evt))}, s.MinSpread)
 			}
 			g.hits = appendDistinct(g.hits, hit{at: now, h: dh}, limit)
@@ -481,6 +517,7 @@ func (st *scenState) process(s *Scenario, ev *scoring.Event, in input) (Match, b
 			if g.ring == nil {
 				g.ring = newCounterRing(time.Duration(s.Window))
 			}
+			g.took(s, ev.Client.IP, now)
 			g.ring.add(now)
 			count = g.ring.most(now)
 		}
@@ -588,10 +625,10 @@ func indexHash(hs []hit, h uint64) int {
 func containsHash(hs []hit, h uint64) bool { return indexHash(hs, h) >= 0 }
 
 func (st *scenState) fire(s *Scenario, g *group, ev *scoring.Event, groupVal string, now time.Time) (Match, bool) {
-	var from []netip.Addr
+	var took, from []netip.Addr
 	fresh := false // an address took part that the last decision was not for
 	if s.Others() != "" {
-		from, fresh = g.sources(s, now)
+		took, from, fresh = g.sources(s, now)
 	}
 	if guard := time.Duration(s.ReentryGuard); guard > 0 && !g.lastFire.IsZero() && now.Sub(g.lastFire) < guard && !fresh {
 		return Match{}, false
@@ -600,9 +637,11 @@ func (st *scenState) fire(s *Scenario, g *group, ev *scoring.Event, groupVal str
 	if m.Key.Val == "" {
 		return Match{}, false // no value for the decision scope (for example no session)
 	}
-	m.Others, m.From = s.Others(), from
+	m.Others, m.From, m.Took = s.Others(), from, took
 	for i := range g.from {
-		g.from[i].fired = now.UnixNano()
+		if slices.Contains(from, g.from[i].addr) {
+			g.from[i].fired = now.UnixNano()
+		}
 	}
 	g.lastFire = now
 	return m, true

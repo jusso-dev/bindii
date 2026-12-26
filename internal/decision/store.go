@@ -50,6 +50,7 @@ type Store struct {
 	byKey   map[Key]*entry
 	byValue map[scopeValue][]*entry
 	cidrs   map[netip.Prefix][]*entry
+	clients int      // ScopeClient decisions, which requests need not be compared with if there are none
 	bits    [2][]int // CIDR lengths present, longest first (v4, v6)
 	tiers   [numTiers]expiryHeap
 	nextID  int64
@@ -492,6 +493,9 @@ func (s *Store) insertLocked(d Decision) {
 		}
 		return
 	}
+	if d.Scope == ScopeClient {
+		s.clients++
+	}
 	sv := scopeValue{d.Scope, d.Value}
 	s.byValue[sv] = append(s.byValue[sv], e)
 }
@@ -522,6 +526,9 @@ func (s *Store) removeLocked(e *entry) {
 			delete(s.cidrs, p)
 		}
 		return
+	}
+	if d.Scope == ScopeClient {
+		s.clients--
 	}
 	sv := scopeValue{d.Scope, d.Value}
 	if l := removeEntry(s.byValue[sv], e); len(l) > 0 {
@@ -845,6 +852,9 @@ func (s *Store) Match(c identity.Client, session string, now time.Time, skip Ski
 	}
 	if c.CorrelationKey != "" && !c.CommonKey {
 		consider(s.byValue[scopeValue{ScopeCorrelation, c.CorrelationKey}])
+	}
+	if s.clients > 0 && ip.IsValid() && c.CorrelationKey != "" {
+		consider(s.byValue[scopeValue{ScopeClient, ClientValue(ip, c.CorrelationKey)}])
 	}
 	if session != "" {
 		consider(s.byValue[scopeValue{ScopeSession, session}])

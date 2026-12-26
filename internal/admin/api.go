@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -287,11 +288,7 @@ func parseDecisionFilter(r *http.Request) (decision.Filter, string, bool, error)
 }
 
 func validScope(s decision.Scope) bool {
-	switch s {
-	case decision.ScopeIP, decision.ScopeCIDR, decision.ScopeCorrelation, decision.ScopeSession, decision.ScopeJA4, decision.ScopeASN:
-		return true
-	}
-	return false
+	return slices.Contains(decision.AllScopes, s)
 }
 
 func splitList(vs []string) []string {

@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"net/netip"
 	"time"
 
 	"github.com/jusso-dev/bindii/internal/decision"
@@ -12,8 +13,11 @@ import (
 // DecisionRecord is an active decision about a client key, as the
 // pipeline sees it.
 type DecisionRecord struct {
-	ID       int64
-	Key      scoring.Key
+	ID  int64
+	Key scoring.Key
+	// Address limits a decision on a correlation key to one address, or one
+	// public IPv6 /64.
+	Address  netip.Addr
 	Action   ActionKind
 	Reason   string
 	Scenario string
@@ -98,8 +102,12 @@ func (b *StoreBackend) Put(r DecisionRecord) {
 	if !r.Expires.After(now) {
 		return
 	}
+	value := r.Key.Val
+	if r.Address.IsValid() && scope == decision.ScopeCorrelation {
+		scope, value = decision.ScopeClient, decision.ClientValue(r.Address, value)
+	}
 	_, _ = b.Store.Add(context.Background(), decision.Decision{
-		Scope: scope, Value: r.Key.Val, Action: r.Action.String(), Scenario: r.Scenario, Reason: r.Reason,
+		Scope: scope, Value: value, Action: r.Action.String(), Scenario: r.Scenario, Reason: r.Reason,
 		Origin: r.Origin, Shadow: r.Shadow, EnforceInShadow: r.EnforceInShadow, CreatedAt: now, ExpiresAt: r.Expires,
 	})
 }
@@ -120,7 +128,11 @@ func (b *StoreBackend) Lookup(c identity.Client, session string, now time.Time, 
 
 func recordOf(d decision.Decision) DecisionRecord {
 	kind, _ := ParseActionKind(d.Action)
-	return DecisionRecord{ID: d.ID, Key: KeyOf(d.Scope, d.Value), Action: kind, Reason: d.Reason, Scenario: d.Scenario,
+	key, at := KeyOf(d.Scope, d.Value), netip.Addr{}
+	if host, k, ok := decision.SplitClient(d.Value); ok && d.Scope == decision.ScopeClient {
+		key, at = scoring.Key{Kind: scoring.KeyCorrelation, Val: k}, host.Addr()
+	}
+	return DecisionRecord{ID: d.ID, Key: key, Address: at, Action: kind, Reason: d.Reason, Scenario: d.Scenario,
 		Origin: d.Origin, Expires: d.ExpiresAt, Shadow: d.Shadow, EnforceInShadow: d.EnforceInShadow}
 }
 

@@ -567,6 +567,11 @@ func (o *ObservabilityService) onDecision(d decision.Decision) {
 		client = v // source.ip / src, so SIEM address queries find decisions too
 	case decision.ScopeCIDR:
 		v = o.ip(v) // a /32 or /128 network is an address
+	case decision.ScopeClient:
+		if at, key, ok := strings.Cut(v, "|"); ok {
+			client = o.ip(at)
+			v = client + "|" + key
+		}
 	}
 	o.dlog.Log(observe.DecisionEvent{Time: d.CreatedAt, Kind: "decision", Action: d.Action, Outcome: "created", Shadow: d.Shadow,
 		Scenario: d.Scenario, Origin: d.Origin, Reasons: nonEmpty(d.Reason), Duration: d.ExpiresAt.Sub(d.CreatedAt).Round(time.Millisecond),
@@ -645,7 +650,7 @@ func (o *ObservabilityService) Matched(m scenario.Match) {
 		if createsDecision(m) {
 			o.fingerprints.put(campaignClient(scope, m.Key.Val), m.Scenario)
 			for _, a := range m.From {
-				o.fingerprints.put(campaignClient(decision.ScopeIP, a.String()), m.Scenario)
+				o.fingerprints.put(campaignClient(decision.ScopeClient, decision.ClientValue(a, m.Key.Val)), m.Scenario)
 			}
 		}
 	}

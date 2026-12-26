@@ -360,6 +360,9 @@ func decisionCovers(d decision.Decision, kind, key string, c identity.Client) bo
 		return c.ASN != 0 && d.Value == fmt.Sprint(c.ASN)
 	case kind == "correlation" && d.Scope == decision.ScopeCorrelation:
 		return d.Value == key
+	case d.Scope == decision.ScopeClient:
+		host, k, _ := decision.SplitClient(d.Value)
+		return kind == "ip" && host.Contains(c.IP) || kind == "correlation" && k == key
 	}
 	return false
 }
@@ -621,8 +624,13 @@ func (a *activity) onDelta(d decision.Delta) {
 	// Client is the bare value for addresses and correlation keys (so the
 	// inspect view finds them), scope-prefixed otherwise.
 	client := func(sc decision.Scope, v string) string {
-		if sc == decision.ScopeIP || sc == decision.ScopeCorrelation {
+		switch sc {
+		case decision.ScopeIP, decision.ScopeCorrelation:
 			return v
+		case decision.ScopeClient:
+			if host, _, ok := decision.SplitClient(v); ok && host.IsSingleIP() {
+				return host.Addr().String()
+			}
 		}
 		return string(sc) + " " + v
 	}
