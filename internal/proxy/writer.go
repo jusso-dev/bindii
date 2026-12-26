@@ -24,6 +24,10 @@ type respWriter struct {
 	unseen bool
 	// body, if set, is told that the response begins.
 	body *timedBody
+	// http10 reports that the client speaks HTTP/1.0, which has no
+	// informational responses. Bindii asks the application in HTTP/1.1, so
+	// there can be some.
+	http10 bool
 }
 
 // begin notes that the response begins, with this status unless one is set.
@@ -59,7 +63,7 @@ func (rw *respWriter) WriteHeader(code int) {
 		rw.begin(code)
 	} else if !rw.wroteHeader && code == http.StatusSwitchingProtocols {
 		rw.status = code
-	} else if code < 200 && rw.body != nil && !rw.body.mayInform(code) {
+	} else if code < 200 && (rw.http10 || rw.body != nil && !rw.body.mayInform(code)) {
 		return // a hint, which the client can do without
 	}
 	rw.w.WriteHeader(code)

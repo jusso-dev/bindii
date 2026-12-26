@@ -395,7 +395,7 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request, next http.Handler
 
 	// The writer is allocated per request, not pooled, because frameworks
 	// (and handlers) may keep a reference to it after serve returns.
-	rw := &respWriter{w: w}
+	rw := &respWriter{w: w, http10: !r.ProtoAtLeast(1, 1)}
 	rw.body, _ = body.(*timedBody)
 	rc.timed = rw.body
 	if leavesForGood(r, rc.Client) {

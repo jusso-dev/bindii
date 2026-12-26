@@ -255,3 +255,37 @@ func TestRequestTrailersAreDropped(t *testing.T) {
 		t.Errorf("the application got %d trailers", n)
 	}
 }
+
+// nginx speaks HTTP/1.0 to Bindii unless it is told otherwise. An application
+// has early hints for HTTP/1.1, which is what Bindii speaks, but HTTP/1.0 has
+// no informational responses: nginx took the hint for the whole answer, and
+// gave the visitor a 502.
+func TestNoHintsForHTTP10(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Link", "</a.css>; rel=preload")
+		w.WriteHeader(http.StatusEarlyHints)
+		_, _ = io.WriteString(w, "app")
+	}))
+	defer up.Close()
+	srv, _ := startServer(t, scoringConfig(t, up.URL, config.ModeEnforce))
+	for req, hints := range map[string]int{
+		"GET / HTTP/1.0\r\nHost: a.example\r\n\r\n":                                              0,
+		"POST / HTTP/1.0\r\nHost: a.example\r\nContent-Length: 2\r\n\r\nab":                      0,
+		"GET / HTTP/1.1\r\nHost: a.example\r\nConnection: close\r\n\r\n":                         1,
+		"POST / HTTP/1.1\r\nHost: a.example\r\nConnection: close\r\nContent-Length: 2\r\n\r\nab": 1,
+	} {
+		c, err := net.Dial("tcp", srv.Addrs()[0].String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+		_, _ = io.WriteString(c, req)
+		b, err := io.ReadAll(c)
+		_ = c.Close()
+		got := string(b)
+		if n := strings.Count(got, " 103 "); err != nil || n != hints || !strings.Contains(got, " 200 OK\r\n") || !strings.HasSuffix(got, "app") {
+			t.Errorf("%q: %d hints, %q, %v", req, n, got, err)
+		}
+	}
+}
