@@ -558,6 +558,7 @@ func (g *RolloutGate) allowlisted(rc *RequestContext, s *gateSettings) (string, 
 	if v := g.wba.Load(); v != nil && rc.Request != nil {
 		if origin, err := v.Verify(rc.Request, g.secure(rc)); err == nil {
 			g.noteDynamic(rc.Client.IP)
+			rc.signed = true
 			return "web bot auth " + origin, true
 		}
 	}
@@ -1135,6 +1136,8 @@ func (g *RolloutGate) registerMetrics() {
 // wireGate connects the gate to the services whose decisions it governs.
 func wireGate(g *RolloutGate, d *DeceptionService, score *ScoringService, scen *ScenarioService) {
 	d.SetGate(g)
+	signed := g.signed
+	d.streams.signed.Store(&signed)
 	g.followStore(d.DecisionStore())
 	if score != nil {
 		g.sessionKey = func(rc *RequestContext) string {

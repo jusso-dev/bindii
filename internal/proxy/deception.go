@@ -52,6 +52,8 @@ type DeceptionService struct {
 	// shared reports whether visitors who had no part in what the given
 	// addresses did have the same fingerprint (set by UseIdentity).
 	shared func(key string, took []netip.Addr) bool
+	// common reports a fingerprint that many have now (set by UseIdentity).
+	common func(key string) bool
 	// onAbort receives tarpit early disconnects (fed into scoring).
 	onAbort func(deception.Hit)
 	Svc     *deception.Service
@@ -919,7 +921,9 @@ func (d *DeceptionService) registerMetrics() {
 
 // UseIdentity lets decisions on a fingerprint spare the visitors who have it
 // too. Call it before serving.
-func (d *DeceptionService) UseIdentity(s *IdentityService) { d.shared = s.SharedWithOthers }
+func (d *DeceptionService) UseIdentity(s *IdentityService) {
+	d.shared, d.common = s.SharedWithOthers, s.corr.Common
+}
 
 // FeedScoring sends tarpit early disconnects to the scoring engine as
 // synthetic events (status 499, "client closed request"), so an agent that

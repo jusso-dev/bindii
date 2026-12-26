@@ -104,7 +104,7 @@ Upstream connections use `response_header_timeout` (capped by `upstream.timeout`
 
 - HTTP/1.1 and HTTP/2 (over TLS, negotiated with ALPN) from clients.
 - HTTP/2 to `https://` upstreams when they offer it; `h2c: true` per route for cleartext HTTP/2 upstreams. An `h2c` route speaks only HTTP/2, so do not set it on routes that carry WebSocket upgrades.
-- WebSocket and other `Upgrade` requests pass through, except upgrades to another version of HTTP (`h2c`): the header is dropped and the request is answered as usual, because requests inside such a tunnel would not be inspected. What is sent inside a WebSocket is not inspected either: only the request that opens it is. If the client is blocked or sent to the tarpit later, its open WebSockets and streams (server-sent events, gRPC, newline-delimited JSON) end within about a second.
+- WebSocket and other `Upgrade` requests pass through, except upgrades to another version of HTTP (`h2c`): the header is dropped and the request is answered as usual, because requests inside such a tunnel would not be inspected. What is sent inside a WebSocket is not inspected either: only the request that opens it is. If there is a decision later to block the client or to send it to the tarpit, its open WebSockets and streams (server-sent events, gRPC, newline-delimited JSON) end within about a second. They do not for what its behaviour score alone would stop at the moment.
 - A request target without a path (`GET x:http://app/.env`) is answered with 400. No HTTP client sends one.
 - `proxy.h2c: true` accepts cleartext HTTP/2 on `server.listen`; it is off by default.
 

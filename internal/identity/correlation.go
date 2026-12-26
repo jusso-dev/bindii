@@ -163,6 +163,11 @@ func (c *Correlator) ObserveInputs(key string, inputs string, ip netip.Addr) boo
 	return c.tracker.stickyCommon(inputs, common)
 }
 
+// Common reports whether the key is common now.
+func (c *Correlator) Common(key string) bool {
+	return key != "" && c.threshold > 0 && c.Addresses(key) > c.threshold
+}
+
 // Addresses returns how many addresses had the key within the window, with
 // those of one public IPv6 /64 counted as one.
 func (c *Correlator) Addresses(key string) int {

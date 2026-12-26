@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"sync/atomic"
 )
 
 // respWriter observes status and size while passing everything through. It
@@ -33,12 +34,16 @@ type respWriter struct {
 	streams *streams
 	rc      *RequestContext
 	stream  *stream
+	cut     atomic.Bool // the stream was ended
 }
 
-// lasts notes that the response is one of the streams, and how to end it.
-func (rw *respWriter) lasts(end func()) {
+var errCut = errors.New("the client is held")
+
+// lasts notes that the response is one of the streams, on a connection that the
+// application has taken over if there is one.
+func (rw *respWriter) lasts(conn net.Conn, end func()) {
 	if rw.streams != nil && rw.stream == nil && rw.rc.FromApp {
-		rw.stream = rw.streams.add(rw.rc, end)
+		rw.stream = rw.streams.add(rw.rc, conn, end)
 	}
 }
 
@@ -55,7 +60,10 @@ func (rw *respWriter) begin(status int) {
 		rw.status = status
 	}
 	if isStream(rw.w.Header().Get("Content-Type")) {
-		rw.lasts(func() { cutOff(rw.w) })
+		rw.lasts(nil, func() {
+			rw.cut.Store(true) // not every writer has deadlines
+			cutOff(rw.w)
+		})
 	}
 }
 
@@ -89,6 +97,9 @@ func (rw *respWriter) Write(b []byte) (int, error) {
 	if !rw.wroteHeader {
 		rw.begin(http.StatusOK)
 	}
+	if rw.cut.Load() {
+		return 0, errCut
+	}
 	n, err := rw.w.Write(b)
 	rw.bytes += int64(n)
 	return n, err
@@ -107,6 +118,9 @@ func (rw *respWriter) FlushError() error {
 	if !rw.wroteHeader {
 		rw.begin(http.StatusOK)
 	}
+	if rw.cut.Load() {
+		return errCut
+	}
 	return http.NewResponseController(rw.w).Flush()
 }
 
@@ -115,7 +129,8 @@ func (rw *respWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	c, brw, err := http.NewResponseController(rw.w).Hijack()
 	if err == nil {
 		rw.hijacked = true
-		rw.lasts(func() { hangUp(c) })
+		raw := underTLS(c)
+		rw.lasts(raw, func() { _ = raw.Close() })
 		if rw.status == 0 {
 			rw.status = http.StatusSwitchingProtocols
 		}

@@ -1,11 +1,14 @@
 package proxy
 
 import (
-	"crypto/tls"
 	"net"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/jusso-dev/bindii/internal/config"
@@ -19,22 +22,34 @@ import (
 type streams struct {
 	mu   sync.Mutex
 	open map[*stream]struct{}
+	// signed, if set, reports a request that an agent on the allowlist has signed.
+	signed atomic.Pointer[func(*RequestContext) bool]
 }
 
 // stream is one of them.
 type stream struct {
-	rc *RequestContext // with what it takes to decide again
-
-	allowOnce sync.Once
-	allowed   bool // by the allowlist, when it was opened
+	rc     *RequestContext // with what it takes to decide again
+	signed bool            // when it was opened: a signature is good for once, and not for long
+	conn   net.Conn        // that the application has taken over, if it has
 
 	mu    sync.Mutex
 	ended bool
 	end   func()
 }
 
-func (s *streams) add(rc *RequestContext, end func()) *stream {
-	st := &stream{rc: &RequestContext{Client: rc.Client, Request: rc.Request, ReceivedAt: rc.ReceivedAt}, end: end}
+func (s *streams) add(rc *RequestContext, conn net.Conn, end func()) *stream {
+	// The application may change the header while the stream is open. What counts
+	// is what a session is known by.
+	r := &http.Request{Method: rc.Request.Method, URL: &url.URL{Path: rc.Request.URL.Path}, Host: rc.Request.Host, Header: http.Header{}}
+	for _, k := range []string{"Authorization", "Cookie"} {
+		if v := rc.Request.Header[k]; v != nil {
+			r.Header[k] = slices.Clone(v)
+		}
+	}
+	st := &stream{rc: &RequestContext{Client: rc.Client, Request: r, ReceivedAt: rc.ReceivedAt}, conn: conn, end: end, signed: rc.signed}
+	if f := s.signed.Load(); f != nil && !st.signed {
+		st.signed = (*f)(rc)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.open == nil {
@@ -42,6 +57,26 @@ func (s *streams) add(rc *RequestContext, end func()) *stream {
 	}
 	s.open[st] = struct{}{}
 	return st
+}
+
+// leave is called when the handler of a stream has returned. An application that
+// has taken over the connection may go on with it.
+func (s *streams) leave(st *stream) {
+	if st.conn == nil {
+		s.remove(st)
+	} else if closed, known := isClosed(st.conn); closed || !known {
+		s.remove(st)
+	}
+}
+
+// isClosed reports whether a connection was closed on this side, if that is known.
+func isClosed(c net.Conn) (closed, known bool) {
+	sc, ok := c.(syscall.Conn)
+	if !ok {
+		return false, false
+	}
+	raw, err := sc.SyscallConn()
+	return err != nil || raw.Control(func(uintptr) {}) != nil, true
 }
 
 // remove forgets a stream. When it returns, stop does nothing any more.
@@ -90,33 +125,45 @@ func (st *stream) stop() bool {
 // them.
 func isStream(contentType string) bool {
 	switch mt := scoring.MediaType(contentType); mt {
-	case "text/event-stream", "multipart/x-mixed-replace", "application/x-ndjson", "application/stream+json", "application/json-seq":
+	case "text/event-stream", "multipart/x-mixed-replace", "application/x-ndjson", "application/jsonl", "application/stream+json", "application/json-seq":
 		return true
 	default:
-		return strings.HasPrefix(mt, "application/grpc")
+		return strings.HasPrefix(mt, "application/grpc") || strings.HasPrefix(mt, "application/connect+")
 	}
 }
 
-// hangUp closes a connection at once. TLS would wait for the client to read what
-// is under way, to say goodbye.
-func hangUp(c net.Conn) {
-	if t, ok := c.(*tls.Conn); ok {
-		c = t.NetConn()
+// underTLS returns what a connection runs on. TLS would wait for the client to
+// read what is under way, to say goodbye.
+func underTLS(c net.Conn) net.Conn {
+	if t, ok := c.(interface{ NetConn() net.Conn }); ok {
+		return t.NetConn()
 	}
-	_ = c.Close()
+	return c
 }
 
-// cutOff has the next write to a client fail, so that the proxy gives up.
+// cutOff has the next write to a client fail, and gives up the request if there
+// is nothing to write.
 func cutOff(w http.ResponseWriter) {
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Unix(1, 0))
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Unix(1, 0))
+	_ = rc.SetReadDeadline(time.Unix(1, 0))
 }
 
 // endStreams ends the open streams of clients that are held now.
 func (d *DeceptionService) endStreams(now time.Time) {
+	n, last := 0, DecisionRecord{}
 	for _, st := range d.streams.all() {
 		if rec, ok := d.holds(st, now); ok && st.stop() {
-			d.log.Info("open connection ended", "decision", rec.ID, "action", rec.Action.String(), "scenario", rec.Scenario)
+			n, last = n+1, rec
 		}
+		if st.conn != nil {
+			if closed, _ := isClosed(st.conn); closed {
+				d.streams.remove(st) // the handler may have returned long ago
+			}
+		}
+	}
+	if n > 0 {
+		d.log.Info("open connections of held clients ended", "connections", n, "last_decision", last.ID, "action", last.Action.String(), "scenario", last.Scenario)
 	}
 }
 
@@ -131,7 +178,12 @@ func (d *DeceptionService) holds(st *stream, now time.Time) (DecisionRecord, boo
 	if !d.enabled.Load() {
 		skip.Origin = decision.OriginDecoy
 	}
-	rec, ok := d.Decisions().Lookup(st.rc.Client, session, now, skip)
+	c := st.rc.Client
+	rec, ok := d.Decisions().Lookup(c, session, now, skip)
+	if ok && !c.CommonKey && d.common != nil && (d.common(c.CorrelationKey) || d.common(c.OwnKey)) {
+		c.CommonKey = true // since the stream was opened
+		rec, ok = d.Decisions().Lookup(c, session, now, skip)
+	}
 	if !ok {
 		return rec, false
 	}
@@ -152,11 +204,23 @@ func (d *DeceptionService) holds(st *stream, now time.Time) (DecisionRecord, boo
 // the same rules as in Apply. Nothing is counted: it is no request.
 func (g *RolloutGate) enforces(st *stream, a Action) bool {
 	s := g.settings.Load()
-	st.allowOnce.Do(func() { _, st.allowed = g.allowlisted(st.rc, s) }) // a signature is good for once
+	// As it is now. What is remembered of an address is for bouncers: others there
+	// are held.
+	allowed := func() bool {
+		if _, ok := s.allow.Match(st.rc.Client, st.rc.Request.URL.Path); ok || st.signed {
+			return true
+		}
+		v := g.bots.Load()
+		if v == nil {
+			return false
+		}
+		_, ok := v.Verified(st.rc.Client.IP, st.rc.Client.UserAgent)
+		return ok
+	}
 	switch {
 	case a.EnforceInShadow:
 		return true
-	case st.allowed || g.exempts(st.rc.Client) || a.Shadow || s.mode == config.ModeShadow:
+	case a.Shadow || s.mode == config.ModeShadow || allowed():
 		return false
 	case a.Manual:
 		return true
@@ -164,4 +228,14 @@ func (g *RolloutGate) enforces(st *stream, a Action) bool {
 		return false
 	}
 	return !g.Breaker.Tripped()
+}
+
+// signed reports a request that an agent on the allowlist has signed.
+func (g *RolloutGate) signed(rc *RequestContext) bool {
+	v := g.wba.Load()
+	if v == nil || rc.Request == nil {
+		return false
+	}
+	_, err := v.Verify(rc.Request, g.secure(rc))
+	return err == nil
 }

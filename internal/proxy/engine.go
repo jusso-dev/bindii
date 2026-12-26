@@ -428,7 +428,7 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request, next http.Handler
 	completed := false
 	defer func() {
 		if rw.stream != nil {
-			e.streams.remove(rw.stream)
+			e.streams.leave(rw.stream)
 		}
 		rc.writer = nil
 		if rc.body != nil {
