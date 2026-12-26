@@ -139,7 +139,7 @@ Key and secret files are never read: only their paths appear. Review the bundle 
 | DELETE | `/admin/v1/decisions/{id}` | Delete one decision |
 | DELETE | `/admin/v1/decisions?scope=&value=` | Delete every decision for a scope and value |
 | GET | `/admin/v1/inspect/{ip or key}` | Decisions, effective decision, recent removals, allowlist verdict, behaviour and recent events for a client |
-| GET | `/admin/v1/scenarios` | Loaded scenarios, match counts and load errors |
+| GET | `/admin/v1/scenarios` | Loaded scenarios, match counts, load errors, and warnings about settings for scenarios that do not exist |
 | POST | `/admin/v1/scenarios/reload` | Reload scenarios now |
 | GET | `/admin/v1/feeds` | Feed sources, versions, phase, verification, last check and error |
 | POST | `/admin/v1/feeds/update?source=` | Check one or all feeds now |

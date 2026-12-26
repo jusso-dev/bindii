@@ -170,6 +170,7 @@ func (b *AdminBackend) Scenarios() admin.ScenarioReport {
 	for _, e := range rep.Errors {
 		out.Errors = append(out.Errors, e.Error())
 	}
+	out.Warnings = rep.Warnings
 	return out
 }
 

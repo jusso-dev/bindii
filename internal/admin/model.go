@@ -92,6 +92,7 @@ type ScenarioInfo struct {
 type ScenarioReport struct {
 	Scenarios []ScenarioInfo `json:"scenarios"`
 	Errors    []string       `json:"errors,omitempty"`
+	Warnings  []string       `json:"warnings,omitempty"` // settings for scenarios that do not exist
 	Events    uint64         `json:"events"`
 	Matches   uint64         `json:"matches"`
 }

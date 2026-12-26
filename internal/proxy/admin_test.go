@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,6 +23,7 @@ func TestAdminBackendOverServer(t *testing.T) {
 	cfg.State.DataDir = t.TempDir()
 	cfg.Allowlist.CIDRs = []string{"198.51.100.0/24"}
 	cfg.Allowlist.VerifiedBots.Enabled = false
+	cfg.Scenarios.Disabled = []string{"bindii/decoy-hti"}
 	srv, err := NewServer(newTestProvider(t, cfg), NewEngine(SettingsFromConfig(&cfg), quietLog()), quietLog())
 	if err != nil {
 		t.Fatal(err)
@@ -100,8 +102,8 @@ func TestAdminBackendOverServer(t *testing.T) {
 	if sr := b.Scenarios(); len(sr.Scenarios) == 0 {
 		t.Fatal("no scenarios listed")
 	}
-	if _, err := b.ReloadScenarios(); err != nil {
-		t.Fatal(err)
+	if sr, err := b.ReloadScenarios(); err != nil || len(sr.Warnings) != 1 || !strings.Contains(sr.Warnings[0], "bindii/decoy-hti") {
+		t.Fatalf("a scenario that does not exist is disabled: %q, %v", sr.Warnings, err)
 	}
 	if b.ResumeRollout() {
 		t.Fatal("resume reported a rollback that was not active")

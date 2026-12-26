@@ -374,6 +374,9 @@ func newScenariosReloadCmd(g *globalOptions) *cobra.Command {
 			for _, e := range rep.Errors {
 				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "error:", safe(e))
 			}
+			for _, w := range rep.Warnings {
+				g.warn(safe(w))
+			}
 			if len(rep.Errors) > 0 {
 				return &ExitError{Code: ExitValidation, Err: fmt.Errorf("%d scenario error(s)", len(rep.Errors))}
 			}
