@@ -85,6 +85,7 @@ func TestRoutingByHostAndPath(t *testing.T) {
 		{Host: "api.example.com", PathPrefix: "/", Upstream: a.URL},
 		{Host: "*.example.com", PathPrefix: "/", Upstream: c.URL},
 		{Host: "api.example.com", PathPrefix: "/v2/", Upstream: d.URL},
+		{Host: "dot.example.org.", PathPrefix: "/", Upstream: d.URL},
 	}})
 	cases := []struct{ host, path, want string }{
 		{"api.example.com", "/users", "a"},
@@ -94,6 +95,14 @@ func TestRoutingByHostAndPath(t *testing.T) {
 		{"other.org", "/static/app.js", "b"},
 		{"www.example.com", "/", "c"},
 		{"example.com", "/", ""}, // wildcard needs a subdomain
+		// A full stop at the end is part of a complete name, and of no other.
+		{"api.example.com.", "/users", "a"},
+		{"api.example.com.:8443", "/v2/x", "d"},
+		{"www.example.com.", "/", "c"},
+		{"example.com.", "/", ""},
+		{"dot.example.org", "/", "d"},
+		{"dot.example.org.", "/", "d"},
+		{"api.example.com..", "/users", ""}, // no name
 		{"other.org", "/", ""},
 	}
 	for _, tc := range cases {

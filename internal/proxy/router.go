@@ -79,9 +79,9 @@ func NewRouter(o RouterOptions) (*Router, error) {
 		case cr.Host == "*" || cr.Host == "":
 		case strings.HasPrefix(cr.Host, "*."):
 			r.wildcard = true
-			r.host = strings.ToLower(cr.Host[1:])
+			r.host = hostName(cr.Host[1:])
 		default:
-			r.host = strings.ToLower(cr.Host)
+			r.host = hostName(cr.Host)
 		}
 		r.proxy = newReverseProxy(u, tr, cr.PreserveHost, o)
 		rt.routes = append(rt.routes, r)
@@ -285,7 +285,7 @@ func (rt *Router) RouteFor(r *http.Request) string {
 }
 
 func (rt *Router) match(r *http.Request) *route {
-	host := strings.ToLower(hostOnly(r.Host))
+	host := hostName(hostOnly(r.Host))
 	path := r.URL.Path
 	if path == "" {
 		path = "/"
@@ -329,6 +329,11 @@ func (rt *Router) CloseIdle() {
 		t.CloseIdleConnections()
 	}
 }
+
+// hostName makes names of the same host equal: case does not matter, and
+// neither does the full stop at the end of a complete name, which browsers
+// send if it was typed.
+func hostName(h string) string { return strings.ToLower(strings.TrimSuffix(h, ".")) }
 
 func hostOnly(h string) string {
 	if host, _, err := net.SplitHostPort(h); err == nil {

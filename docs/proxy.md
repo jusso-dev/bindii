@@ -60,7 +60,7 @@ tls:
   min_version: "1.2"
 ```
 
-With no routes, every request goes to `upstream.url`. Route matching prefers an exact host, then the longest wildcard host, then any host; within a host the longest path prefix wins. Unmatched requests get a generic 404.
+With no routes, every request goes to `upstream.url`. Route matching prefers an exact host, then the longest wildcard host, then any host; within a host the longest path prefix wins. Case does not matter, nor does a full stop at the end of the name (`api.example.com.`). Unmatched requests get a generic 404.
 
 ## Forwarding headers
 

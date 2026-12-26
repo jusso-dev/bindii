@@ -46,11 +46,11 @@ func TestValidationLimits(t *testing.T) {
 		{path: "state.max_memory_mb", good: []string{"32", "65536"}, bad: []string{"31", "65537"}},
 
 		{path: "proxy.routes", good: []string{"[{host: \"*\", path_prefix: /, upstream: \"http://a\"}, {host: \"*.a.com\", path_prefix: /, upstream: \"http://a\"}, {host: a.com, path_prefix: /, upstream: \"http://a\", h2c: true}]"}},
-		{path: "proxy.routes", bad: []string{"[{host: \"a/b\", path_prefix: /, upstream: \"http://a\"}]", "[{host: \"*.\", path_prefix: /, upstream: \"http://a\"}]"}, at: "proxy.routes[0].host"},
+		{path: "proxy.routes", bad: []string{"[{host: \"a/b\", path_prefix: /, upstream: \"http://a\"}]", "[{host: \"*.\", path_prefix: /, upstream: \"http://a\"}]", "[{host: \".\", path_prefix: /, upstream: \"http://a\"}]"}, at: "proxy.routes[0].host"},
 		{path: "proxy.routes", bad: []string{"[{host: a, path_prefix: x, upstream: \"http://a\"}]"}, at: "proxy.routes[0].path_prefix"},
 		{path: "proxy.routes", bad: []string{"[{host: a, path_prefix: /, upstream: a}]"}, at: "proxy.routes[0].upstream"},
 		{path: "proxy.routes", bad: []string{"[{host: a, path_prefix: /, upstream: \"https://a\", h2c: true}]"}, at: "proxy.routes[0].h2c"},
-		{path: "proxy.routes", bad: []string{"[{host: a, path_prefix: /, upstream: \"http://a\"}, {host: A, path_prefix: /, upstream: \"http://b\"}]"}, at: "proxy.routes[1]"},
+		{path: "proxy.routes", bad: []string{"[{host: a, path_prefix: /, upstream: \"http://a\"}, {host: A, path_prefix: /, upstream: \"http://b\"}]", "[{host: a.b, path_prefix: /, upstream: \"http://a\"}, {host: a.b., path_prefix: /, upstream: \"http://b\"}]"}, at: "proxy.routes[1]"},
 		{path: "proxy.max_request_body_inspect", good: []string{"0", "16MiB"}, bad: []string{"16777217"}},
 		{path: "proxy.response_header_timeout", good: []string{"1ms"}, bad: []string{"0s"}},
 		{path: "proxy.idle_conn_timeout", good: []string{"1ms"}, bad: []string{"0s"}},

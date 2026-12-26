@@ -284,7 +284,7 @@ func validateProxy(c *Config, add func(path, format string, args ...any)) {
 		} else if r.H2C && !strings.HasPrefix(r.Upstream, "http://") {
 			add(p+".h2c", "h2c requires an http:// upstream")
 		}
-		key := strings.ToLower(r.Host) + " " + r.PathPrefix
+		key := strings.ToLower(strings.TrimSuffix(r.Host, ".")) + " " + r.PathPrefix
 		if j, dup := seen[key]; dup {
 			add(p, "duplicates proxy.routes[%d] (same host and path_prefix)", j)
 		} else {
@@ -329,7 +329,7 @@ func checkRouteHost(h string) error {
 		return nil
 	}
 	name := strings.TrimPrefix(h, "*.")
-	if name == "" || strings.ContainsAny(name, "*/: ") {
+	if strings.Trim(name, ".") == "" || strings.ContainsAny(name, "*/: ") {
 		return fmt.Errorf("must be \"*\", a host name or \"*.domain\" (got %q)", h)
 	}
 	return nil
