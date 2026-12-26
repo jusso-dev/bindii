@@ -73,6 +73,7 @@ type Evt struct {
 	Decoy          bool
 	Rejected       bool   // see scoring.Event.Rejected
 	KnownEndpoint  bool   // see scoring.Event.Known
+	Guess          int    // see scoring.Event.Guess
 	Encoding       string // comma-separated encoding indicators
 	Evasion        string // see scoring.Event.Evasion
 	ContentType    string
@@ -350,7 +351,8 @@ func FromEvent(ev *scoring.Event, score float64) Evt {
 	e := Evt{
 		Time: ev.Time.Unix(), TimeMs: ev.Time.UnixMilli(), Method: tr(ev.Method), Host: tr(ev.Host), Path: tr(ev.Path), RawPath: tr(ev.RawPath),
 		QueryKeys: ev.QueryKeys, Status: ev.Status, RespBytes: int(ev.RespBytes), PayloadSig: int(cmp.Or(ev.PayloadHash, ev.PayloadSig)), // #nosec G115 -- a hash
-		SessionKey: ev.SessionKey, MatchedRule: ev.MatchedRule, Decoy: ev.Decoy, Rejected: ev.Rejected(), KnownEndpoint: ev.Known,
+		SessionKey: ev.SessionKey, MatchedRule: ev.MatchedRule, Decoy: ev.Decoy, Rejected: ev.Rejected(), KnownEndpoint: ev.Known, Guess: int(ev.Guess()), // #nosec G115 -- a hash
+
 		IDValue:  int(ev.IDValue),
 		Encoding: ev.Encoding.String(), Evasion: ev.Evasion().String(), ContentType: ev.ContentType, IsAsset: ev.IsAsset, BrowserLike: ev.BrowserLike,
 		Score: score,

@@ -130,6 +130,7 @@ var groupFields = map[string]func(*Evt) string{
 	"evt.Evasion":               func(e *Evt) string { return e.Evasion },
 	"evt.MatchedRule":           func(e *Evt) string { return e.MatchedRule },
 	"evt.IDValue":               func(e *Evt) string { return itoa(e.IDValue) },
+	"evt.Guess":                 func(e *Evt) string { return itoa(e.Guess) },
 }
 
 func itoa(i int) string { return fmt.Sprint(i) }

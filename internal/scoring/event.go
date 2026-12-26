@@ -114,6 +114,16 @@ func (ev *Event) judged() bool {
 	return ev.formRefused
 }
 
+// Guess returns a hash of the user name and the password or code, if there was one
+// and the answer says something about it, or 0. It has a seed that is new at
+// every start and leaves nothing to learn about them.
+func (ev *Event) Guess() uint64 {
+	if !ev.judged() {
+		return 0
+	}
+	return ev.guess
+}
+
 func (ev *Event) basicRefused() bool {
 	return ev.Status == 401 && ev.basic != 0 && !ev.passwordField && !signIn.MatchString(ev.Path)
 }

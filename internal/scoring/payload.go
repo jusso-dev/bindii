@@ -31,8 +31,8 @@ const (
 func (ev *Event) PayloadID() PayloadID {
 	fold := func(h uint64) uint32 { return uint32(h ^ h>>32) } // #nosec G115 -- a hash
 	id := PayloadID{Sig: ev.PayloadSig, hash: fold(ev.PayloadHash)}
-	if ev.guess != 0 && ev.judged() {
-		id.guess = fold(ev.guess) | 1
+	if g := ev.Guess(); g != 0 {
+		id.guess = fold(g) | 1
 	}
 	return id
 }

@@ -160,3 +160,48 @@ func TestGuessesMatchUnderAnyName(t *testing.T) {
 		}
 	}
 }
+
+// Another User-Agent with each guess is another client each time, but the
+// address stays. The people of an office have one address too, and some of them
+// mistype their password.
+func TestGuessesFromOneAddress(t *testing.T) {
+	word := func(i int) string { return kitchen[i%24] + kitchen[(i*5+i/24)%24] }
+	run60 := func(every time.Duration, status func(i int) int, body func(i int) string) (first int, action string) {
+		e := bundled(t)
+		for i := range 600 {
+			x := ev("203.0.113.9", time.Duration(i)*every, "/", status(i))
+			x.Method, x.ContentType, x.Client.CorrelationKey = "POST", asForm, fmt.Sprint("browser", i)
+			x.SetText("/login", "", []byte(body(i)))
+			for _, m := range e.Process(x, 0) {
+				if m.Action != "log" {
+					return i + 1, m.Action
+				}
+			}
+		}
+		return 0, ""
+	}
+	always := func(int) int { return 401 }
+	guesses := func(i int) string { return "user=cook&password=" + word(i) + fmt.Sprint(i/576) }
+	if n, action := run60(1400*time.Millisecond, always, guesses); n == 0 || n > 70 || action != "challenge" {
+		t.Errorf("43 guesses a minute: %q after %d", action, n)
+	}
+	for name, c := range map[string]struct {
+		every  time.Duration
+		status func(i int) int
+		body   func(i int) string
+	}{
+		"an office of six hundred signs in": {time.Second, func(i int) int {
+			if i%12 == 0 {
+				return 401
+			}
+			return 302
+		}, func(i int) string { return "user=" + word(i) + "&password=" + word(i+7) }},
+		"programs with an old password": {200 * time.Millisecond, always, func(i int) string {
+			return fmt.Sprintf("user=robot%s&password=expired&at=%d", string(rune('a'+i%20)), 1798272008+i)
+		}},
+	} {
+		if n, action := run60(c.every, c.status, c.body); n > 0 {
+			t.Errorf("%s: %s after %d", name, action, n)
+		}
+	}
+}
