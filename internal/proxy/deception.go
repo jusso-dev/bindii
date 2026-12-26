@@ -40,6 +40,10 @@ type DeceptionService struct {
 	probeOn     bool
 	upstreams   string // the upstreams probed and clear are for (see upstreamsOf)
 	probe       int    // the latest probe; results of earlier ones are dropped
+	cfg         *config.Config
+	watch       map[string]*decoyWatch // by decoy key; see recheck
+	// recheckEvery is the constant of that name, but in tests.
+	recheckEvery time.Duration
 	// sessionKey hashes the request's session token (set by FeedScoring).
 	sessionKey func(*RequestContext) string
 	// shared reports whether visitors who had no part in what the given
@@ -120,7 +124,8 @@ func NewDeceptionService(cfg *config.Config, pipeline *Engine, scen *ScenarioSer
 	}
 	store := NewMemoryDecisions(cfg.DecisionAPI.MaxDecisions)
 	d := &DeceptionService{Svc: svc, log: log.With("component", "deception"),
-		probed: map[string]string{}, clear: map[string]bool{}, decoyCfg: decoys, probeOn: probeOn, upstreams: upstreamsOf(cfg)}
+		probed: map[string]string{}, clear: map[string]bool{}, decoyCfg: decoys, probeOn: probeOn, upstreams: upstreamsOf(cfg),
+		cfg: cfg, watch: map[string]*decoyWatch{}, recheckEvery: recheckEvery}
 	d.store.Store(store)
 	d.rebuild()
 	d.mode.Store(cfg.Mode)
@@ -247,6 +252,7 @@ func (d *DeceptionService) applyProbe(probe int, decoys []*deception.Decoy, serv
 	}
 	for _, dc := range decoys {
 		k := dc.Key()
+		d.watch[k] = &decoyWatch{checked: time.Now()}
 		delete(d.probed, k)
 		delete(d.clear, k)
 		if r, ok := served[k]; ok {
@@ -322,7 +328,9 @@ func (d *DeceptionService) Apply(cfg *config.Config) {
 		// What was clear on the old upstream may be a real page on this one.
 		d.upstreams, d.probed, d.clear = us, map[string]string{}, map[string]bool{}
 		d.probe++ // results still to come are for the old one
+		clear(d.watch)
 	}
+	d.cfg = cfg
 	unknown := false
 	for _, dc := range decoys {
 		_, served := d.probed[dc.Key()]
@@ -373,6 +381,9 @@ func (d *DeceptionService) onHit(h deception.Hit) {
 		}
 		return
 	}
+	if h.Kind == deception.HitDecoy {
+		d.recheck(h)
+	}
 	kind, ok := ParseActionKind(h.Action)
 	if !ok || kind == ActionLog || h.Duration <= 0 {
 		return
@@ -387,12 +398,12 @@ func (d *DeceptionService) onHit(h deception.Hit) {
 	for _, k := range h.Keys {
 		switch k.Kind {
 		case scoring.KeyIP:
-			d.Decisions().Put(DecisionRecord{Key: k, Action: kind, Reason: string(h.Kind), Scenario: "bindii/decoy-hit", Origin: "decoy", Expires: exp, Shadow: h.Shadow})
+			d.Decisions().Put(DecisionRecord{Key: k, Action: kind, Reason: string(h.Kind), Scenario: decoyScenario, Origin: "decoy", Expires: exp, Shadow: h.Shadow})
 		case scoring.KeyCorrelation:
 			// An IPv6 host has many addresses, and is held at all of them.
 			for _, a := range from {
 				if !identity.HostNet(a).IsSingleIP() {
-					d.Decisions().Put(DecisionRecord{Key: k, Address: a, Action: kind, Reason: string(h.Kind), Scenario: "bindii/decoy-hit", Origin: "decoy", Expires: exp, Shadow: h.Shadow})
+					d.Decisions().Put(DecisionRecord{Key: k, Address: a, Action: kind, Reason: string(h.Kind), Scenario: decoyScenario, Origin: "decoy", Expires: exp, Shadow: h.Shadow})
 				}
 			}
 			// A fingerprint can be imitated, and one that several visitors
@@ -406,7 +417,7 @@ func (d *DeceptionService) onHit(h deception.Hit) {
 			if lim := h.Time.Add(correlationDecisionMax); cexp.After(lim) {
 				cexp = lim
 			}
-			d.Decisions().Put(DecisionRecord{Key: k, Action: ck, Reason: string(h.Kind), Scenario: "bindii/decoy-hit", Origin: "decoy", Expires: cexp, Shadow: h.Shadow})
+			d.Decisions().Put(DecisionRecord{Key: k, Action: ck, Reason: string(h.Kind), Scenario: decoyScenario, Origin: "decoy", Expires: cexp, Shadow: h.Shadow})
 		}
 	}
 }
@@ -607,7 +618,7 @@ func (s *deceptionStage) Process(_ context.Context, rc *RequestContext) (Action,
 		rc.Annotations[annotationDecoyRef] = dec
 		// Serving decoy content is not blocking anyone, so it happens in
 		// shadow mode too (unless shadow_serve_decoys is off).
-		return Action{Kind: ActionDecoy, Reason: "decoy_hit", Scenario: "bindii/decoy-hit"}, nil
+		return Action{Kind: ActionDecoy, Reason: "decoy_hit", Scenario: decoyScenario}, nil
 	}
 	if shadowRec != nil {
 		return d.shadowAction(shadowRec), nil
@@ -673,7 +684,7 @@ func (d *DeceptionService) hitAction(reason string) Action {
 	if !ok {
 		kind = ActionTarpit
 	}
-	return Action{Kind: kind, Reason: reason, Scenario: "bindii/decoy-hit"}
+	return Action{Kind: kind, Reason: reason, Scenario: decoyScenario}
 }
 
 // NeedsBody lets canaries in request bodies be detected.
