@@ -283,18 +283,23 @@ func safeReturn(s string) string {
 	return b.String()
 }
 
-// ServeChallenge writes the challenge page (status 403 for non-GET
-// requests, which cannot be replayed transparently; 200 is avoided so
-// caches and crawlers never treat the page as content).
-func (c *Challenger) ServeChallenge(w http.ResponseWriter, r *http.Request, cl identity.Client) {
-	s := c.settings.Load()
-	h := w.Header()
+// challengeHeaders sets the headers of a page of the challenge. allow is what
+// its content security policy has to permit besides the style.
+func challengeHeaders(h http.Header, allow string) {
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	h.Set("Cache-Control", "no-store")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("Referrer-Policy", "no-referrer")
-	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'sha256-"+challengeScriptHash+"'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+	h.Set("Content-Security-Policy", "default-src 'none'; "+allow+"style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'")
+}
+
+// ServeChallenge writes the challenge page (status 403 for non-GET
+// requests, which cannot be replayed transparently; 200 is avoided so
+// caches and crawlers never treat the page as content).
+func (c *Challenger) ServeChallenge(w http.ResponseWriter, r *http.Request, cl identity.Client) {
+	s := c.settings.Load()
+	challengeHeaders(w.Header(), "script-src 'sha256-"+challengeScriptHash+"'; form-action 'self'; ")
 	w.WriteHeader(http.StatusForbidden)
 	ret := r.URL.RequestURI()
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -321,7 +326,12 @@ func (c *Challenger) HandleSolution(w http.ResponseWriter, r *http.Request, cl i
 		return
 	}
 	if !c.verify(cl, r.PostForm.Get("nonce"), r.PostForm.Get("counter")) {
-		writeGeneric(w, http.StatusForbidden)
+		// The laptop was asleep, say, or the phone has another address now.
+		// A link and no redirect: a browser that never passes would go round
+		// and round.
+		challengeHeaders(w.Header(), "")
+		w.WriteHeader(http.StatusForbidden)
+		_ = challengeFailedTmpl.Execute(w, safeReturn(r.PostForm.Get("return")))
 		return
 	}
 	http.SetCookie(w, c.passCookie(cl, secure))
@@ -339,19 +349,21 @@ func (c *Challenger) HandleSolution(w http.ResponseWriter, r *http.Request, cl i
 // pages that come over HTTPS; on others the script computes SHA-256 itself
 // (u: K and H are the constants of the standard, the first bits of the roots
 // of primes; h hashes a short ASCII string and returns the digest's words).
+// Neither uses a timer to let the page breathe: in a background tab, browsers
+// call it back once a second at most.
 const challengeScript = `(function(){var f=document.getElementById('f'),n=f.nonce.value,d=+f.getAttribute('data-d'),c=0;
 function done(){f.counter.value=String(c);f.submit();}
 function s(){var e=new TextEncoder(),p=[];for(var i=0;i<512;i++){p.push(crypto.subtle.digest('SHA-256',e.encode(n+':'+(c+i))));}
-Promise.all(p).then(function(r){for(var i=0;i<r.length;i++,c++){var w=new DataView(r[i]);if(z([w.getUint32(0),w.getUint32(4)])>=d){done();return;}}setTimeout(s,0);});}
+Promise.all(p).then(function(r){for(var i=0;i<r.length;i++,c++){var w=new DataView(r[i]);if(z([w.getUint32(0),w.getUint32(4)])>=d){done();return;}}s();});}
 function z(w){return w[0]?Math.clz32(w[0]):32+Math.clz32(w[1]);}
-function u(){var K=[],H=[],t,q;for(var p=2;K.length<64;p++){for(q=2;q*q<=p&&p%q;q++);if(q*q>p){if(H.length<8)H.push(Math.pow(p,1/2)*4294967296|0);K.push(Math.pow(p,1/3)*4294967296|0);}}
+function u(){var K=[],H=[],t,q,m=new MessageChannel();for(var p=2;K.length<64;p++){for(q=2;q*q<=p&&p%q;q++);if(q*q>p){if(H.length<8)H.push(Math.pow(p,1/2)*4294967296|0);K.push(Math.pow(p,1/3)*4294967296|0);}}
 function r(x,k){return x>>>k|x<<32-k;}
 function h(m){var w=[],l=m.length,N=(l+8>>6)*16+16,v=H.slice(),i,j;for(i=0;i<N;i++)w[i]=0;for(i=0;i<l;i++)w[i>>2]|=m.charCodeAt(i)<<24-i%4*8;w[l>>2]|=128<<24-l%4*8;w[N-1]=l*8;
 for(i=0;i<N;i+=16){var W=w.slice(i,i+16),a=v[0],b=v[1],g=v[2],k=v[3],e=v[4],o=v[5],y=v[6],x=v[7];for(j=0;j<64;j++){
 if(j>15){var A=W[j-15],B=W[j-2];W[j]=W[j-16]+(r(A,7)^r(A,18)^A>>>3)+W[j-7]+(r(B,17)^r(B,19)^B>>>10)|0;}
 var S=x+(r(e,6)^r(e,11)^r(e,25))+(e&o^~e&y)+K[j]+W[j]|0,T=(r(a,2)^r(a,13)^r(a,22))+(a&b^a&g^b&g)|0;x=y;y=o;o=e;e=k+S|0;k=g;g=b;b=a;a=S+T|0;}
 v=[v[0]+a|0,v[1]+b|0,v[2]+g|0,v[3]+k|0,v[4]+e|0,v[5]+o|0,v[6]+y|0,v[7]+x|0];}return v;}
-t=function(){for(var i=0;i<2048;i++,c++){if(z(h(n+':'+c))>=d){done();return;}}setTimeout(t,0);};t();}
+m.port1.onmessage=t=function(){for(var i=0;i<2048;i++,c++){if(z(h(n+':'+c))>=d){done();return;}}m.port2.postMessage(0);};t();}
 if(window.crypto&&crypto.subtle){s();}else{u();}})();`
 
 var challengeScriptHash = func() string {
@@ -359,12 +371,15 @@ var challengeScriptHash = func() string {
 	return base64.StdEncoding.EncodeToString(s[:])
 }()
 
-var challengeTmpl = template.Must(template.New("challenge").Parse(`<!DOCTYPE html>
+const challengeHead = `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex, nofollow"><title>Checking your browser</title>
+<meta name="robots" content="noindex, nofollow">
 <style>body{font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:15vh auto;padding:0 1rem;color:#222;background:#fff}
-h1{font-size:1.5rem;line-height:1.2;margin:0 0 .5rem}p{margin:0}
-@media (prefers-color-scheme: dark){body{background:#111;color:#eee}}</style><noscript><style>#s{display:none}</style></noscript></head>
+h1{font-size:1.5rem;line-height:1.2;margin:0 0 .5rem}p{margin:0}a{color:inherit}
+@media (prefers-color-scheme: dark){body{background:#111;color:#eee}}</style>`
+
+var challengeTmpl = template.Must(template.New("challenge").Parse(challengeHead + `<noscript><style>#s{display:none}</style></noscript>
+<title>Checking your browser</title></head>
 <body><main><h1>Checking your browser</h1>
 <p id="s" role="status">This takes about a second.</p>
 <form id="f" method="post" action="{{.Action}}" data-d="{{.Difficulty}}">
@@ -372,6 +387,14 @@ h1{font-size:1.5rem;line-height:1.2;margin:0 0 .5rem}p{margin:0}
 <input type="hidden" name="return" value="{{.Return}}">
 <noscript><p>This check needs JavaScript. Turn it on and reload the page, or contact the owner of the site.</p></noscript>
 </form></main><script>{{.Script}}</script></body></html>
+`))
+
+// challengeFailedTmpl is for a solution that is not accepted, usually because
+// it came too late.
+var challengeFailedTmpl = template.Must(template.New("failed").Parse(challengeHead + `
+<title>The check did not work</title></head>
+<body><main><h1>The check did not work</h1>
+<p><a href="{{.}}">Check again</a></p></main></body></html>
 `))
 
 // UseChallenger enables the challenge page on a pipeline.
