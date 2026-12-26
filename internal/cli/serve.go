@@ -98,6 +98,9 @@ func runServe(ctx context.Context, g *globalOptions, info BuildInfo) error {
 			case <-watchCtx.Done():
 				return
 			case s := <-snaps:
+				for _, w := range s.Warnings {
+					logger.Warn("configuration warning", "component", "config", "warning", w)
+				}
 				if l, err := logging.ParseLevel(s.Config().Logging.Level); err == nil {
 					level.Set(l)
 				}

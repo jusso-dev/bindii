@@ -161,6 +161,7 @@ func Load(path string, env []string, flags map[string]string) (*Snapshot, error)
 		return nil, errs
 	}
 	snap.cfg = cfg
+	snap.Warnings = append(snap.Warnings, warnings(&cfg)...)
 	return snap, nil
 }
 
