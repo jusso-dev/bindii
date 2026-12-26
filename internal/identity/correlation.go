@@ -147,19 +147,19 @@ func (c *Correlator) currentSalt() []byte {
 // fingerprint identifies the unsalted inputs so popularity carries across
 // salt rotations: a popular browser stays common the moment keys change.
 func (c *Correlator) Observe(key string, ip netip.Addr) bool {
-	if key == "" || !ip.IsValid() || c.threshold <= 0 {
+	if key == "" || !ip.IsValid() {
 		return false
 	}
-	return c.tracker.observe(key, ip, c.now(), c.window) > c.threshold
+	return c.tracker.observe(key, ip, c.now(), c.window) > c.threshold && c.threshold > 0
 }
 
 // ObserveInputs is like Observe but also carries the common flag across
 // salt rotations using an unsalted, process-local hash of the inputs.
 func (c *Correlator) ObserveInputs(key string, inputs string, ip netip.Addr) bool {
+	common := c.Observe(key, ip)
 	if key == "" || !ip.IsValid() || c.threshold <= 0 {
-		return false
+		return false // the addresses are counted all the same (see Addresses)
 	}
-	common := c.tracker.observe(key, ip, c.now(), c.window) > c.threshold
 	return c.tracker.stickyCommon(inputs, common)
 }
 

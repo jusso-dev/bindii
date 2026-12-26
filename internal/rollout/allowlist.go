@@ -23,7 +23,12 @@ import (
 type UAEntry struct {
 	Exact  string
 	Prefix string
+	Any    bool // every user agent ("*")
 	Nets   []netip.Prefix
+}
+
+func (e *UAEntry) match(ua string) bool {
+	return e.Any || e.Exact != "" && ua == e.Exact || e.Prefix != "" && strings.HasPrefix(ua, e.Prefix)
 }
 
 // Allowlist is an immutable set of allowlist rules.
@@ -181,6 +186,7 @@ func NewAllowlist(s AllowlistSpec) (*Allowlist, error) {
 		e := UAEntry{}
 		if strings.HasSuffix(u.Match, "*") {
 			e.Prefix = strings.TrimSuffix(u.Match, "*")
+			e.Any = e.Prefix == ""
 		} else {
 			e.Exact = u.Match
 		}
@@ -378,8 +384,9 @@ func (a *Allowlist) Match(c identity.Client, reqPath string) (Reason, bool) {
 	if c.ASN != 0 && a.asns[c.ASN] {
 		return Reason(fmt.Sprintf("asn %d", c.ASN)), true
 	}
-	for _, u := range a.uas {
-		if (u.Exact != "" && c.UserAgent == u.Exact) || (u.Prefix != "" && strings.HasPrefix(c.UserAgent, u.Prefix)) {
+	for i := range a.uas {
+		u := &a.uas[i]
+		if u.match(c.UserAgent) {
 			for _, n := range u.Nets {
 				if ip.IsValid() && n.Contains(ip) {
 					return Reason("user agent from " + n.String()), true
