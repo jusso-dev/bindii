@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -41,9 +42,17 @@ func newVisitors(t *testing.T, app http.HandlerFunc) *visitors {
 
 // get requests a path from the address ip, and gives up after patience.
 func (v *visitors) get(ip, userAgent, path string, patience time.Duration) (string, error) {
+	return v.send(ip, userAgent, http.MethodGet, path, "", patience)
+}
+
+// send is get for any method, with a JSON body unless it is empty.
+func (v *visitors) send(ip, userAgent, method, path, body string, patience time.Duration) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), patience)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+v.srv.Addrs()[0].String()+path, nil)
+	req, _ := http.NewRequestWithContext(ctx, method, "http://"+v.srv.Addrs()[0].String()+path, strings.NewReader(body))
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	req.Header.Set("X-Forwarded-For", ip)
 	req.Header.Set("User-Agent", userAgent)
 	req.Header.Set("Accept", "*/*")
@@ -114,6 +123,74 @@ func TestExpiredSessionIsNotProbing(t *testing.T) {
 	}
 	wg.Wait()
 	v.check("203.0.113.2", firefox, "/login", "sign in")
+}
+
+// graphQL are requests of one page of an application with one endpoint.
+var graphQL = func() (out []string) {
+	for _, q := range []string{"viewer { id name }", "notifications(first: 20) { title read }", "projects(archived: false) { slug owner }",
+		"teams { name members }", "billing { plan renews }", "features { key enabled }", "usage(days: 30) { day total }",
+		"activity(limit: 50) { actor verb }", "invitations { email }", "settings { theme locale }", "tags { label colour }",
+		"messages(unread: true) { from subject }", "releases(first: 3) { version notes }", "search(recent: true) { term }"} {
+		out = append(out, fmt.Sprintf(`{"query":"query { %s }"}`, q))
+	}
+	return out
+}()
+
+// Some answers say nothing about what was sent: that the session has
+// expired, that there were too many requests, or that the application is
+// down. A client that sends something else next has not learned from them.
+func TestAnswersThatDoNotJudgeThePayload(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
+			v := newVisitors(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					w.WriteHeader(status)
+					return
+				}
+				_, _ = io.WriteString(w, "welcome back")
+			})
+			for range 2 {
+				for _, q := range graphQL {
+					if _, err := v.send("203.0.113.3", firefox, http.MethodPost, "/graphql", q, 5*time.Second); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			v.check("203.0.113.3", firefox, "/", "welcome back")
+		})
+	}
+}
+
+// During an outage every page fails for everyone, and people try others.
+func TestVisitorsDuringAnOutageAreNotOneAttacker(t *testing.T) {
+	var up atomic.Bool
+	v := newVisitors(t, func(w http.ResponseWriter, _ *http.Request) {
+		if !up.Load() {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_, _ = io.WriteString(w, "back again")
+	})
+	for i := range 60 {
+		if _, err := v.get(fmt.Sprintf("203.0.%d.8", i%20), iPhone, fmt.Sprintf("/page-%d", i), 5*time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
+	up.Store(true)
+	v.check("203.0.1.8", iPhone, "/", "back again")
+}
+
+// Guessing passwords, on the other hand, is told apart by the same answer.
+func TestPasswordGuessingIsProbing(t *testing.T) {
+	v := newVisitors(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) })
+	for _, p := range strings.Fields("password letmein qwerty dragon monkey sunshine princess football shadow master welcome batman trustno iloveyou") {
+		_, _ = v.send("203.0.113.4", "python-httpx/0.27.0", http.MethodPost, "/api/login", fmt.Sprintf(`{"user":"admin","password":%q}`, p), 300*time.Millisecond)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if v.srv.scen.Engine.Stats().Matches == 0 {
+		t.Error("no scenario matched")
+	}
 }
 
 const iPhone = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Mobile/15E148 Safari/604.1"

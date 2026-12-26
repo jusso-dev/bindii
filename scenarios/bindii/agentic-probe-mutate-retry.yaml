@@ -1,8 +1,11 @@
 name: bindii/agentic-probe-mutate-retry
 description: Client repeatedly retries the same endpoint with mutated payloads after error responses.
 type: leaky
-version: 1
-filter: "evt.Status >= 400 && evt.Status != 404 && evt.PayloadChanged"
+version: 2
+# Only answers that judge the payload count. A 401 does not, except where
+# people sign in: the session has expired, whatever the page asks for. Nor do
+# 408 and 429, or 502 and above, where a gateway answers for the application.
+filter: "evt.Status >= 400 && evt.Status < 502 && !(evt.Status in [404, 408, 429]) && (evt.Status != 401 || evt.Path matches '(?i)(log-?in|sign-?in|auth|session|token|passw)') && evt.PayloadChanged"
 groupby: evt.Client.CorrelationKey
 distinct: evt.PayloadSig
 capacity: 8
