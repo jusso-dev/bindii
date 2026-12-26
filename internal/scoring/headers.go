@@ -70,3 +70,44 @@ func calls(s, open string) bool {
 		}
 	}
 }
+
+// keyFields are header fields that hold a key and nothing else.
+var keyFields = []string{"X-Api-Key", "Api-Key", "X-Apikey", "X-Auth-Token", "X-Access-Token", "Private-Token", "X-Token"}
+
+// isKeyName reports whether a field of a query is for a key.
+func isKeyName(name string) bool {
+	switch lowerASCII(name) {
+	case "api_key", "apikey", "api-key", "access_token", "auth_token", "private_token", "key", "token":
+		return true
+	}
+	return false
+}
+
+// headerKey returns a hash of the key that a program identifies itself with, or
+// 0. Other ways to sign a request are new each time.
+func headerKey(header http.Header) uint64 {
+	for _, name := range keyFields {
+		if v := header.Get(name); v != "" {
+			return keyHash(v)
+		}
+	}
+	scheme, token, ok := strings.Cut(header.Get("Authorization"), " ")
+	if !ok {
+		return 0
+	}
+	switch lowerASCII(scheme) {
+	case "bearer", "token", "apikey", "api-key", "key":
+		return keyHash(strings.TrimPrefix(strings.TrimSpace(token), "token="))
+	}
+	return 0
+}
+
+// keyHash returns a hash of a key that somebody could have found or guessed, or
+// 0. A token with claims in it (eyJ...) is neither. Those of a whole office
+// expire over night.
+func keyHash(key string) uint64 {
+	if len(key) < 8 || len(key) > 512 || strings.HasPrefix(key, "eyJ") {
+		return 0
+	}
+	return maphash.String(basicSeed, key) | 1
+}

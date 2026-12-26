@@ -63,3 +63,46 @@ func TestHeaderTricks(t *testing.T) {
 		t.Error("the second time it is another payload")
 	}
 }
+
+// Which requests show an API key that somebody may have found or guessed.
+func TestKeys(t *testing.T) {
+	key := func(name, value, query string, status int) uint64 {
+		ev := &Event{Method: "GET"}
+		if name != "" {
+			ev.SetHeaders(http.Header{name: {value}})
+		}
+		ev.SetText("/api/me", query, nil)
+		ev.SetStatus(status)
+		return ev.Guess()
+	}
+	const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhbm4ifQ.c2lnbmF0dXJl"
+	for _, c := range [][3]string{
+		{"Authorization", "Bearer sk-kettle-0001"}, {"Authorization", "token ghp_kettle0001"}, {"Authorization", "ApiKey kettle0001"}, {"Authorization", "Token token=kettle0001"},
+		{"X-Api-Key", "kettle0001"}, {"Private-Token", "glpat-kettle0001"}, {"", "", "api_key=kettle0001&page=2"}, {"", "", "page=2&access_token=kettle0001"},
+	} {
+		for status, want := range map[int]bool{401: true, 403: true, 200: false, 404: false, 429: false, 500: false} {
+			if got := key(c[0], c[1], c[2], status); (got != 0) != want || got != key(c[0], c[1], c[2], status) {
+				t.Errorf("%v with %d: %x", c, status, got)
+			}
+		}
+	}
+	for _, c := range [][3]string{
+		{"Authorization", "Bearer " + jwt}, {"X-Access-Token", jwt}, {"Authorization", "Bearer x"}, {"Authorization", "Bearer"}, {"Authorization", ""},
+		{"Authorization", "AWS4-HMAC-SHA256 Credential=AKIA/20261227/x, SignedHeaders=host, Signature=ab12"}, {"Authorization", `Digest username="cook", response="ab12ab12"`},
+		{"Authorization", "Negotiate YIIab12ab12"}, {"Cookie", "session=kettle0001"}, {"", "", "q=kettle0001"}, {"", "", "monkey=kettle0001"}, {"", "", ""},
+	} {
+		if got := key(c[0], c[1], c[2], 401); got != 0 {
+			t.Errorf("%v is a key", c)
+		}
+	}
+	if key("X-Api-Key", "kettle0001", "", 401) == key("X-Api-Key", "kettle0002", "", 401) {
+		t.Error("two keys are the same")
+	}
+	// Whether a page may be asked for is not what a request is about.
+	ev := &Event{Method: "GET"}
+	ev.SetHeaders(http.Header{"Authorization": {"Bearer kettle0001"}})
+	ev.SetText("/api/me", "", nil)
+	if ev.SetStatus(401); ev.Rejected() {
+		t.Error("a session that has expired is a rejection")
+	}
+}

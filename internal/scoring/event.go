@@ -74,6 +74,8 @@ type Event struct {
 	numbers            uint64 // see the function of that name
 	tricks             uint64 // see HeaderTricks
 	cameFrom           uint64 // a hash of the page that the Referer field names
+	key                uint64 // a hash of an API key in the header
+	queryKey           uint64 // the same for the query
 	passed             bool   // the password may have been refused all the same, see mayHaveRefused
 	formAgain          bool   // a form was answered with a page, see SetAnswer
 	sentBack           bool   // or by sending the visitor back to it
@@ -104,7 +106,7 @@ func (ev *Event) SetBasicAuth(user, password string) {
 // SetHeaders makes what may be an attack in the header fields and cookies part of
 // the payload. Call it before SetText.
 func (ev *Event) SetHeaders(header http.Header) {
-	ev.tricks, ev.cameFrom = HeaderTricks(header), 0
+	ev.tricks, ev.key, ev.cameFrom = HeaderTricks(header), headerKey(header), 0
 	if from := header.Get("Referer"); from != "" {
 		if u, err := url.Parse(from[:min(len(from), maxPathText)]); err == nil {
 			ev.cameFrom = page(u)
@@ -160,14 +162,20 @@ func (ev *Event) judged() bool {
 	return ev.passed
 }
 
-// Guess returns a hash of the user name and the password or code, if there was one
-// and the answer says something about it, or 0. It has a seed that is new at
-// every start and leaves nothing to learn about them.
+// Guess returns a hash of the user name and the password or code, or else of the
+// API key, if there was one and the answer says something about it, or 0. It has
+// a seed that is new at every start and leaves nothing to learn about them.
 func (ev *Event) Guess() uint64 {
 	if !ev.judged() {
 		return 0
 	}
-	return ev.guess()
+	if g := ev.guess(); g != 0 || ev.Status != 401 && ev.Status != 403 {
+		return g
+	}
+	if ev.key != 0 {
+		return ev.key
+	}
+	return ev.queryKey
 }
 
 func (ev *Event) basicRefused() bool {
@@ -354,6 +362,13 @@ func (ev *Event) SetText(rawPath, rawQuery string, body []byte) {
 	ev.QueryKeys = QueryKeys(q)
 	ev.passwordField = hasPasswordField(plainLetters(q)) || hasPasswordField(plainLetters(string(body[:min(len(body), maxSignInText)]))) ||
 		len(body) > maxSignInText && hasPasswordField(plainLetters(string(body[max(maxSignInText, len(body)-maxTail):])))
+	ev.queryKey = 0
+	for pair := range strings.SplitSeq(q, "&") {
+		if name, value, _ := strings.Cut(pair, "="); isKeyName(name) {
+			ev.queryKey = keyHash(value)
+			break
+		}
+	}
 	object := newObjectID(ev.Path, ev.RawPath)
 	ev.PayloadSig, ev.PayloadHash, ev.credentials = payload(ev.Path, pathParams(rawPath), rawQuery, body, ev.basic, ev.ContentType, &object)
 	ev.Object = object.sum()

@@ -2,6 +2,8 @@ package scenario
 
 import (
 	"fmt"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
@@ -29,6 +31,45 @@ func TestOnePasswordForManyUsers(t *testing.T) {
 		}
 		if by != c.want || first > 0 && first < 60 {
 			t.Errorf("answered with %d: %q after %d", c.status, by, first)
+		}
+	}
+}
+
+// Whoever goes through a list of API keys gets the challenge. An office whose
+// people have to sign in again in the morning does not, nor does a program with
+// an old key, or one whose key is good.
+func TestKeysThatAreTriedOut(t *testing.T) {
+	for name, c := range map[string]struct {
+		header, value string // with a number
+		status        int
+		want          bool
+	}{
+		"a list of keys":           {"X-Api-Key", "kettle-%05d", 403, true},
+		"a list of tokens":         {"Authorization", "Bearer sk-%05d", 401, true},
+		"the tokens of an office":  {"Authorization", "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ%05d.c2ln", 401, false},
+		"the sessions of a school": {"Cookie", "session=kettle-%05d", 401, false},
+		"an old key":               {"X-Api-Key", "kettle-00001", 401, false},
+		"keys that are good":       {"X-Api-Key", "kettle-%05d", 200, false},
+	} {
+		e, first := bundled(t), 0
+		for i := range 100 {
+			x := ev("203.0.113.4", time.Duration(i)*2*time.Second, "/", 0)
+			x.Client.CorrelationKey = fmt.Sprint("browser", i%30)
+			value := c.value
+			if strings.Contains(value, "%") {
+				value = fmt.Sprintf(value, i)
+			}
+			x.SetHeaders(http.Header{c.header: {value}})
+			x.SetText("/api/me", "", nil)
+			x.SetStatus(c.status)
+			for _, m := range e.Process(x, 0) {
+				if m.Action != "log" && first == 0 {
+					first = i + 1
+				}
+			}
+		}
+		if (first > 0) != c.want || first > 0 && first < 60 {
+			t.Errorf("%s: held after %d", name, first)
 		}
 	}
 }
