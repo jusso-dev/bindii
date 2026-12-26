@@ -247,14 +247,25 @@ func (c *Challenger) HandleSolution(w http.ResponseWriter, r *http.Request, cl i
 	w.WriteHeader(http.StatusSeeOther)
 }
 
-// challengeScript solves the proof of work with SubtleCrypto. It is
-// inline (no external resources) and allowed by its CSP hash.
-const challengeScript = `(function(){var f=document.getElementById('f'),n=f.nonce.value,d=+f.getAttribute('data-d'),s=document.getElementById('s');
-if(!window.crypto||!crypto.subtle){s.textContent='Your browser cannot complete the automatic check. Please enable JavaScript or try another browser.';return;}
-var e=new TextEncoder(),c=0;function z(b){var k=0;for(var i=0;i<b.length;i++){if(b[i]===0){k+=8;continue;}var x=b[i];while(!(x&128)){k++;x<<=1;}return k;}return k;}
-function step(){var p=[];for(var i=0;i<512;i++){p.push(crypto.subtle.digest('SHA-256',e.encode(n+':'+(c+i))));}
-Promise.all(p).then(function(r){for(var i=0;i<r.length;i++){if(z(new Uint8Array(r[i]))>=d){f.counter.value=String(c+i);f.submit();return;}}c+=512;setTimeout(step,0);});}
-step();})();`
+// challengeScript solves the proof of work. It is inline (no external
+// resources) and allowed by its CSP hash. Browsers have SubtleCrypto only on
+// pages that come over HTTPS; on others the script computes SHA-256 itself
+// (u: K and H are the constants of the standard, the first bits of the roots
+// of primes; h hashes a short ASCII string and returns the digest's words).
+const challengeScript = `(function(){var f=document.getElementById('f'),n=f.nonce.value,d=+f.getAttribute('data-d'),c=0;
+function done(){f.counter.value=String(c);f.submit();}
+function s(){var e=new TextEncoder(),p=[];for(var i=0;i<512;i++){p.push(crypto.subtle.digest('SHA-256',e.encode(n+':'+(c+i))));}
+Promise.all(p).then(function(r){for(var i=0;i<r.length;i++,c++){var w=new DataView(r[i]);if(z([w.getUint32(0),w.getUint32(4)])>=d){done();return;}}setTimeout(s,0);});}
+function z(w){return w[0]?Math.clz32(w[0]):32+Math.clz32(w[1]);}
+function u(){var K=[],H=[],t,q;for(var p=2;K.length<64;p++){for(q=2;q*q<=p&&p%q;q++);if(q*q>p){if(H.length<8)H.push(Math.pow(p,1/2)*4294967296|0);K.push(Math.pow(p,1/3)*4294967296|0);}}
+function r(x,k){return x>>>k|x<<32-k;}
+function h(m){var w=[],l=m.length,N=(l+8>>6)*16+16,v=H.slice(),i,j;for(i=0;i<N;i++)w[i]=0;for(i=0;i<l;i++)w[i>>2]|=m.charCodeAt(i)<<24-i%4*8;w[l>>2]|=128<<24-l%4*8;w[N-1]=l*8;
+for(i=0;i<N;i+=16){var W=w.slice(i,i+16),a=v[0],b=v[1],g=v[2],k=v[3],e=v[4],o=v[5],y=v[6],x=v[7];for(j=0;j<64;j++){
+if(j>15){var A=W[j-15],B=W[j-2];W[j]=W[j-16]+(r(A,7)^r(A,18)^A>>>3)+W[j-7]+(r(B,17)^r(B,19)^B>>>10)|0;}
+var S=x+(r(e,6)^r(e,11)^r(e,25))+(e&o^~e&y)+K[j]+W[j]|0,T=(r(a,2)^r(a,13)^r(a,22))+(a&b^a&g^b&g)|0;x=y;y=o;o=e;e=k+S|0;k=g;g=b;b=a;a=S+T|0;}
+v=[v[0]+a|0,v[1]+b|0,v[2]+g|0,v[3]+k|0,v[4]+e|0,v[5]+o|0,v[6]+y|0,v[7]+x|0];}return v;}
+t=function(){for(var i=0;i<2048;i++,c++){if(z(h(n+':'+c))>=d){done();return;}}setTimeout(t,0);};t();}
+if(window.crypto&&crypto.subtle){s();}else{u();}})();`
 
 var challengeScriptHash = func() string {
 	s := sha256.Sum256([]byte(challengeScript))
