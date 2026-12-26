@@ -375,3 +375,41 @@ func TestUserInTheAddress(t *testing.T) {
 		}
 	}
 }
+
+// Whatever else is in a form, as long as it is the same each time, another
+// password for the same user is a guess, and the same one again is none.
+func FuzzGuesses(f *testing.F) {
+	for _, junk := range []string{"", "a=b&c=d", "form_id=login&op=Log+in", "user2=ann&email=b%40example.com", "pass=aaaa&otp=1234", `{"x":"`, "--b\r\n", "%", "log=x&login=1", strings.Repeat("a=b&", 400), "=&=&[]", "x=\x00\n<pwd>", "autologin=1&id=7"} {
+		f.Add(junk, "", "/", "q=1", "x=1")
+		f.Add("", junk, "/login", "", "id=1' or 1=1")
+	}
+	f.Fuzz(func(t *testing.T, before, after, location, query, cookie string) {
+		if len(before)+len(after)+len(query) > 8<<10 {
+			return
+		}
+		var g Guesses
+		note := func(password string) Verdict {
+			ev := &Event{Method: "POST", ContentType: asForm, Host: "shop.example"}
+			ev.SetHeaders(http.Header{"Cookie": {cookie}, "Referer": {location}})
+			body := []byte(before + "&log=cook&pwd=" + password + "&" + after)
+			ev.SetText("/enter", query, body)
+			ev.SetStatus(200)
+			ev.SearchGuess(query, body, false)
+			ev.SetAnswer("text/html", location)
+			return g.Note(ev)
+		}
+		if got := note("kettle-kettle-kettle"); got != NoGuess {
+			t.Errorf("the first password: %d", got)
+		}
+		if got := note("teapot-teapot-teapot"); got != Guess {
+			t.Errorf("another password between %q and %q: %d", before, after, got)
+		}
+		if got := note("teapot-teapot-teapot"); got != NoGuess {
+			t.Errorf("the same password again: %d", got)
+		}
+		back := &Event{Method: "POST", ContentType: asForm}
+		back.SetText("/enter", "", []byte("log=cook&pwd=kettle"))
+		back.SetStatus(302)
+		back.SetAnswer("", location) // any address is read without a panic
+	})
+}
