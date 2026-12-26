@@ -58,6 +58,22 @@ func (s *scoreRecorder) peak() float64 {
 	return m
 }
 
+// throughAfterHeld counts the requests that were let through after the first
+// that was not.
+func (s *scoreRecorder) throughAfterHeld() (n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	held := false
+	for _, a := range s.applied {
+		if a.Kind.Enforcing() {
+			held = true
+		} else if held {
+			n++
+		}
+	}
+	return n
+}
+
 func (s *scoreRecorder) last() (float64, Action, int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -128,6 +144,10 @@ func TestScoringThroughProxyShadowAndEnforce(t *testing.T) {
 			case config.ModeEnforce:
 				if !applied.Kind.Enforcing() || codes[len(codes)-1] == http.StatusBadRequest {
 					t.Fatalf("enforce mode did not act: applied %+v code %d", applied, codes[len(codes)-1])
+				}
+				// Nor does it let go of the client for the answers it gives itself.
+				if through := rec.throughAfterHeld(); through > 0 {
+					t.Errorf("%d requests got through after the first that was held", through)
 				}
 				if applied.Scenario != "bindii/behaviour-score" {
 					t.Fatalf("scoring did not decide the action: %+v", applied)

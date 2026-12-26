@@ -79,18 +79,23 @@ const (
 const maxEndpoints = 16
 
 // seen records a request to the endpoint and compares it with those before
-// it. The first one that an endpoint gets differs from none.
+// it. The first one that an endpoint gets differs from none. What Bindii
+// answered did not get there, and says nothing about how the client fares.
 func (e *sigEntry) seen(ev *scoring.Event, endpoint uint64, rejected bool) (h history) {
 	payload, guess := ev.PayloadID(), e.guesses.Refused(ev)
 	rejected = rejected || guess
-	accepted := ev.Status >= 200 && ev.Status < 300 && !ev.ByBindii && !rejected
+	accepted := ev.Status >= 200 && ev.Status < 300 && !rejected
 	i := slices.IndexFunc(e.last, func(x endpointSig) bool { return x.endpoint == endpoint })
 	share := float32(0)
-	switch {
-	case i >= 0:
+	if i >= 0 {
 		share = e.last[i].rejected
 		change := e.last[i].payload.Change(payload)
 		h = history{changed: change != scoring.Same, similar: change == scoring.Similar, rejected: share >= oftenRejected, served: e.last[i].served}
+	}
+	switch {
+	case ev.ByBindii:
+		return h
+	case i >= 0:
 	case len(e.last) < maxEndpoints:
 		e.last = append(e.last, endpointSig{})
 		i = len(e.last) - 1

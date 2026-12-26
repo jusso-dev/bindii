@@ -76,6 +76,7 @@ type Bucket struct {
 	Rejected uint32 // see Event.Rejected
 	Decoy    uint32
 	Loaded   uint32 // see Event.loaded
+	Held     uint32 // answered by Bindii
 }
 
 // recent is a compact record of a recent request for sequence detectors.
@@ -298,6 +299,7 @@ type Window struct {
 	// Rolling detector state (short window semantics via decay).
 	retryLoops     float64 // probe-mutate-retry transitions
 	movedOn        float64 // the same after a request that was not rejected
+	answered       recent  // the last request that the application answered, if at is not 0
 	triedAt        int64   // when the last request that counted in full for one of those two came
 	triedTook      time.Duration
 	tries          Tries
@@ -319,6 +321,7 @@ type Summary struct {
 	ShortRejected  int
 	ShortDecoy     int
 	ShortLoaded    int // assets that are there, see Event.loaded
+	ShortHeld      int // answered by Bindii, not the application
 	LongRequests   int // last 30 min
 	LongErrors     int
 	DistinctPaths  int
@@ -413,7 +416,7 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, several bool) 
 	}
 
 	rejected := w.guesses.Refused(ev) || ev.Rejected()
-	if n := w.recentN; n > 0 && ev.basicRefused() && w.recent[(n-1)%recentRing].payload.Sig == ev.PayloadSig {
+	if ev.basicRefused() && w.answered.at != 0 && w.answered.payload.Sig == ev.PayloadSig {
 		rejected = false // the same credentials again
 	}
 	for _, b := range []*Bucket{w.bucket(w.short[:], now/int64(time.Second)), w.bucket(w.long[:], now/int64(time.Minute))} {
@@ -432,6 +435,9 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, several bool) 
 		}
 		if loaded {
 			b.Loaded++
+		}
+		if ev.ByBindii {
+			b.Held++
 		}
 		if ev.Decoy {
 			b.Decoy++
@@ -495,55 +501,64 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, several bool) 
 		method: methodCode(ev.Method), ctHash: uint32(maphash.String(seed, ev.ContentType)),
 		id: ev.IDValue, asset: ev.IsAsset, html: ev.AcceptsHTML, rejected: rejected, resource: uint32(maphash.String(seed, ev.Path)), // #nosec G115 -- a hash
 	}
+	// What Bindii answered says nothing about how the application takes what the
+	// client sends. If it counted, whoever is held would soon look harmless.
+	if prev := w.answered; prev.at != 0 && !ev.ByBindii {
+		w.follow(ev, &prev, &cur, again)
+	}
+	if !ev.ByBindii {
+		w.answered = cur
+	}
+	// Sequential id walk on the same templated endpoint.
 	if w.recentN > 0 {
-		prev := w.recent[(w.recentN-1)%recentRing]
-		gap := time.Duration(now - prev.at)
-		if gap < 0 {
-			gap = -gap // late event: still a near-simultaneous transition
-		}
-		// Probe-mutate-retry: previous attempt was rejected and the next targets
-		// the same endpoint with a materially different payload, quickly.
-		if prev.pathHash == cur.pathHash && gap <= retryGap && prev.payload.Change(cur.payload) != Same {
-			// What a page sends at once cannot be a reaction to the answers.
-			// A client could send what it tries out in batches, so it does
-			// count, but less. So does a payload that is much the same.
-			weight := 1.0
-			if prev.payload.Change(cur.payload) == Similar {
-				weight = 0.1
-			} else if w.triedAt != 0 && ev.Together(time.Unix(0, w.triedAt), w.triedTook, atOnce) {
-				weight = 0.1
-			} else {
-				w.triedAt, w.triedTook = ev.Time.UnixNano(), ev.Took
-			}
-			if !prev.rejected {
-				w.movedOn += weight
-			} else if !again || w.tries.Several(ev.Time, ph) {
-				w.retryLoops += weight
-			}
-		}
-		// Error-feedback chasing: after a failure the client changes how
-		// it encodes or structures the payload. For another resource, only
-		// tricks tell that from what any client does: names differ in
-		// whether they need escapes. A method that is accepted is no attempt
-		// either: whoever creates a file asks whether it is there first.
-		if prev.rejected && gap <= retryGap {
-			same := prev.resource == cur.resource
-			switch {
-			case prev.enc.Evasion() != cur.enc.Evasion(),
-				same && prev.enc != cur.enc,
-				same && rejected && (prev.method != cur.method || prev.ctHash != cur.ctHash && cur.ctHash != 0):
-				w.encodingShifts++
-			}
-		}
-		// Sequential id walk on the same templated endpoint.
-		if prev.pathHash == cur.pathHash && prev.id != 0 && cur.id != 0 {
-			if d := cur.id - prev.id; d == 1 || d == -1 {
-				w.seqWalk++
-			}
+		prev := &w.recent[(w.recentN-1)%recentRing]
+		if d := cur.id - prev.id; prev.pathHash == cur.pathHash && prev.id != 0 && cur.id != 0 && (d == 1 || d == -1) {
+			w.seqWalk++
 		}
 	}
 	w.recent[w.recentN%recentRing] = cur
 	w.recentN++
+}
+
+// follow compares a request with the one that the application answered before.
+// again reports that the client has sent the payload lately.
+func (w *Window) follow(ev *Event, prev, cur *recent, again bool) {
+	gap := time.Duration(cur.at - prev.at).Abs() // a late event is a near-simultaneous transition, too
+	if gap > retryGap {
+		return
+	}
+	// Probe-mutate-retry: previous attempt was rejected and the next targets
+	// the same endpoint with a materially different payload, quickly.
+	if change := prev.payload.Change(cur.payload); prev.pathHash == cur.pathHash && change != Same {
+		// What a page sends at once cannot be a reaction to the answers.
+		// A client could send what it tries out in batches, so it does
+		// count, but less. So does a payload that is much the same.
+		weight := 1.0
+		if change == Similar || w.triedAt != 0 && ev.Together(time.Unix(0, w.triedAt), w.triedTook, atOnce) {
+			weight = 0.1
+		} else {
+			w.triedAt, w.triedTook = ev.Time.UnixNano(), ev.Took
+		}
+		if !prev.rejected {
+			w.movedOn += weight
+		} else if !again || w.tries.Several(ev.Time, cur.pathHash) {
+			w.retryLoops += weight
+		}
+	}
+	// Error-feedback chasing: after a failure the client changes how
+	// it encodes or structures the payload. For another resource, only
+	// tricks tell that from what any client does: names differ in
+	// whether they need escapes. A method that is accepted is no attempt
+	// either: whoever creates a file asks whether it is there first.
+	if prev.rejected {
+		same := prev.resource == cur.resource
+		switch {
+		case prev.enc.Evasion() != cur.enc.Evasion(),
+			same && prev.enc != cur.enc,
+			same && cur.rejected && (prev.method != cur.method || prev.ctHash != cur.ctHash && cur.ctHash != 0):
+			w.encodingShifts++
+		}
+	}
 }
 
 // retryGap is the longest gap between a failure and a retry that counts as
@@ -585,6 +600,7 @@ func (w *Window) summary(k Key, now int64) Summary {
 			s.ShortRejected += int(b.Rejected)
 			s.ShortDecoy += int(b.Decoy)
 			s.ShortLoaded += int(b.Loaded)
+			s.ShortHeld += int(b.Held)
 		}
 	}
 	mn := now / int64(time.Minute)
