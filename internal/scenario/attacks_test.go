@@ -67,7 +67,10 @@ func TestTypicalAttacks(t *testing.T) {
 		"injection, behind the script, 500": {func(i int) request {
 			return get("/search.php/"+word(i), "q="+word(i)+"'+union+select+"+word(i*3))
 		}, 500, page, 40},
-		"injection, behind the script, 400": {func(i int) request { return post("/api/search/"+word(i), asJSON, `{"q":"`+word(i*3)+`'"}`) }, 400, asJSON, 40},
+		"injection, behind the script, 400": {func(i int) request { return post("/search.php/"+word(i), asJSON, `{"q":"`+word(i*3)+`'"}`) }, 400, asJSON, 40},
+		"injection, behind the script, as a picture": {func(i int) request {
+			return get("/Search.PHP/"+word(i)+".png", "q="+word(i)+"'+union+select+"+word(i*3))
+		}, 500, page, 40},
 		"injection, a new method each time": {func(i int) request {
 			return request{method: strings.ToUpper(word(i)), path: "/api/search", contentType: asJSON, body: `{"q":"` + word(i*3) + `'"}`}
 		}, 500, asJSON, 20},

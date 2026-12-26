@@ -2,11 +2,17 @@ name: bindii/agentic-rapid-enumeration
 description: Many distinct normalised paths that the application refuses in a short window, typical of automated content enumeration.
 type: counter
 version: 4
-# File managers ask for files of their own next to every file or folder. Many
-# scripts take any path behind their name (/search.php/x), so whoever adds
-# another each time tries things out there, and gets other errors than 404.
-# Copying files to a full disk does, too.
-filter: '!evt.IsAsset && (evt.Status == 401 || evt.Rejected && (evt.Status in [403, 404] || evt.Status in [400, 405, 422, 500, 501] && !evt.Outage && evt.Method != "PUT")) && !(evt.Path matches `(?i)/(\._[^/]+|\.DS_Store|desktop\.ini|Thumbs\.db|autorun\.inf)$`)'
+# File managers ask for files of their own next to every file or folder.
+# Many scripts take any path behind their name (/search.php/x), so whoever sends
+# something to another each time tries it out at the same place, and gets other
+# errors than 404. Elsewhere these errors say nothing: a WebDAV server answers 405
+# for each folder that is there already, and an import may be refused as a whole.
+filter: >-
+  !evt.IsAsset && (evt.Status == 401 || evt.Rejected && evt.Status in [403, 404]) &&
+  !(evt.Path matches `(?i)/(\._[^/]+|\.DS_Store|desktop\.ini|Thumbs\.db|autorun\.inf)$`) ||
+  evt.Rejected && evt.Status in [400, 405, 422, 500, 501] &&
+  (evt.QueryKeys != [] || evt.Method == "POST" && evt.ContentType != "") &&
+  evt.Path matches `(?i)\.(php[0-9]?|phtml|f?cgi|pl|py|rb|aspx?|ashx|jspx?|cfm)/`
 groupby: evt.Client.IP
 distinct: evt.Path
 # A path that works after all was no guess: a client that signs in when it is

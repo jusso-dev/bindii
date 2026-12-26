@@ -85,33 +85,66 @@ func TestPagesDuringAnOutage(t *testing.T) {
 	}
 }
 
-// An application that fails for every path is no reason to hold those who use
-// it, although they get as many errors as somebody who looks for its files.
-func TestFailingPathsAreNoEnumeration(t *testing.T) {
+// An application that refuses or fails for one path after another is no reason to
+// hold the programs and people that use it, although they get as many errors as
+// somebody who looks for its files. Copying folders is one: a WebDAV server
+// answers 405 if a folder is there already, and rclone creates it to be sure.
+func TestRefusedPathsAreNoEnumeration(t *testing.T) {
+	type request struct {
+		method, path, query, contentType, body string
+		status                                 int
+	}
 	name := func(i int) string { return kitchen[i%24] + "-" + kitchen[(i*7+i/24)%24] }
+	one := func(method, before, after, query, contentType string, status int) func(i int) []request {
+		return func(i int) []request {
+			return []request{{method, before + name(i) + after, query, contentType, `{"name":"` + name(i*3) + `"}`, status}}
+		}
+	}
 	for what, c := range map[string]struct {
-		method        string
-		path          func(i int) string
-		status        int
+		send          func(i int) []request
 		atOnce, times int
 		every         time.Duration
 	}{
-		"photos are copied to a full disk":  {"PUT", func(i int) string { return "/dav/files/" + name(i) + ".heic" }, 500, 1, 200, 400 * time.Millisecond},
-		"prices of all products on a page":  {"GET", func(i int) string { return "/api/products/" + name(i) + "/price" }, 500, 24, 6, 10 * time.Second},
-		"somebody looks at every page":      {"GET", func(i int) string { return "/articles/" + name(i) }, 500, 1, 60, 3 * time.Second},
-		"a page with ten parts, one a time": {"GET", func(i int) string { return "/api/" + name(i) }, 400, 10, 12, 5 * time.Second},
+		"files are copied into folders that exist": {func(i int) []request {
+			return []request{{"MKCOL", "/dav/" + name(i) + "/", "", "", "", 405}, {"PUT", "/dav/" + name(i) + "/notes.odt", "", "", "", 201}}
+		}, 1, 60, 500 * time.Millisecond},
+		"the same with Nextcloud": {func(i int) []request {
+			return []request{{"MKCOL", "/remote.php/dav/files/sam/" + name(i) + "/", "", "", "", 405}, {"PUT", "/remote.php/dav/files/sam/" + name(i) + "/notes.odt", "", "", "", 201}}
+		}, 1, 60, 500 * time.Millisecond},
+		"a server without locks": {func(i int) []request {
+			return []request{{"LOCK", "/dav/" + name(i) + ".odt", "", "text/xml", "<lockinfo/>", 501}, {"PUT", "/dav/" + name(i) + ".odt", "", "", "", 201}}
+		}, 1, 60, 500 * time.Millisecond},
+		"photos are copied to a full disk":         {one("PUT", "/dav/files/", ".heic", "", "", 500), 1, 200, 400 * time.Millisecond},
+		"files are deleted on a full disk":         {one("DELETE", "/dav/files/", ".odt", "", "", 500), 1, 60, 500 * time.Millisecond},
+		"a backup in parts to a full disk":         {one("POST", "/backup/", ".odt", "uploads=", "", 500), 1, 60, 500 * time.Millisecond},
+		"an import that the application refuses":   {one("PATCH", "/api/products/", "", "", asJSON, 422), 1, 60, 400 * time.Millisecond},
+		"another, with POST":                       {one("POST", "/api/products/", "/images", "", asJSON, 400), 1, 60, 400 * time.Millisecond},
+		"an export":                                {one("GET", "/api/products/", "", "lang=en", "", 500), 1, 60, 400 * time.Millisecond},
+		"a crawler":                                {one("GET", "/articles/", "", "", "", 500), 1, 60, time.Second},
+		"a link checker":                           {one("HEAD", "/articles/", "", "", "", 405), 1, 60, 300 * time.Millisecond},
+		"a package manager":                        {one("GET", "/npm/", "", "", "", 500), 15, 12, 5 * time.Second},
+		"an office":                                {one("GET", "/customers/", "", "", "", 500), 1, 80, 700 * time.Millisecond},
+		"preflights":                               {one("OPTIONS", "/api/", "", "", "", 405), 6, 20, 3 * time.Second},
+		"prices of all products on a page":         {one("GET", "/api/products/", "/price", "", "", 500), 24, 6, 10 * time.Second},
+		"a page with ten parts, one after another": {one("GET", "/api/", "", "", "", 400), 10, 12, 5 * time.Second},
+		"the apps of Nextcloud, every 30 seconds": {func(i int) []request {
+			return []request{{"GET", "/ocs/v2.php/apps/" + name(i%30), "format=json", "", "", 500}}
+		}, 30, 6, 30 * time.Second},
 	} {
 		e, n := bundled(t), 0
 		for i := range c.times {
 			for k := range c.atOnce {
-				x := ev("203.0.113.9", time.Duration(i)*c.every+time.Duration(k)*8*time.Millisecond, "/", 0)
-				x.Method, x.Took = c.method, 90*time.Millisecond
-				x.SetText(c.path(n), "", nil)
-				x.SetStatus(c.status)
-				if got := acted(run(e, x)); len(got) > 0 {
-					t.Fatalf("%s: held after %d requests by %v", what, n+1, got)
+				for j, r := range c.send(i*c.atOnce + k) {
+					x := ev("203.0.113.9", time.Duration(i)*c.every+time.Duration(k)*8*time.Millisecond+time.Duration(j)*70*time.Millisecond, "/", 0)
+					x.Method, x.ContentType, x.Took = r.method, r.contentType, 60*time.Millisecond
+					x.SetText(r.path, r.query, []byte(r.body))
+					x.SetStatus(r.status)
+					n++
+					if got := acted(run(e, x)); slices.Contains(got, "bindii/agentic-rapid-enumeration") {
+						t.Errorf("%s: held after %d requests", what, n)
+						e = bundled(t)
+					}
 				}
-				n++
 			}
 		}
 	}

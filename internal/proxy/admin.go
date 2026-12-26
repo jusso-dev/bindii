@@ -336,7 +336,14 @@ func (b *AdminBackend) Inspect(key string) (admin.Inspect, error) {
 		out.ASN = c.ASN
 		sk = scoring.Key{Kind: scoring.KeyIP, Val: identity.HostName(a)}
 		if r, ok := b.allowReason(c); ok {
-			out.Allowlisted, sk.Val = r, out.Key // it is counted by itself
+			out.Allowlisted = r
+		}
+		// One that is allowlisted is counted apart from its /64. Its address does not
+		// tell if that is for its User-Agent.
+		if own := (scoring.Key{Kind: scoring.KeyIP, Val: out.Key}); own != sk {
+			if _, ok := b.s.score.Engine.Store().Get(own); ok {
+				sk = own
+			}
 		}
 	} else if len(key) >= 8 && len(key) <= 128 && !strings.ContainsAny(key, " /") {
 		out.Kind = "correlation"

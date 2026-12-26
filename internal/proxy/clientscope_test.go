@@ -105,6 +105,34 @@ func TestAllowlistedHostIsExemptWithAllAddresses(t *testing.T) {
 	}
 }
 
+// The page about a client shows what that one did, also if it is allowlisted by
+// its User-Agent and is counted apart from its /64, which its address does not tell.
+func TestInspectAnAllowlistedAddress(t *testing.T) {
+	v := fingerprintVisitors(t, func(c *config.Config) {
+		c.Scoring.Enabled = true
+		c.Allowlist.UserAgents = []config.UAAllow{{Match: "Monitor/1", CIDRs: []string{"2001:470:1::/48"}}}
+	})
+	for range 12 {
+		_, _ = v.get("2001:470:1:5::10", "Monitor/1", "/", 5*time.Second)
+	}
+	_, _ = v.get("2001:470:1:5::20", firefox, "/", 5*time.Second)
+	b := NewAdminBackend(v.srv, "test")
+	for ip, want := range map[string]float64{"2001:470:1:5::10": 12, "2001:470:1:5::20": 1, "2001:470:1:5::30": 1} {
+		got := -1.0
+		waitFor(t, func() bool {
+			in, err := b.Inspect(ip)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got = in.Behaviour["requests_60s"]
+			return got >= want
+		})
+		if got != want {
+			t.Errorf("%s: %v requests, want %v", ip, got, want)
+		}
+	}
+}
+
 // Names of one host are the same to a scenario, as they are to a route.
 func TestHostOfAnEvent(t *testing.T) {
 	for host, want := range map[string]string{

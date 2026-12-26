@@ -55,7 +55,7 @@ func TestIPv6HostIsOneClient(t *testing.T) {
 
 // What another address of the /64 did long ago is no reason to hold all.
 func TestForgottenNeighbour(t *testing.T) {
-	for since, want := range map[time.Duration]string{40 * time.Second: "2001:470:7:7::/64", 40 * time.Hour: "2001:470:7:7::1"} {
+	for since, want := range map[time.Duration]string{40 * time.Second: "2001:470:7:7::/64", 2 * time.Minute: "2001:470:7:7::1", 40 * time.Hour: "2001:470:7:7::1"} {
 		e, got := engineWith(t, mustParse(t, perAddressYAML)), ""
 		run(e, ev("2001:470:7:7::99", 0, "/typo", 404))
 		for i := range 5 {

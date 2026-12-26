@@ -337,8 +337,11 @@ func (s *Scenario) horizon() time.Duration {
 }
 
 // memory is how long it matters that a host has used another address: while what
-// came from there counts, and while a decision on that may hold it.
-func (s *Scenario) memory() time.Duration {
+// came from there counts, and once it was held, while it may still be.
+func (g *group) memory(s *Scenario) time.Duration {
+	if g.lastFire.IsZero() {
+		return s.horizon()
+	}
 	return max(s.horizon(), time.Duration(s.Decision.Duration), time.Duration(s.ReentryGuard))
 }
 
@@ -347,7 +350,7 @@ func (g *group) took(s *Scenario, e *Evt, a netip.Addr, now time.Time, weight in
 	if !a.IsValid() {
 		return
 	}
-	if g.addr.IsValid() && g.addr != a && now.Sub(g.addrAt) <= s.memory() {
+	if g.addr.IsValid() && g.addr != a && now.Sub(g.addrAt) <= g.memory(s) {
 		g.moved = now
 	}
 	g.addr, g.addrAt = a, now
@@ -883,7 +886,7 @@ func (st *scenState) fire(s *Scenario, g *group, ev *scoring.Event, groupVal str
 // some networks others have the rest.
 func (g *group) host(s *Scenario, a netip.Addr, now time.Time) netip.Prefix {
 	a = a.Unmap()
-	if !g.moved.IsZero() && now.Sub(g.moved) <= s.memory() {
+	if !g.moved.IsZero() && now.Sub(g.moved) <= g.memory(s) {
 		return identity.HostNet(a)
 	}
 	return netip.PrefixFrom(a, a.BitLen())
