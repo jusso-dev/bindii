@@ -62,7 +62,7 @@ type Evt struct {
 	Status         int
 	RespBytes      int
 	PayloadSig     int
-	PayloadChanged bool // payload differs materially from the group's previous event
+	PayloadChanged bool // payload differs materially from the group's previous one to the same endpoint
 	SessionKey     string
 	MatchedRule    string
 	IDValue        int // last numeric path segment (object id), 0 when none

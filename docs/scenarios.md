@@ -66,7 +66,7 @@ Filters are compiled at load time with [expr](https://github.com/expr-lang/expr)
 | `evt.Method`, `evt.Host`, `evt.Path`, `evt.RawPath` | string | `Path` is normalised: decoded, cleaned and with ids replaced (`/users/{int}`), so `/%2eenv` and `/x/../.env` are both `/.env`. `RawPath` is as sent |
 | `evt.QueryKeys` | []string | Sorted parameter names |
 | `evt.Status`, `evt.RespBytes`, `evt.PayloadSig` | int | `evt.Status` is 0 when the client went away before the application answered |
-| `evt.PayloadChanged` | bool | Payload differs materially from the group's previous event. Needs `groupby` on IP, correlation key, session key, prefix or JA4 (enforced at load) |
+| `evt.PayloadChanged` | bool | Payload differs materially from the previous one that the group sent to the same endpoint (method and path; ids, and path segments that do not look like a name, count as payload). False for the first request to an endpoint, and after requests to 16 others. Needs `groupby` on IP, correlation key, session key, prefix or JA4 (enforced at load) |
 | `evt.SessionKey`, `evt.ContentType` | string | |
 | `evt.MatchedRule` | string | Rule id from an upstream WAF or application when one is exposed; empty unless an integration sets it |
 | `evt.IDValue` | int | Last numeric path segment (the object id in `/orders/1042`), 0 when none. Useful for id walks; the behavioural engine's `enumeration` detector also scores sequential walks |
@@ -101,7 +101,7 @@ Safety limits, enforced at load time because scenarios can come from feeds:
   Memory per scenario is therefore at most about `max_keys` × 6 KiB (60 MiB at the default; up to 16 KiB per key for a sequence of 16 steps with large counts), and the work per event per scenario is bounded by the same constants, which keeps the per-event budget enforceable.
 - Idle state is swept.
 - Hits expire by timestamp regardless of arrival order, so late events (responses complete out of order) cannot pin counts.
-- `evt.PayloadChanged` is computed once per event from a shared, bounded store of the previous payload signature per group, not by every scenario.
+- `evt.PayloadChanged` is computed once per event from a shared, bounded store of the previous payload signatures per group, not by every scenario.
 - Matches whose decision scope has no value (for example `scope: session` on a request without a session) are dropped.
 - Each event is evaluated against every enabled scenario within `scenarios.budget` (default 200 microseconds). When the budget is exceeded the remaining scenarios are skipped for that event and counted (`bindii_scenario_budget_exceeded_total` with issue #12). The starting scenario rotates per event so that, under sustained pressure, skipping is spread across all scenarios rather than always hitting the same ones. Engine counters are logged every five minutes until metrics are exported.
 - Scenarios receive every request whether or not behavioural scoring is enabled.
