@@ -70,7 +70,7 @@ With no routes, every request goes to `upstream.url`. With routes, nothing does.
 
 By default the application gets its own address (`127.0.0.1:3000`, say) as `Host`, and the name that the visitor asked for in `X-Forwarded-Host`. Set `upstream.preserve_host: true` to pass on the visitor's `Host` everywhere, or `preserve_host: true` on a route. Many applications need it, unless they read `X-Forwarded-Host`:
 
-- WordPress and others that send visitors to the right address answer every request with a redirect to itself ("too many redirects" in the browser).
+- WordPress and others that send visitors to the right address answer every request with a redirect to itself ("too many redirects" in the browser). Bindii logs a warning when it sees that.
 - Frameworks that compare the `Origin` of a form with `Host` (Django, Rails) refuse the forms.
 - Servers with several sites (virtual hosts) show the wrong one.
 - Requests signed for a host name (S3) fail.

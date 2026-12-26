@@ -107,11 +107,17 @@ func ProbeUpstream(ctx context.Context, upstream, host string, decoys []*Decoy, 
 		return u.String()
 	}
 
-	ask := func(method, u string) int { return probe(ctx, client, method, u, host) }
+	proto := ""
+	ask := func(method, u string) int { status, _ := probe(ctx, client, method, u, host, proto); return status }
 
 	nonce := make([]byte, 12)
 	_, _ = rand.Read(nonce)
 	random := at("/" + hex.EncodeToString(nonce))
+	// Behind TLS, an application may send all who seem to come without it to the
+	// same address with https.
+	if _, to := probe(ctx, client, http.MethodGet, random, host, ""); to != nil && to.Scheme == "https" && strings.HasSuffix(to.Path, random[strings.LastIndex(random, "/"):]) {
+		proto = "https"
+	}
 	switch classify(ask(http.MethodGet, random)) {
 	case verdictUnknown:
 		res.Errors = len(decoys)
@@ -218,18 +224,23 @@ func ProbeUpstream(ctx context.Context, upstream, host string, decoys []*Decoy, 
 	return res
 }
 
-func probe(ctx context.Context, c *http.Client, method, u, host string) int {
+// probe returns the status, and where a redirect goes to.
+func probe(ctx context.Context, c *http.Client, method, u, host, proto string) (status int, to *url.URL) {
 	req, err := http.NewRequestWithContext(ctx, method, u, http.NoBody)
 	if err != nil {
-		return 0
+		return 0, nil
 	}
 	req.Host = host
+	if proto != "" {
+		req.Header.Set("X-Forwarded-Proto", proto) // as Bindii says of visitors
+	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; health-check)")
 	resp, err := c.Do(req)
 	if err != nil {
-		return 0
+		return 0, nil
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 	_ = resp.Body.Close()
-	return resp.StatusCode
+	to, _ = resp.Location()
+	return resp.StatusCode, to
 }

@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bytes"
 	"io"
 	"log/slog"
 	"net/http"
@@ -154,5 +155,66 @@ func TestConflictCheckAsksOnlyWhereRequestsGo(t *testing.T) {
 	probed(t, srv)
 	if body := getHost(t, "http://"+srv.Addrs()[0].String(), "shop.example", "/.env", "203.0.113.12"); !strings.Contains(body, "DATABASE_URL") {
 		t.Errorf("no decoy: %.60q", body)
+	}
+}
+
+// Behind TLS an application often sends everybody who seems to come without it
+// to the same address with https. The visitors do not get to see that, because
+// X-Forwarded-Proto says how they came.
+func TestConflictCheckOfASiteThatInsistsOnHTTPS(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Header.Get("X-Forwarded-Proto") != "https":
+			http.Redirect(w, r, "https://shop.example"+r.URL.RequestURI(), http.StatusMovedPermanently)
+		case r.URL.Path == "/wp-login.php":
+			_, _ = io.WriteString(w, "real wordpress")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(up.Close)
+	cfg := deceptionConfig(t, up.URL, config.ModeEnforce)
+	decoys := decoysFromConfig(&cfg)
+	served, clear, pending := probeAll(t.Context(), &cfg, nil, decoys, newKnownEndpoints(), slog.New(slog.DiscardHandler))
+	if len(served) != 1 || len(clear) != len(decoys)-1 || pending != 0 {
+		t.Errorf("served %v, %d of %d clear, %d pending", served, len(clear), len(decoys), pending)
+	}
+}
+
+// The operator sees "too many redirects" in the browser, and nothing in
+// Bindii's log. A hint there names the setting.
+func TestRedirectInCirclesIsExplained(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch to := "http://shop.example" + r.URL.RequestURI(); {
+		case r.URL.Path == "/cookie": // is it accepted?
+			http.SetCookie(w, &http.Cookie{Name: "c", Value: "1"})
+			http.Redirect(w, r, to, http.StatusFound)
+		case r.URL.Path == "/old":
+			http.Redirect(w, r, "http://shop.example/new", http.StatusFound)
+		case r.URL.Path == "/https":
+			http.Redirect(w, r, "https://shop.example/https", http.StatusFound)
+		case r.Host != "shop.example":
+			http.Redirect(w, r, to, http.StatusMovedPermanently)
+		}
+	}))
+	t.Cleanup(up.Close)
+	for _, c := range []struct {
+		preserve bool
+		paths    []string
+		hints    int
+	}{
+		{false, []string{"/", "/?s=tea", "/a%2Fb/"}, 1}, // once is enough
+		{false, []string{"/a%2Fb/?s=t%20ea&x"}, 1},
+		{false, []string{"/cookie", "/old", "/https"}, 0},
+		{true, []string{"/", "/cookie", "/old"}, 0},
+	} {
+		var log bytes.Buffer
+		rt := mustRouter(t, RouterOptions{DefaultUpstream: up.URL, PreserveHost: c.preserve, Log: slog.New(slog.NewTextHandler(&log, nil))})
+		for _, p := range c.paths {
+			rt.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "http://shop.example"+p, nil))
+		}
+		if n := strings.Count(log.String(), "upstream.preserve_host"); n != c.hints {
+			t.Errorf("%v with preserve_host %t: %d hints, want %d: %s", c.paths, c.preserve, n, c.hints, &log)
+		}
 	}
 }

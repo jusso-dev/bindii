@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -63,7 +64,7 @@ func mustRouter(t *testing.T, o RouterOptions) *Router {
 	if o.IdleConnTimeout == 0 {
 		o.IdleConnTimeout = time.Minute
 	}
-	o.Log = quietLog()
+	o.Log = cmp.Or(o.Log, quietLog())
 	r, err := NewRouter(o)
 	if err != nil {
 		t.Fatal(err)
