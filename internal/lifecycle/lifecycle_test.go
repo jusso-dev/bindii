@@ -99,6 +99,49 @@ func TestSIGTERMShutdownWithinTimeout(t *testing.T) {
 	}
 }
 
+// After SIGTERM the components go on for the delay. SIGINT, from someone at a
+// terminal, and a second signal end it.
+func TestShutdownDelay(t *testing.T) {
+	ignoreSignal(t, syscall.SIGTERM)
+	ignoreSignal(t, os.Interrupt)
+	const delay = 600 * time.Millisecond
+	for name, c := range map[string]struct {
+		signals []syscall.Signal
+		waits   bool
+	}{
+		"SIGTERM":        {[]syscall.Signal{syscall.SIGTERM}, true},
+		"SIGINT":         {[]syscall.Signal{syscall.SIGINT}, false},
+		"SIGTERM, twice": {[]syscall.Signal{syscall.SIGTERM, syscall.SIGTERM}, false},
+	} {
+		r := &recorder{}
+		var ended time.Time // when the context of the components was cancelled
+		watch := Func{N: "watch", StartFn: func(ctx context.Context) error {
+			context.AfterFunc(ctx, func() { r.add("cancelled") })
+			return nil
+		}, StopFn: func(context.Context) error { ended = time.Now(); return nil }}
+		g := &Group{Components: []Component{watch, comp(r, "a", 10*time.Millisecond)}, ShutdownTimeout: time.Second, ShutdownDelay: delay}
+		errc := make(chan error, 1)
+		go func() { errc <- g.Run(context.Background()) }()
+		time.Sleep(50 * time.Millisecond)
+		start := time.Now()
+		for _, s := range c.signals {
+			if err := syscall.Kill(syscall.Getpid(), s); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		if got := len(r.list()) == 1; got != c.waits {
+			t.Errorf("%s: only started after 100 ms: %t, %v", name, got, r.list())
+		}
+		if err := <-errc; err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if took := ended.Sub(start); (took >= delay) != c.waits {
+			t.Errorf("%s: stopped after %s", name, took)
+		}
+	}
+}
+
 func TestDrainTimeout(t *testing.T) {
 	r := &recorder{}
 	g := &Group{Components: []Component{comp(r, "slow", time.Hour)}, ShutdownTimeout: 50 * time.Millisecond}

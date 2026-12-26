@@ -111,6 +111,7 @@ func runServe(ctx context.Context, g *globalOptions, info BuildInfo) error {
 	group := &lifecycle.Group{
 		Components:      components,
 		ShutdownTimeout: cfg.Server.ShutdownTimeout.D(),
+		ShutdownDelay:   cfg.Server.ShutdownDelay.D(),
 		Log:             logger,
 		OnReload: func() {
 			// SIGHUP: reopen log files after rotation, then reload the

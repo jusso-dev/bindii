@@ -121,7 +121,9 @@ nodeSelector: {}
 tolerations: []
 affinity: {}
 priorityClassName: ""
-terminationGracePeriodSeconds: 30
+# Up to 5 s to be taken out of the Service, 15 s to finish requests and 15 s
+# to save state (server.shutdown_delay and shutdown_timeout).
+terminationGracePeriodSeconds: 40
 
 serviceAccount:
   create: true

@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Validate checks semantic rules and returns every problem found.
@@ -38,6 +39,9 @@ func Validate(c *Config) Errors {
 	}
 	if c.Server.ShutdownTimeout.D() <= 0 {
 		add("server.shutdown_timeout", "must be greater than zero")
+	}
+	if d := c.Server.ShutdownDelay.D(); d < 0 || d > 5*time.Minute {
+		add("server.shutdown_delay", "must be between 0 and 5m")
 	}
 	for i, p := range c.Server.TrustedProxies {
 		if _, err := ParsePrefixOrAddr(p); err != nil {

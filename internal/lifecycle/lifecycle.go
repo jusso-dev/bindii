@@ -39,14 +39,18 @@ var ErrDrainTimeout = errors.New("shutdown drain timed out")
 type Group struct {
 	Components      []Component
 	ShutdownTimeout time.Duration
-	Log             *slog.Logger
+	// ShutdownDelay is how long the components go on after SIGTERM before
+	// they are stopped. Whoever sends them requests, a load balancer for
+	// example, may take a while to hear that they are going away.
+	ShutdownDelay time.Duration
+	Log           *slog.Logger
 	// OnReload is called on SIGHUP, if set.
 	OnReload func()
 }
 
 // Run starts every component in order and blocks until ctx is cancelled or
-// SIGINT/SIGTERM is received. It then stops components in reverse order. It
-// returns ErrDrainTimeout if stopping overran ShutdownTimeout.
+// SIGINT/SIGTERM is received. It then stops components in reverse order, after
+// ShutdownDelay if it was SIGTERM. It returns ErrDrainTimeout if stopping overran ShutdownTimeout.
 func (g *Group) Run(ctx context.Context) error {
 	log := g.Log
 	if log == nil {
@@ -101,6 +105,9 @@ loop:
 			break loop
 		case s := <-sigs:
 			log.Info("signal received, shutting down", "signal", s.String())
+			if s == syscall.SIGTERM && g.ShutdownDelay > 0 {
+				runErr = g.linger(ctx, log, sigs, failed)
+			}
 			break loop
 		case <-hup:
 			if g.OnReload != nil {
@@ -122,6 +129,21 @@ loop:
 		}
 	}()
 	return errors.Join(runErr, g.stopWith(stopCtx, log, started))
+}
+
+// linger waits for ShutdownDelay, or until another signal or a failure.
+func (g *Group) linger(ctx context.Context, log *slog.Logger, sigs <-chan os.Signal, failed <-chan error) error {
+	log.Info("still serving, for those who have not heard of the shutdown yet", "for", g.ShutdownDelay.String())
+	select {
+	case <-time.After(g.ShutdownDelay):
+	case <-ctx.Done():
+	case s := <-sigs:
+		log.Info("another signal received, not waiting any longer", "signal", s.String())
+	case err := <-failed:
+		log.Error("component failed", "error", err.Error())
+		return err
+	}
+	return nil
 }
 
 func (g *Group) stop(log *slog.Logger, started []Component) error {

@@ -53,6 +53,11 @@ app.kubernetes.io/component: proxy
 {{- end }}
 {{- end }}
 
+{{/* oneVolume is not empty if the pod has a volume for its state, and is stopped before the next one starts. */}}
+{{- define "bindii.oneVolume" -}}
+{{- if and (eq .Values.kind "Deployment") .Values.persistence.enabled }}yes{{ end }}
+{{- end }}
+
 {{/* severalReplicas is not empty if a Deployment may have more than one pod. */}}
 {{- define "bindii.severalReplicas" -}}
 {{- if and (eq .Values.kind "Deployment") (or .Values.autoscaling.enabled (gt (int .Values.replicaCount) 1)) }}yes{{ end }}
@@ -73,6 +78,10 @@ app.kubernetes.io/component: proxy
   "logging" (dict "level" "info" "format" "json")
   "state" (dict "data_dir" "/var/lib/bindii" "max_memory_mb" (int .Values.maxMemoryMB))
 }}
+{{- if not (include "bindii.oneVolume" .) }}
+{{- /* While other pods serve, some nodes still send requests to one that is going away. */}}
+{{- $_ := set $base.server "shutdown_delay" "5s" }}
+{{- end }}
 {{- if .Values.adminService.enabled }}
 {{- $_ := set $base.server "admin_listen" (printf ":%d" (int .Values.adminService.port)) }}
 {{- $_ := set $base.admin "allow_remote" true }}

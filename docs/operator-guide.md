@@ -66,7 +66,7 @@ sudo systemctl enable --now bindii-bouncer-nft
 ### Containers
 
 ```sh
-docker run -d --name bindii -p 8080:8080 \
+docker run -d --name bindii -p 8080:8080 --stop-timeout 35 \
   --read-only --cap-drop ALL --security-opt no-new-privileges:true \
   --tmpfs /run/bindii:uid=65532,gid=65532,mode=0750 \
   -v bindii-state:/var/lib/bindii \
@@ -78,6 +78,7 @@ docker exec bindii bindii status
 - `ghcr.io/jusso-dev/bindii` is a static binary on distroless (`static-debian12:nonroot`): no shell, no package manager, UID 65532, about 11 MB, for linux/amd64 and linux/arm64.
 - The image has a built-in `HEALTHCHECK` (`bindii healthcheck`, which queries `/healthz` on the admin listener without a token).
 - The default configuration in the image is in shadow mode with the admin listener on loopback inside the container. Mount your own at `/etc/bindii/bindii.yaml` or set `BINDII_` variables.
+- When it is stopped, Bindii takes up to 15 seconds to finish requests and as long again to save its state. Docker kills a container after 10 unless `--stop-timeout` (in Compose, `stop_grace_period`) allows more.
 - Mount a volume at `/var/lib/bindii`; without one, decisions and the admin token are lost with the container.
 
 The Compose quickstart in [deploy/compose](../deploy/compose/README.md) walks through a full shadow, canary and enforce cycle.
@@ -173,6 +174,8 @@ identity:
 With it they accept each other's challenge passes, recognise each other's canary values, and agree on correlation keys and on who is in the canary share. Otherwise each creates a secret of its own in `state.data_dir`, and a visitor who has passed the challenge at one gets it again from the next.
 
 Everything else is separate. Each instance sees only the requests it gets, makes its own decisions and scores, and has its own `bindii status` and rollout report. It takes longer to notice an attacker whose requests go to all of them, and a decision made by hand has to be made at each. If the load balancer can send a client to the same instance each time (by source address, for example), that helps with both.
+
+When an instance stops, the load balancer may need a few seconds to notice and send it no more requests. `server.shutdown_delay` lets it go on until then. The Helm chart sets 5 seconds where other pods can take over.
 
 Do not let instances share a `state.data_dir`. The decision database is SQLite, which does not support use by several machines over a network file system.
 

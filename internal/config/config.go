@@ -545,7 +545,9 @@ type Server struct {
 	Listen          string   `yaml:"listen"`
 	AdminListen     string   `yaml:"admin_listen"`
 	ShutdownTimeout Duration `yaml:"shutdown_timeout"`
-	TrustedProxies  []string `yaml:"trusted_proxies"`
+	// ShutdownDelay is how long Bindii goes on after SIGTERM before it drains.
+	ShutdownDelay  Duration `yaml:"shutdown_delay"`
+	TrustedProxies []string `yaml:"trusted_proxies"`
 	// ProxyProtocol accepts PROXY protocol v1/v2 headers on the proxy
 	// listeners, only from trusted_proxies.
 	ProxyProtocol bool `yaml:"proxy_protocol"`

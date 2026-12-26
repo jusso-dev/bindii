@@ -13,6 +13,7 @@ services:
   bindii:
     image: ${BINDII_IMAGE:-ghcr.io/jusso-dev/bindii:latest}
     restart: unless-stopped
+    stop_grace_period: 35s # to finish requests and save state; Docker allows 10 s otherwise
     depends_on: [upstream]
     environment:
       BINDII_UPSTREAM__URL: http://upstream:8080

@@ -33,7 +33,7 @@ spec:
   {{- if eq .Values.kind "Deployment" }}
   strategy:
     # One pod owns the state volume at a time.
-    type: {{ ternary "Recreate" "RollingUpdate" .Values.persistence.enabled }}
+    type: {{ ternary "Recreate" "RollingUpdate" (ne (include "bindii.oneVolume" .) "") }}
   {{- end }}
   selector:
     matchLabels:

@@ -3,6 +3,7 @@ server:
   listen: ":8080"                  # proxy listener
   admin_listen: "127.0.0.1:9876"   # local admin and metrics, loopback by default
   shutdown_timeout: 15s
+  shutdown_delay: 0s               # go on serving this long after SIGTERM, for a load balancer to notice
   trusted_proxies: []              # CIDRs allowed to set X-Forwarded-For
 admin:
   socket: "/run/bindii/admin.sock" # the CLI's default transport (mode 0660, see docs/admin.md)
