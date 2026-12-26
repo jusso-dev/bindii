@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -123,8 +124,23 @@ func TestRequestsUnderWayGoOn(t *testing.T) {
 	}
 }
 
-// Over HTTP/2, a connection counts with its requests.
+// Over HTTP/2, a connection counts with its requests, and any request with a
+// body counts for that.
 func TestHTTP2RequestsCount(t *testing.T) {
+	get, post := httptest.NewRequest(http.MethodGet, "/", nil), httptest.NewRequest(http.MethodPost, "/", strings.NewReader("x"))
+	get2 := httptest.NewRequest(http.MethodGet, "/", nil)
+	get2.ProtoMajor = 2
+	for i, r := range []*http.Request{get, post, get2} {
+		tb := testTable(100)
+		w := tb.add(&fakeConn{from: "198.51.100.7:1"}, quickReaders())
+		done := tb.request(w, r)
+		if n := tb.load.Load(); n != []int64{1, 2, 2}[i] {
+			t.Errorf("request %d: %d", i, n)
+		}
+		if done(); tb.load.Load() != 1 {
+			t.Errorf("request %d: %d afterwards", i, tb.load.Load())
+		}
+	}
 	tb := testTable(100)
 	others := have(tb, 20, "192.0.2.1", 0)
 	c := &fakeConn{from: "198.51.100.7:1"}
@@ -132,12 +148,12 @@ func TestHTTP2RequestsCount(t *testing.T) {
 	w.idle.Store(0)
 	var done []func()
 	for range 179 {
-		done = append(done, tb.request(w))
+		done = append(done, tb.request(w, get2))
 	}
 	if time.Sleep(2 * lookAgain); c.closed.Load() {
 		t.Fatal("closed at twice the limit")
 	}
-	done = append(done, tb.request(w))
+	done = append(done, tb.request(w, get2))
 	waitFor(t, c.closed.Load)
 	if n := gone(others); n != 0 {
 		t.Errorf("%d of others closed", n)

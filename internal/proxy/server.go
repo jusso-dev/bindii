@@ -308,10 +308,8 @@ func (s *Server) Failed() <-chan error { return s.failed }
 // requests keep the router they started with.
 func (s *Server) Handler() http.Handler {
 	return limitBodies(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.ProtoMajor == 2 {
-			if c, ok := r.Context().Value(watchedKey{}).(*watchedConn); ok {
-				defer s.conns.request(c)()
-			}
+		if c, ok := r.Context().Value(watchedKey{}).(*watchedConn); ok {
+			defer s.conns.request(c, r)()
 		}
 		// Capture the router on entry so a reload during a slow upload does
 		// not retarget a request that has already started.

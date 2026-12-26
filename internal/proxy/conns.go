@@ -30,7 +30,7 @@ type connTable struct {
 	log    *slog.Logger
 	quiet  *logging.ErrorLimiter
 
-	// load counts connections, and over HTTP/2 the requests under way as well.
+	// load counts connections, and what request adds.
 	load   atomic.Int64
 	closed atomic.Uint64
 
@@ -61,7 +61,7 @@ type watchedConn struct {
 	pending pendingWrite
 	idle    atomic.Int64 // since when there is no request, in ticks, or 0 while there is one
 	sent    atomic.Int64 // when the client last took a part of a response, in ticks
-	streams atomic.Int64 // requests under way over HTTP/2
+	more    atomic.Int64 // what its requests under way count
 }
 
 // Write watches that the client reads.
@@ -134,7 +134,7 @@ func (t *connTable) add(c net.Conn, readers *slowReaders) *watchedConn {
 	t.mu.Lock()
 	t.open[w] = struct{}{}
 	t.mu.Unlock()
-	t.grown()
+	t.grown(1)
 	return w
 }
 
@@ -167,19 +167,30 @@ func (t *connTable) state(c net.Conn, st http.ConnState) {
 	}
 }
 
-// request counts a request over HTTP/2, of which there can be hundreds on a
-// connection. The function returned is called when it is done.
-func (t *connTable) request(w *watchedConn) (done func()) {
-	w.streams.Add(1)
-	t.grown()
+// request counts a request for what it takes up besides the connection: over
+// HTTP/2 there can be hundreds on one, and the beginning of a body is kept to
+// be inspected. The function returned is called when it is done.
+func (t *connTable) request(w *watchedConn, r *http.Request) (done func()) {
+	n := int64(0)
+	if r.ProtoMajor == 2 {
+		n++
+	}
+	if r.ContentLength != 0 {
+		n++
+	}
+	if n == 0 {
+		return func() {}
+	}
+	w.more.Add(n)
+	t.grown(n)
 	return func() {
-		w.streams.Add(-1)
-		t.load.Add(-1)
+		w.more.Add(-n)
+		t.load.Add(-n)
 	}
 }
 
-func (t *connTable) grown() {
-	t.load.Add(1)
+func (t *connTable) grown(n int64) {
+	t.load.Add(n)
 	t.look()
 }
 
@@ -208,7 +219,7 @@ func (t *connTable) relieve() {
 	}
 	t.mu.Unlock()
 	total, of := 0, map[string]int{}
-	weight := func(w *watchedConn) int { return 1 + int(w.streams.Load()) }
+	weight := func(w *watchedConn) int { return 1 + int(w.more.Load()) }
 	for _, w := range all {
 		n := weight(w)
 		total += n
@@ -262,7 +273,7 @@ func (t *connTable) relieve() {
 			}
 		}
 		slices.SortFunc(busy, func(a, b *watchedConn) int {
-			return cmp.Or(cmp.Compare(of[b.client], of[a.client]), cmp.Compare(b.streams.Load(), a.streams.Load()))
+			return cmp.Or(cmp.Compare(of[b.client], of[a.client]), cmp.Compare(b.more.Load(), a.more.Load()))
 		})
 		for _, w := range busy {
 			if total <= t.limit*9/5 {
