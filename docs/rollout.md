@@ -93,7 +93,7 @@ allowlist:
   paths: ["/healthz", "/readyz"]   # exact, or a prefix when ending in /
 ```
 
-Manual decisions marked `enforce_in_shadow` still apply to allowlisted clients (see the precedence above). Allowlisted clients skip all other enforcement, but their detections are still recorded and appear in the rollout report as "allowlisted clients that would have been hit". That matters because an attacker may route through allowlisted infrastructure.
+Manual decisions marked `enforce_in_shadow` still apply to allowlisted clients (see the precedence above). Allowlisted clients skip all other enforcement, but their detections are still recorded and appear in the rollout report as "allowlisted clients that would have been hit". That matters because an attacker may route through allowlisted infrastructure. What they do is kept apart from their fingerprint: visitors who have the browser of your scanner or uptime check are not held for it. This goes for clients allowlisted by address, ASN or user agent, and for verified crawlers and Web Bot Auth signers, but not for allowlisted paths.
 
 Notes on each kind of allowlist:
 

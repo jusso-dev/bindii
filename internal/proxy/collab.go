@@ -100,11 +100,7 @@ func (s *CollabService) allowlisted(c identity.Client) bool {
 	if s.gate == nil {
 		return false
 	}
-	if s.gate.dynamicallyAllowed(c.IP) {
-		return true
-	}
-	_, ok := s.gate.settings.Load().allow.Match(c, "")
-	return ok
+	return s.gate.exempts(c)
 }
 
 // client builds the identity of an address seen outside a request.

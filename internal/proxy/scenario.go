@@ -12,6 +12,7 @@ import (
 
 	"github.com/jusso-dev/bindii/internal/config"
 	"github.com/jusso-dev/bindii/internal/feeds"
+	"github.com/jusso-dev/bindii/internal/identity"
 	"github.com/jusso-dev/bindii/internal/scenario"
 	"github.com/jusso-dev/bindii/internal/scoring"
 	"github.com/jusso-dev/bindii/scenarios"
@@ -46,6 +47,7 @@ type ScenarioService struct {
 	// (the rollback breaker watches spikes right after an update).
 	onUpdate func(source string, names []string)
 	loaded   bool
+	apart    func(identity.Client) bool // see ScoringStage.apart
 }
 
 // Dropped returns events dropped because the queue was full.
@@ -106,6 +108,7 @@ func NewScenarioService(cfg *config.Config, pipeline *Engine, score *ScoringServ
 	s.sessionKey = func(rc *RequestContext) string {
 		return score.Engine.SessionKey(sessionToken(rc.Request, score.cookie.Load()))
 	}
+	s.apart = score.Stage.apart
 	s.Loader.Reload(s.apply)
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
@@ -208,7 +211,7 @@ func (s *ScenarioService) Observe(rc *RequestContext) {
 	if !ok {
 		// Scoring is disabled or inspection was skipped: build the event
 		// here so scenarios still see every request.
-		ev = buildEvent(rc, s.sessionKey)
+		ev = buildEvent(rc, s.sessionKey, s.apart)
 	}
 	score := 0.0
 	if r, ok := rc.Annotations[AnnotationScoring].(scoring.Result); ok {

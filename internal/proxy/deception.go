@@ -506,7 +506,7 @@ func (s *deceptionStage) Name() string { return "deception" }
 func (s *deceptionStage) Process(_ context.Context, rc *RequestContext) (Action, error) {
 	d := s.d
 	r := rc.Request
-	keys := ClientKeys(rc.Client, "")
+	keys := d.clientKeys(rc.Client)
 	// Order: stored decisions, then canary reuse, then decoys. A client
 	// that is already flagged is tarpitted or blocked on decoy paths too,
 	// so it cannot keep minting canaries.
@@ -659,6 +659,15 @@ func (s *deceptionStage) NeedsBody() bool { return s.d.enabled.Load() }
 
 const annotationDecoyRef = "decoy.ref"
 
+// clientKeys returns what a hit is recorded for. What an allowlisted client
+// does says nothing about others with its fingerprint.
+func (d *DeceptionService) clientKeys(c identity.Client) []scoring.Key {
+	if g := d.gate.Load(); g != nil && g.exempts(c) {
+		c.CorrelationKey = ""
+	}
+	return ClientKeys(c, "")
+}
+
 // serveDecoy is the responder for ActionDecoy.
 func (d *DeceptionService) serveDecoy(w http.ResponseWriter, r *http.Request, rc *RequestContext, shadow bool, next http.Handler) {
 	dec, _ := rc.Annotations[annotationDecoyRef].(*deception.Decoy)
@@ -666,7 +675,7 @@ func (d *DeceptionService) serveDecoy(w http.ResponseWriter, r *http.Request, rc
 		writeGeneric(w, http.StatusNotFound)
 		return
 	}
-	d.Svc.ServeDecoy(w, r, dec, ClientKeys(rc.Client, ""), shadow, next)
+	d.Svc.ServeDecoy(w, r, dec, d.clientKeys(rc.Client), shadow, next)
 }
 
 type atomicBoolPtr struct {

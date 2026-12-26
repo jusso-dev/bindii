@@ -664,6 +664,15 @@ func (g *RolloutGate) dynamicallyAllowed(ip netip.Addr) bool {
 	return ok && g.now().Before(exp)
 }
 
+// exempts reports whether the client is allowlisted by address, ASN or user
+// agent, or was recently as a verified crawler or a Web Bot Auth signer.
+func (g *RolloutGate) exempts(c identity.Client) bool {
+	if _, ok := g.settings.Load().allow.Match(c, ""); ok {
+		return true
+	}
+	return g.dynamicallyAllowed(c.IP.Unmap())
+}
+
 // dynamicIn returns the live dynamically allowlisted addresses inside p.
 func (g *RolloutGate) dynamicIn(p netip.Prefix) []netip.Addr {
 	now := g.now()
@@ -1071,6 +1080,8 @@ func wireGate(g *RolloutGate, d *DeceptionService, score *ScoringService, scen *
 		g.sessionKey = func(rc *RequestContext) string {
 			return score.Engine.SessionKey(sessionToken(rc.Request, score.cookie.Load()))
 		}
+		exempts := g.exempts
+		score.Stage.exempt.Store(&exempts)
 	}
 	if scen != nil {
 		scen.OnUpdate(g.NoteScenarioUpdate)

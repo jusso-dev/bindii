@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jusso-dev/bindii/internal/config"
+	"github.com/jusso-dev/bindii/internal/decision"
 	"github.com/jusso-dev/bindii/internal/scoring"
 )
 
@@ -428,5 +429,37 @@ func TestVisitorAfterAnAttackerWithTheSameBrowser(t *testing.T) {
 	}
 	if b, err := v.get("203.0.200.1", firefox, "/", 300*time.Millisecond); err == nil {
 		t.Errorf("the attacker gets %.60q", b)
+	}
+}
+
+// What an allowlisted client does, such as the operator's own scanner, is not
+// held against visitors who have its browser.
+func TestAllowlistedClientWithTheBrowserOfVisitors(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_, _ = io.WriteString(w, "home")
+	}))
+	defer up.Close()
+	cfg := scoringConfig(t, up.URL, config.ModeEnforce)
+	cfg.Server.TrustedProxies = []string{"127.0.0.1"}
+	cfg.Allowlist.CIDRs = []string{"203.0.200.0/24"}
+	srv, _ := startServer(t, cfg)
+	v := &visitors{t: t, srv: srv, c: &http.Client{Timeout: 5 * time.Second}}
+	defer v.c.CloseIdleConnections()
+	for i := range 40 {
+		if b, err := v.send("203.0.200.1", firefox, http.MethodPost, "/api/search", fmt.Sprintf(`{"q":"%s' OR %c"}`, strings.Fields("a union null admin sleep")[i%5], 'a'+i%26), 5*time.Second); err != nil {
+			t.Fatalf("the scanner is stopped: %q, %v", b, err)
+		}
+	}
+	_, _ = v.get("203.0.200.1", firefox, "/.env", 5*time.Second)
+	time.Sleep(300 * time.Millisecond)
+	if b, err := v.get("203.0.1.3", firefox, "/", 5*time.Second); err != nil || b != "home" {
+		t.Errorf("a visitor gets %.60q, %v", b, err)
+	}
+	if ds, _ := srv.Deception().DecisionStore().List(context.Background(), decision.Filter{}); len(ds) > 0 {
+		t.Errorf("decisions: %+v", ds)
 	}
 }

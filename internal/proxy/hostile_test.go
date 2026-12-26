@@ -22,6 +22,7 @@ import (
 	"golang.org/x/net/http2/hpack"
 
 	"github.com/jusso-dev/bindii/internal/config"
+	"github.com/jusso-dev/bindii/internal/identity"
 	"github.com/jusso-dev/bindii/internal/scoring"
 )
 
@@ -420,7 +421,7 @@ func TestFillerParameterDoesNotHideMutations(t *testing.T) {
 	event := func(payload, filler string) *scoring.Event {
 		target := "/api/search?q=" + strings.Repeat("a", 130) + "%27" + payload + "&z=" + filler
 		rc := &RequestContext{Request: httptest.NewRequest(http.MethodGet, target, nil), Annotations: map[string]any{}}
-		return buildEvent(rc, func(*RequestContext) string { return "" })
+		return buildEvent(rc, func(*RequestContext) string { return "" }, func(identity.Client) bool { return false })
 	}
 	for name, filler := range map[string]string{"short query (control)": "A", "8 KB filler": strings.Repeat("A", 8<<10)} {
 		a, b := event("UNION,SELECT,password,FROM,users", filler), event("OR,SLEEP(5),AND,benchmark(1,2)", filler)

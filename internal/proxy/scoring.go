@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 
 	"github.com/jusso-dev/bindii/internal/config"
+	"github.com/jusso-dev/bindii/internal/identity"
 	"github.com/jusso-dev/bindii/internal/logging"
 	"github.com/jusso-dev/bindii/internal/scoring"
 )
@@ -55,6 +56,15 @@ type ScoringStage struct {
 	log           *slog.Logger
 	sessionCookie func() string
 	limiter       *logging.ErrorLimiter
+	// exempt reports allowlisted clients (set by wireGate).
+	exempt atomic.Pointer[func(identity.Client) bool]
+}
+
+// apart reports whether what the client does says nothing about others with
+// its fingerprint, because it is allowlisted.
+func (s *ScoringStage) apart(c identity.Client) bool {
+	f := s.exempt.Load()
+	return f != nil && c.CorrelationKey != "" && (*f)(c)
 }
 
 // NewScoringStage builds the stage. sessionCookie returns the configured
@@ -138,11 +148,14 @@ func (s *ScoringStage) Observe(rc *RequestContext) {
 func (s *ScoringStage) buildEvent(rc *RequestContext) *scoring.Event {
 	return buildEvent(rc, func(rc *RequestContext) string {
 		return s.engine.SessionKey(sessionToken(rc.Request, s.sessionCookie()))
-	})
+	}, s.apart)
 }
 
-// buildEvent builds the scoring event for a request.
-func buildEvent(rc *RequestContext, sessionKey func(*RequestContext) string) *scoring.Event {
+// buildEvent builds the scoring event for a request. The event of a client
+// that is apart does not carry its fingerprint, so that neither scores nor
+// scenarios hold what, say, the operator's own scanner does against visitors
+// who have the same browser.
+func buildEvent(rc *RequestContext, sessionKey func(*RequestContext) string, apart func(identity.Client) bool) *scoring.Event {
 	r := rc.Request
 	ev := &scoring.Event{
 		Time:        rc.ReceivedAt,
@@ -156,6 +169,9 @@ func buildEvent(rc *RequestContext, sessionKey func(*RequestContext) string) *sc
 	// The body prefix was read before the budget by the engine.
 	ev.SetText(scoring.RequestPath(r.URL), r.URL.RawQuery, rc.bodyPrefix)
 	ev.SessionKey = sessionKey(rc)
+	if apart(rc.Client) {
+		ev.Client.CorrelationKey = ""
+	}
 	if d, ok := rc.Annotations[annotationDecoy].(bool); ok && d {
 		ev.Decoy = true
 	}
