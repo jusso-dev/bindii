@@ -22,8 +22,8 @@ import (
 // Server timeouts. WriteTimeout is deliberately zero: a non-zero write
 // timeout would cut off long-lived streams (server-sent events, large
 // downloads, gRPC streaming), and WebSocket connections are hijacked and
-// have their deadlines cleared anyway. Slow readers are bounded by the
-// upstream and idle timeouts instead. The idle timeout is server.idle_timeout.
+// have their deadlines cleared anyway. Clients that do not read are bounded by
+// slowReaders instead. The idle timeout is server.idle_timeout.
 const (
 	readHeaderTimeout = 5 * time.Second
 	readTimeout       = 60 * time.Second
@@ -119,6 +119,7 @@ func NewServerWith(prov config.Provider, engine *Engine, log *slog.Logger, o Ser
 		failed:          make(chan error, 4),
 		ConnContext:     identity.ConnContext,
 	}
+	engine.readers = newSlowReaders()
 	cfg := prov.Current().Config()
 	trusted, err := ParseTrusted(cfg.Server.TrustedProxies)
 	if err != nil {
@@ -416,6 +417,7 @@ func (s *Server) listen(ctx context.Context, lc *net.ListenConfig, addr string, 
 	if err != nil {
 		return fmt.Errorf("listen %s: %w", addr, err)
 	}
+	ln = s.engine.readers.listener(ln)
 	if tlsCfg != nil {
 		// ClientHello capture sits beneath crypto/tls and HTTP/2 or
 		// HTTP/1 header capture above it.

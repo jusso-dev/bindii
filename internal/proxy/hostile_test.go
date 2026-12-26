@@ -111,15 +111,7 @@ func dialH2Raw(t *testing.T, addr string) *h2Raw {
 // without having accepted a byte of the body.
 func (h *h2Raw) status(t *testing.T, path string) string {
 	t.Helper()
-	h.buf.Reset()
-	for _, f := range [][2]string{{":method", "GET"}, {":scheme", "https"}, {":authority", "app"}, {":path", path}, {"user-agent", "agent"}} {
-		_ = h.enc.WriteField(hpack.HeaderField{Name: f[0], Value: f[1]})
-	}
-	id := h.id
-	h.id += 2
-	if err := h.fr.WriteHeaders(http2.HeadersFrameParam{StreamID: id, BlockFragment: h.buf.Bytes(), EndHeaders: true, EndStream: true}); err != nil {
-		t.Fatal(err)
-	}
+	id := h.request(t, path)
 	for {
 		f, err := h.fr.ReadFrame()
 		if err != nil {
@@ -137,6 +129,21 @@ func (h *h2Raw) status(t *testing.T, path string) string {
 			}
 		}
 	}
+}
+
+// request asks for path, and returns the stream of the response.
+func (h *h2Raw) request(t *testing.T, path string) uint32 {
+	t.Helper()
+	h.buf.Reset()
+	for _, f := range [][2]string{{":method", "GET"}, {":scheme", "https"}, {":authority", "app"}, {":path", path}, {"user-agent", "agent"}} {
+		_ = h.enc.WriteField(hpack.HeaderField{Name: f[0], Value: f[1]})
+	}
+	id := h.id
+	h.id += 2
+	if err := h.fr.WriteHeaders(http2.HeadersFrameParam{StreamID: id, BlockFragment: h.buf.Bytes(), EndHeaders: true, EndStream: true}); err != nil {
+		t.Fatal(err)
+	}
+	return id
 }
 
 // httputil.ReverseProxy panics with ErrAbortHandler when the body copy

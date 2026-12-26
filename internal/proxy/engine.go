@@ -150,6 +150,7 @@ type Engine struct {
 	breaker    *breaker
 	broken     brokenRequests
 	streams    streams
+	readers    *slowReaders // nil in an application, whose server it is
 	known      *knownEndpoints
 	limiter    *logging.ErrorLimiter
 	now        func() time.Time
@@ -421,6 +422,9 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request, next http.Handler
 	}
 	rc.writer = rw
 	rw.streams, rw.rc = &e.streams, rc
+	if e.readers != nil && r.ProtoMajor == 2 {
+		rw.pending = e.readers.response(rw, rc.Client)
+	}
 
 	// Observers see every request, also when the handler panics: the reverse
 	// proxy does when a client goes away during the response, and a client
@@ -429,6 +433,9 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request, next http.Handler
 	defer func() {
 		if rw.stream != nil {
 			e.streams.leave(rw.stream)
+		}
+		if rw.pending != nil {
+			rw.pending.last(rw)
 		}
 		rc.writer = nil
 		if rc.body != nil {

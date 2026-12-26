@@ -216,6 +216,15 @@ func registerObsMetrics() {
 			eachObs(func(o *ObservabilityService) { n += o.s.engine.Stats().BudgetExceeded })
 			return []observe.Sample{{Value: float64(n)}}
 		})
+		reg.CounterFunc("bindii_unread_responses_ended_total", "Connections and HTTP/2 responses ended because the client did not read.", nil, func() []observe.Sample {
+			var n uint64
+			eachObs(func(o *ObservabilityService) {
+				if r := o.s.engine.readers; r != nil {
+					n += r.ended.Load()
+				}
+			})
+			return []observe.Sample{{Value: float64(n)}}
+		})
 		reg.GaugeFunc("bindii_circuit_open", "1 while the inspection circuit breaker is open (failing open).", nil, func() []observe.Sample {
 			v := 0.0
 			eachObs(func(o *ObservabilityService) {

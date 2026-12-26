@@ -78,12 +78,19 @@ func identityConfig(t *testing.T, upstream string) config.Config {
 
 func startServer(t *testing.T, cfg config.Config) (*Server, *clientRecorder) {
 	t.Helper()
+	return startServerWith(t, cfg, func(*Server) {})
+}
+
+// startServerWith is startServer with changes to the server before it starts.
+func startServerWith(t *testing.T, cfg config.Config, change func(*Server)) (*Server, *clientRecorder) {
+	t.Helper()
 	srv, err := NewServer(newTestProvider(t, cfg), NewEngine(SettingsFromConfig(&cfg), quietLog()), quietLog())
 	if err != nil {
 		t.Fatal(err)
 	}
 	rec := &clientRecorder{}
 	srv.Engine().AddObserver(rec)
+	change(srv)
 	if err := srv.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}

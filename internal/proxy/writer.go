@@ -35,9 +35,11 @@ type respWriter struct {
 	rc      *RequestContext
 	stream  *stream
 	cut     atomic.Bool // the stream was ended
+	// pending, if set, watches whether the client reads the response.
+	pending *pendingWrite
 }
 
-var errCut = errors.New("the client is held")
+var errCut = errors.New("the response was cut off")
 
 // lasts notes that the response is one of the streams, on a connection that the
 // application has taken over if there is one.
@@ -100,6 +102,10 @@ func (rw *respWriter) Write(b []byte) (int, error) {
 	if rw.cut.Load() {
 		return 0, errCut
 	}
+	if rw.pending != nil {
+		rw.pending.begin()
+		defer rw.pending.end()
+	}
 	n, err := rw.w.Write(b)
 	rw.bytes += int64(n)
 	return n, err
@@ -107,10 +113,7 @@ func (rw *respWriter) Write(b []byte) (int, error) {
 
 // Flush implements http.Flusher.
 func (rw *respWriter) Flush() {
-	if !rw.wroteHeader {
-		rw.begin(http.StatusOK)
-	}
-	_ = http.NewResponseController(rw.w).Flush()
+	_ = rw.FlushError()
 }
 
 // FlushError lets http.ResponseController report flush errors.
@@ -120,6 +123,10 @@ func (rw *respWriter) FlushError() error {
 	}
 	if rw.cut.Load() {
 		return errCut
+	}
+	if rw.pending != nil {
+		rw.pending.begin()
+		defer rw.pending.end()
 	}
 	return http.NewResponseController(rw.w).Flush()
 }
@@ -140,6 +147,9 @@ func (rw *respWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 
 // ReadFrom implements io.ReaderFrom so sendfile and splice still apply.
 func (rw *respWriter) ReadFrom(src io.Reader) (int64, error) {
+	if rw.pending != nil {
+		return io.Copy(writerOnly{rw}, src)
+	}
 	if !rw.wroteHeader {
 		rw.begin(http.StatusOK)
 	}
