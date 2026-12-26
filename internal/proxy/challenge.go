@@ -9,11 +9,13 @@ import (
 	"encoding/hex"
 	"fmt"
 	"html/template"
+	"maps"
 	"math/bits"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -26,7 +28,10 @@ import (
 // SHA-256 over nonce and counter has the configured number of leading
 // zero bits (about 65,000 hashes at the default 16 bits, well under a
 // second), posts it back, and receives a signed pass cookie bound to the
-// client. No third-party service and no stored state are involved.
+// client. No third-party service is involved, and nothing that has to be stored.
+// Who has passed is also remembered for as long as the pass is valid, because
+// not every request of a browser can have the cookie: a page may use an API on
+// another host, and a preflight never has cookies.
 
 // challengePath receives solutions. It is reserved on every host.
 const challengePath = "/.bindii/challenge"
@@ -45,6 +50,37 @@ type Challenger struct {
 	key      []byte
 	settings atomic.Pointer[challengeSettings]
 	now      func() time.Time
+
+	mu     sync.Mutex
+	passed map[string]int64 // binding -> when the pass ends, in seconds
+}
+
+// maxPassed bounds the clients that are remembered. Others need their cookie.
+const maxPassed = 100000
+
+// remember notes that a client has a pass until exp.
+func (c *Challenger) remember(cl identity.Client, exp int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	b := binding(cl)
+	if _, ok := c.passed[b]; !ok && len(c.passed) >= maxPassed {
+		now := c.now().Unix()
+		maps.DeleteFunc(c.passed, func(_ string, exp int64) bool { return exp < now })
+		if len(c.passed) >= maxPassed {
+			return
+		}
+	}
+	if c.passed == nil {
+		c.passed = map[string]int64{}
+	}
+	c.passed[b] = max(c.passed[b], exp)
+}
+
+func (c *Challenger) remembered(cl identity.Client) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	exp, ok := c.passed[binding(cl)]
+	return ok && c.now().Unix() <= exp
 }
 
 // NewChallenger derives its key from the deployment secret, so every
@@ -143,8 +179,13 @@ func leadingZeroBits(b []byte) int {
 	return n
 }
 
-// Passed reports whether the request carries a valid pass cookie.
+// Passed reports whether the request carries a valid pass cookie, or the client
+// is remembered to have one.
 func (c *Challenger) Passed(r *http.Request, cl identity.Client) bool {
+	return c.hasPass(r, cl) || c.remembered(cl)
+}
+
+func (c *Challenger) hasPass(r *http.Request, cl identity.Client) bool {
 	s := c.settings.Load()
 	ck, err := r.Cookie(s.cookie)
 	if err != nil {
@@ -158,7 +199,11 @@ func (c *Challenger) Passed(r *http.Request, cl identity.Client) bool {
 	if err != nil || c.now().Unix() > e {
 		return false
 	}
-	return c.boundTo(cl, sig, "pass", exp)
+	if !c.boundTo(cl, sig, "pass", exp) {
+		return false
+	}
+	c.remember(cl, e) // another replica may have issued it, or this one before a restart
+	return true
 }
 
 func (c *Challenger) passCookie(cl identity.Client, secure bool) *http.Cookie {
@@ -232,6 +277,7 @@ func (c *Challenger) HandleSolution(w http.ResponseWriter, r *http.Request, cl i
 		return
 	}
 	http.SetCookie(w, c.passCookie(cl, secure))
+	c.remember(cl, c.now().Add(c.settings.Load().pass).Unix())
 	w.Header().Set("Cache-Control", "no-store")
 	// Not http.Redirect, which would clean the path: /img/https://host/a.png
 	// is another page without its double slash. safeReturn only permits

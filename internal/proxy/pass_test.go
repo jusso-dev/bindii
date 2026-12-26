@@ -215,3 +215,63 @@ func TestPassHoldsForAWebSocket(t *testing.T) {
 		}
 	}
 }
+
+// The page is on one host and its API on another, as with app.example and
+// api.example. The cookie belongs to the page's host. What a script asks of the
+// other often has no cookies, and a preflight never has.
+func TestPassHoldsForTheAPIOnAnotherHost(t *testing.T) {
+	srv, _ := passServer(t, "127.0.0.1", func(*config.Config) {})
+	addr := srv.Addrs()[0].String()
+	page := dialWire(t, addr)
+	api := func(headers string) int {
+		resp, _ := dialWire(t, addr).send("OPTIONS /v1/orders", headers+"Origin: https://app.example\nAccess-Control-Request-Method: PUT\n", "")
+		return resp.StatusCode
+	}
+	if s := api(chromeH1); s != http.StatusForbidden {
+		t.Fatalf("before the challenge: %d", s)
+	}
+	_, form := page.send("GET /", chromeH1, "")
+	resp, _ := page.send("POST "+challengePath, chromeH1, solution(t, form))
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("solution: %d", resp.StatusCode)
+	}
+	if s := api(chromeH1); s != http.StatusOK {
+		t.Errorf("after the challenge: %d", s)
+	}
+	if s := api("User-Agent: python-requests/2.32\n"); s != http.StatusForbidden {
+		t.Errorf("a script at the same address: %d", s)
+	}
+}
+
+// The memory of who has passed ends with the pass, and has a limit.
+func TestRememberedPasses(t *testing.T) {
+	cfg := config.Defaults()
+	ch := NewChallenger([]byte("0123456789abcdef0123456789abcdef"), &cfg)
+	now := time.Now()
+	ch.now = func() time.Time { return now }
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	owner := clientFor("203.0.113.60")
+	r.AddCookie(ch.passCookie(owner, false))
+	bare := httptest.NewRequest(http.MethodGet, "/", nil)
+	if ch.Passed(bare, owner) || !ch.Passed(r, owner) || !ch.Passed(bare, owner) {
+		t.Error("a pass is to be remembered once it has been shown")
+	}
+	if ch.Passed(bare, clientFor("203.0.113.61")) {
+		t.Error("another address has passed")
+	}
+	now = now.Add(cfg.Challenge.PassDuration.D() + 2*time.Second)
+	if ch.Passed(r, owner) || ch.Passed(bare, owner) {
+		t.Error("passed after the end of the pass")
+	}
+	for i := range maxPassed + 10 {
+		ch.remember(clientFor(fmt.Sprintf("10.%d.%d.%d", i>>16, i>>8&255, i&255)), now.Unix()+60)
+	}
+	if n := len(ch.passed); n != maxPassed {
+		t.Errorf("%d remembered", n)
+	}
+	now = now.Add(2 * time.Minute)
+	ch.remember(owner, now.Unix()+60)
+	if n := len(ch.passed); n != 1 || !ch.Passed(bare, owner) {
+		t.Errorf("%d remembered when the others have ended", n)
+	}
+}
