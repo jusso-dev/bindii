@@ -101,7 +101,11 @@ func TestSettingsAreDocumented(t *testing.T) {
 				t.Fatal(err)
 			}
 			// Keys are shown as "ed25519:..." in some.
-			if _, err := Load(p, nil, nil); err != nil && !(strings.Contains(m[1], "ed25519:") && strings.Contains(err.Error(), "is not an Ed25519 public key")) {
+			_, err := Load(p, nil, nil)
+			if short := strings.Contains(m[1], "ed25519:"); short && err != nil && strings.Contains(err.Error(), "is not an Ed25519 public key") {
+				err = nil
+			}
+			if err != nil {
 				t.Errorf("%s: example %d: %v", name, i, err)
 			}
 			examples++
