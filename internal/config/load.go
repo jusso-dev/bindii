@@ -202,7 +202,7 @@ func parseDocument(data []byte) (*yaml.Node, error) {
 const maxAliasNodes = 100000
 
 // resolveAliases returns a copy of n with every alias replaced by a deep copy
-// of its target and anchors cleared, so later stages (schema check, env and
+// of its target, and anchors and comments cleared, so later stages (schema check, env and
 // flag overlay, strict decode) only ever see plain nodes.
 func resolveAliases(n *yaml.Node, depth int, budget *int) (*yaml.Node, error) {
 	if depth > 64 {
@@ -220,6 +220,9 @@ func resolveAliases(n *yaml.Node, depth int, budget *int) (*yaml.Node, error) {
 	}
 	c := *n
 	c.Anchor = ""
+	// The tree is written out and read again, and a comment after "scoring:"
+	// can end up where the section's settings would be.
+	c.HeadComment, c.LineComment, c.FootComment = "", "", ""
 	if len(n.Content) > 0 {
 		c.Content = make([]*yaml.Node, len(n.Content))
 		for i, child := range n.Content {

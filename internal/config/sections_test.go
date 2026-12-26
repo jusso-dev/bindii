@@ -41,3 +41,20 @@ func TestEmptySectionMeansDefaults(t *testing.T) {
 		}
 	}
 }
+
+func TestCommentsAnywhereInASection(t *testing.T) {
+	for _, text := range []string{
+		"scoring: # tuned later\n",
+		"scoring: # tuned later\n  # enabled: false\nmode: enforce\n",
+		"mode: enforce\nrollback: ~ # defaults\n",
+		"scoring:\n  # enabled: false\nmode: enforce\n",
+		"scoring: {} # defaults\n",
+		"scoring: # tuned\n  # a note\n  enabled: false\n",
+		"scoring: # tuned\n# a note\n  enabled: false # really\n# the end\n",
+		"allowlist:\n  cidrs: # offices\n    # Sydney\n    - 192.0.2.0/24 # main\n    # - 198.51.100.0/24\n",
+	} {
+		if _, err := Load(writeFile(t, t.TempDir(), "c.yaml", text), nil, nil); err != nil {
+			t.Errorf("%q: %v", text, err)
+		}
+	}
+}
