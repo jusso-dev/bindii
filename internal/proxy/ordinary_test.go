@@ -491,3 +491,43 @@ func TestAllowlistedClientWithTheBrowserOfVisitors(t *testing.T) {
 		t.Errorf("decisions: %+v", ds)
 	}
 }
+
+// The operator's own scanner is allowlisted by its address, and has the /64 of
+// the office. What it does is no reason to hold the people there.
+func TestScannerInTheOffice(t *testing.T) {
+	const scanner, colleague = "2001:470:1:5::10", "2001:470:1:5::20"
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = io.WriteString(w, "home")
+	}))
+	defer up.Close()
+	cfg := scoringConfig(t, up.URL, config.ModeEnforce)
+	cfg.Server.TrustedProxies = []string{"127.0.0.1"}
+	cfg.Allowlist.CIDRs = []string{scanner}
+	srv, _ := startServer(t, cfg)
+	v := &visitors{t: t, srv: srv, c: &http.Client{Timeout: 5 * time.Second}}
+	defer v.c.CloseIdleConnections()
+	var peak atomic.Uint64
+	srv.Engine().AddObserver(ObserverFunc(func(rc *RequestContext) {
+		if r, ok := rc.Annotations[AnnotationScoring].(scoring.Result); ok && rc.Client.UserAgent == firefox {
+			peak.Store(max(peak.Load(), uint64(r.Score)))
+		}
+	}))
+	_, _ = v.get(colleague, firefox, "/old-page", 5*time.Second)
+	for i := range 60 {
+		_, _ = v.get(scanner, "scanner/1", fmt.Sprintf("/%c%c/%c", 'a'+i%26, 'a'+i*7%26, 'a'+i/3), 5*time.Second)
+	}
+	time.Sleep(100 * time.Millisecond) // decisions are made afterwards
+	if body, err := v.get(colleague, firefox, "/", 5*time.Second); body != "home" {
+		t.Errorf("the colleague gets %.60q %v", body, err)
+	}
+	if peak.Load() > 0 {
+		t.Errorf("the colleague scores %d", peak.Load())
+	}
+	if n := srv.Deception().DecisionStore().Find(decision.Filter{IncludeShadow: true}, func(d decision.Decision) bool { return !d.Exempt }, 10); len(n) > 0 {
+		t.Errorf("decisions: %+v", n)
+	}
+}

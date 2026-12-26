@@ -33,6 +33,8 @@ func TestIPv6HostIsOneClient(t *testing.T) {
 			[]string{"5 2001:470:7:7::/64"}},
 		"another once the first is held": {func(i int) string { return fmt.Sprintf("2001:470:7:7::%x", 1+i/5) },
 			[]string{"5 2001:470:7:7::1", "10 2001:470:7:7::/64"}},
+		"another once the lowest is held": {func(i int) string { return []string{"2001:470:7:7::", fmt.Sprintf("2001:470:7:7::%x", i)}[min(i/5, 1)] },
+			[]string{"5 2001:470:7:7::", "10 2001:470:7:7::/64"}},
 		"other networks":                   {func(i int) string { return fmt.Sprintf("2001:470:7:%x::1", i+1) }, nil},
 		"people in an internal network":    {func(i int) string { return fmt.Sprintf("fd00:7:7:7::%x", i+1) }, nil},
 		"people in an IPv4 network":        {func(i int) string { return fmt.Sprintf("198.51.100.%d", i+1) }, nil},
@@ -47,6 +49,22 @@ func TestIPv6HostIsOneClient(t *testing.T) {
 		}
 		if !slices.Equal(got, c.want) {
 			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
+	}
+}
+
+// What another address of the /64 did long ago is no reason to hold all.
+func TestForgottenNeighbour(t *testing.T) {
+	for since, want := range map[time.Duration]string{40 * time.Second: "2001:470:7:7::/64", 40 * time.Hour: "2001:470:7:7::1"} {
+		e, got := engineWith(t, mustParse(t, perAddressYAML)), ""
+		run(e, ev("2001:470:7:7::99", 0, "/typo", 404))
+		for i := range 5 {
+			for _, m := range run(e, ev("2001:470:7:7::1", since+time.Duration(i)*time.Second, fmt.Sprintf("/x%c", 'a'+i), 404)) {
+				got = m.Key.Val
+			}
+		}
+		if got != want {
+			t.Errorf("%s after the neighbour: a decision for %q, want %q", since, got, want)
 		}
 	}
 }

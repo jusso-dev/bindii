@@ -702,7 +702,11 @@ func (g *RolloutGate) followStore(s *decision.Store) {
 				}
 				except = append(except, q.String())
 			}
-			for _, a := range g.dynamicIn(p) {
+			known := g.dynamicIn(p)
+			if _, host := hostOf(scoring.Key{Kind: scoring.KeyPrefix, Val: p.String()}); host && !p.IsSingleIP() && len(known) > 0 && d.Origin != decision.OriginManual {
+				return true, nil // an IPv6 host may come from another address next time
+			}
+			for _, a := range known {
 				except = append(except, netip.PrefixFrom(a, a.BitLen()).String())
 			}
 			return false, except

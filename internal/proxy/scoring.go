@@ -61,10 +61,10 @@ type ScoringStage struct {
 }
 
 // apart reports whether what the client does says nothing about others with
-// its fingerprint, because it is allowlisted.
+// its fingerprint or in its /64, because it is allowlisted.
 func (s *ScoringStage) apart(c identity.Client) bool {
 	f := s.exempt.Load()
-	return f != nil && c.CorrelationKey != "" && (*f)(c)
+	return f != nil && (*f)(c)
 }
 
 // NewScoringStage builds the stage. sessionCookie returns the configured
@@ -172,7 +172,7 @@ func buildEvent(rc *RequestContext, sessionKey func(*RequestContext) string, apa
 	ev.SetText(scoring.RequestPath(r.URL), r.URL.RawQuery, rc.bodyPrefix)
 	ev.SessionKey = sessionKey(rc)
 	if apart(rc.Client) {
-		ev.Client.CorrelationKey = ""
+		ev.Client.CorrelationKey, ev.Apart = "", true
 	}
 	if d, ok := rc.Annotations[annotationDecoy].(bool); ok && d {
 		ev.Decoy = true

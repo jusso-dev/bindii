@@ -42,6 +42,10 @@ const (
 // and consumed by the state store, detectors and (later) the scenario
 // engine.
 type Event struct {
+	// Apart is set for an allowlisted client. What it does says nothing about
+	// others who have its fingerprint or its /64.
+	Apart bool
+
 	Time        time.Time     // when the request came
 	Took        time.Duration // until it was answered
 	Client      identity.Client
@@ -241,6 +245,15 @@ func hostname(host string) string { return (&url.URL{Host: host}).Hostname() }
 // pictures at once, and that is no sign of anything.
 func (ev *Event) loaded() bool {
 	return ev.IsAsset && !ev.Decoy && !ev.ByBindii && (ev.Status >= 200 && ev.Status < 300 || ev.Status == 304)
+}
+
+// HostName returns what stands for the client where it is counted by address: see
+// identity.HostName.
+func (ev *Event) HostName() string {
+	if ev.Apart && ev.Client.IP.IsValid() {
+		return ev.Client.IP.Unmap().String()
+	}
+	return identity.HostName(ev.Client.IP)
 }
 
 // Together reports whether the request came before an earlier one, of which the

@@ -80,6 +80,8 @@ func TestHostNet(t *testing.T) {
 	for a, want := range map[string]string{
 		"192.0.2.7": "192.0.2.7/32", "::ffff:192.0.2.7": "192.0.2.7/32", "10.0.0.1": "10.0.0.1/32",
 		"2001:db8:0:1:2:3:4:5": "2001:db8:0:1::/64", "fd12::1": "fd12::1/128", "fe80::1%eth0": "fe80::1/128", "::1": "::1/128",
+		// IPv4 clients of an application that has IPv6 only.
+		"64:ff9b::c000:207": "64:ff9b::c000:207/128", "64:ff9b:1::c000:207": "64:ff9b:1::c000:207/128",
 	} {
 		if got := HostNet(netip.MustParseAddr(a)).String(); got != want {
 			t.Errorf("%s: %s, want %s", a, got, want)

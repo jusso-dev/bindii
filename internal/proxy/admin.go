@@ -336,7 +336,7 @@ func (b *AdminBackend) Inspect(key string) (admin.Inspect, error) {
 		out.ASN = c.ASN
 		sk = scoring.Key{Kind: scoring.KeyIP, Val: identity.HostName(a)}
 		if r, ok := b.allowReason(c); ok {
-			out.Allowlisted = r
+			out.Allowlisted, sk.Val = r, out.Key // it is counted by itself
 		}
 	} else if len(key) >= 8 && len(key) <= 128 && !strings.ContainsAny(key, " /") {
 		out.Kind = "correlation"

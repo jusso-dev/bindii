@@ -71,6 +71,40 @@ func TestAllowlistedClientsAreExempt(t *testing.T) {
 	}
 }
 
+// A monitor that is known by its User-Agent comes from another address of its
+// /64 next time, and a bouncer does not see User-Agents. What Bindii decides
+// about that /64 by itself does not reach bouncers, then. What an operator does,
+// does, but for the addresses that are known.
+func TestAllowlistedHostIsExemptWithAllAddresses(t *testing.T) {
+	v := fingerprintVisitors(t, func(c *config.Config) {
+		c.Allowlist.UserAgents = []config.UAAllow{{Match: "Monitor/1", CIDRs: []string{"2001:470:1::/48"}}}
+	})
+	store := v.srv.Deception().DecisionStore()
+	for i, c := range []struct {
+		value, origin string
+		monitor       bool
+		exempt        bool
+		except        int
+	}{
+		{"2001:470:1:1::/64", decision.OriginScenario, true, true, 0},
+		{"2001:470:1:2::/64", decision.OriginManual, true, false, 1},
+		{"2001:470:1:3::/64", decision.OriginScenario, false, false, 0},
+		{"2001:470:1:4::/63", decision.OriginScenario, true, false, 1}, // more than one host
+	} {
+		d, err := store.Add(t.Context(), decision.Decision{Scope: decision.ScopeCIDR, Value: c.value, Action: "block", Scenario: "test/s", Origin: c.origin, ExpiresAt: time.Now().Add(time.Hour)})
+		if err != nil {
+			t.Fatal(i, err)
+		}
+		if c.monitor {
+			_, _ = v.get(strings.Split(c.value, "/")[0]+"9", "Monitor/1", "/", 5*time.Second)
+		}
+		waitFor(t, func() bool { d, _ = store.Get(d.ID); return !c.monitor || d.Exempt || len(d.Except) > 0 })
+		if d.Exempt != c.exempt || len(d.Except) != c.except {
+			t.Errorf("%s, %s: exempt %t, except %v", c.value, c.origin, d.Exempt, d.Except)
+		}
+	}
+}
+
 // Names of one host are the same to a scenario, as they are to a route.
 func TestHostOfAnEvent(t *testing.T) {
 	for host, want := range map[string]string{

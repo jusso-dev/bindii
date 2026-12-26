@@ -63,14 +63,18 @@ func DefaultPrefix(ip netip.Addr) netip.Prefix {
 	return p
 }
 
+// The prefixes for IPv4 addresses in IPv6 of RFC 6052 and RFC 8215.
+var nat64, nat64Local = netip.MustParsePrefix("64:ff9b::/96"), netip.MustParsePrefix("64:ff9b:1::/48")
+
 // HostNet returns the addresses that one client on the internet can use as it
 // likes: its IPv4 address, or the /64 of its IPv6 one, because every host has
 // that many. An internal network has many people in one /64, and nobody outside
-// has such an address, so there it is the address alone.
+// has such an address, so there it is the address alone. So it is for IPv4
+// clients of an application that only has IPv6: NAT64 puts all of them in one /64.
 func HostNet(ip netip.Addr) netip.Prefix {
 	ip = ip.Unmap().WithZone("")
 	bits := ip.BitLen()
-	if ip.Is6() && !ip.IsPrivate() && !ip.IsLinkLocalUnicast() && !ip.IsLoopback() {
+	if ip.Is6() && !ip.IsPrivate() && !ip.IsLinkLocalUnicast() && !ip.IsLoopback() && !nat64.Contains(ip) && !nat64Local.Contains(ip) {
 		bits = 64
 	}
 	p, _ := ip.Prefix(bits)

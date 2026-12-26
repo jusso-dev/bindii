@@ -17,7 +17,6 @@ import (
 	"github.com/expr-lang/expr/ast"
 	"github.com/expr-lang/expr/vm"
 
-	"github.com/jusso-dev/bindii/internal/identity"
 	"github.com/jusso-dev/bindii/internal/scoring"
 )
 
@@ -54,7 +53,7 @@ type Client struct {
 // Evt is the event exposed to expressions as `evt`. Only these fields are
 // reachable; unknown fields fail compilation.
 type Evt struct {
-	host string // Client.IP, or its /64: see identity.HostName
+	host string // Client.IP, or its /64: see scoring.Event.HostName
 
 	Time           int64 // unix seconds
 	TimeMs         int64 // unix milliseconds
@@ -378,7 +377,7 @@ func FromEvent(ev *scoring.Event, score float64) Evt {
 		},
 	}
 	if c.IP.IsValid() {
-		e.Client.IP, e.host = c.IP.String(), identity.HostName(c.IP)
+		e.Client.IP, e.host = c.IP.String(), ev.HostName()
 	}
 	if c.Prefix.IsValid() {
 		e.Client.Prefix = c.Prefix.String()

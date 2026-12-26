@@ -258,8 +258,9 @@ type group struct {
 	seq         []seqLevel    // a sequence's steps
 	latest      int64         // the latest event of a sequence, in nanoseconds
 	from        []source      // see Match.From; at most maxSources, latest last
-	addr        netip.Addr    // where what counted came from, if the group is a host
-	moves       bool          // the host has used more than that one address
+	addr        netip.Addr    // where what counted last came from, if the group is a host
+	addrAt      time.Time     // when that was
+	moved       time.Time     // when that was last another one than before
 	held        netip.Prefix  // what the last decision on the host was for
 	counted     time.Time     // when the last value with its full weight came
 	countedTook time.Duration // until that was answered
@@ -335,13 +336,21 @@ func (s *Scenario) horizon() time.Duration {
 	return time.Duration(s.Window)
 }
 
+// memory is how long it matters that a host has used another address: while what
+// came from there counts, and while a decision on that may hold it.
+func (s *Scenario) memory() time.Duration {
+	return max(s.horizon(), time.Duration(s.Decision.Duration), time.Duration(s.ReentryGuard))
+}
+
 // took records that an event from an address counted.
 func (g *group) took(s *Scenario, e *Evt, a netip.Addr, now time.Time, weight int) {
 	if !a.IsValid() {
 		return
 	}
-	g.moves = g.moves || g.addr.IsValid() && g.addr != a
-	g.addr = a
+	if g.addr.IsValid() && g.addr != a && now.Sub(g.addrAt) <= s.memory() {
+		g.moved = now
+	}
+	g.addr, g.addrAt = a, now
 	if s.Others() == "" {
 		return
 	}
@@ -843,9 +852,9 @@ func (st *scenState) fire(s *Scenario, g *group, ev *scoring.Event, groupVal str
 			return Match{}, false
 		}
 	}
-	at := g.host(ev.Client.IP)
+	at := g.host(s, ev.Client.IP, now)
 	if s.perHost() {
-		fresh = g.held.IsValid() && !g.held.Contains(at.Addr())
+		fresh = g.held.IsValid() && (g.held.Bits() > at.Bits() || !g.held.Contains(at.Addr()))
 	}
 	if guard := time.Duration(s.ReentryGuard); guard > 0 && !g.lastFire.IsZero() && now.Sub(g.lastFire) < guard && !fresh {
 		return Match{}, false
@@ -872,9 +881,9 @@ func (st *scenState) fire(s *Scenario, g *group, ev *scoring.Event, groupVal str
 // host returns the addresses that a decision on a host has to be for. An IPv6
 // host has a /64. If it has used one address only, that is enough, because in
 // some networks others have the rest.
-func (g *group) host(a netip.Addr) netip.Prefix {
+func (g *group) host(s *Scenario, a netip.Addr, now time.Time) netip.Prefix {
 	a = a.Unmap()
-	if g.moves {
+	if !g.moved.IsZero() && now.Sub(g.moved) <= s.memory() {
 		return identity.HostNet(a)
 	}
 	return netip.PrefixFrom(a, a.BitLen())
