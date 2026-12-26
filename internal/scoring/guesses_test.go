@@ -29,7 +29,13 @@ func TestGuesses(t *testing.T) {
 		}},
 		"typing": {"POST", "/signup/check", asForm, 200, false, []sent{
 			{"email=a@example.com&password=kett", false}, {"email=a@example.com&password=kettl", false}, {"email=a@example.com&password=kettle", false},
-			{"email=a@example.com&password=kettle12", false}, {"email=a@example.com&password=teapot", true},
+			{"email=a@example.com&password=kettle12", false}, {"email=b@example.com&password=kettle12", true}, {"email=a@example.com&password=teapot", true},
+		}},
+		"a password that begins like that of somebody else": {"POST", "/login", asForm, 200, false, []sent{
+			{"user=ann&password=kett", false}, {"user=ben&password=kettle", false}, {"user=ben&password=saucer", true},
+		}},
+		"the user after the password": {"POST", "/api/login", "application/json", 200, false, []sent{
+			{`{"password":"kettle","user":"cook","at":"noon"}`, false}, {`{"password":"teapot","user":"cook","at":"one"}`, true},
 		}},
 		"a terminal": {"POST", "/clock", asForm, 302, false, []sent{{"pin=4711", false}, {"pin=4712", false}, {"pin=4713", false}}},
 		"a list that is searched, with a filled-in box to sign in": {"POST", "/users.aspx", asForm, 200, false, []sent{
@@ -130,6 +136,18 @@ func TestSearchGuess(t *testing.T) {
 		a, b := event("kettle", 1), event("teapot", 2)
 		if got := a.Guess() != 0 && a.PayloadID().Change(b.PayloadID()) == Different; got != c.want {
 			t.Errorf("%s: seen %t", name, got)
+		}
+		if c.cut && !c.want && a.PayloadID().Change(b.PayloadID()) != Same {
+			t.Errorf("%s: the same request differs", name)
+		}
+	}
+	// What is on a card has three digits, but the pin of a connector has fewer
+	// than a code.
+	for body, want := range map[string]bool{`{"cvv":"123"}`: true, `{"pin":17}`: false, `{"pin":471}`: false, `{"pin":4711}`: true} {
+		ev := &Event{Method: "POST", ContentType: "application/json"}
+		ev.SetText("/pay", "", []byte(body))
+		if ev.SetStatus(402); (ev.Guess() != 0) != want {
+			t.Errorf("%s: guess %t", body, !want)
 		}
 	}
 }

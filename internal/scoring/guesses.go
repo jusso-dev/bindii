@@ -136,7 +136,8 @@ func (r *credentialReader) credentials() (c credentials) {
 // cut reports that the request was longer than what is known of it. Nobody has
 // to send so much to sign in, so each is a guess of its own.
 func (ev *Event) SearchGuess(rawQuery string, body []byte, cut bool) {
-	if ev.guess() != 0 || !ev.judged() && !(ev.isForm() && ev.Status >= 200 && ev.Status <= 303) {
+	mayBeRefused := ev.judged() || ev.isForm() && ev.Status >= 200 && ev.Status <= 303
+	if ev.guess() != 0 || !mayBeRefused {
 		return
 	}
 	for _, text := range []string{rawQuery, string(body)} {
