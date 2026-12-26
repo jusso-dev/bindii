@@ -74,6 +74,7 @@ type Bucket struct {
 	NotFound uint32
 	Rejected uint32 // see Event.Rejected
 	Decoy    uint32
+	Loaded   uint32 // see Event.loaded
 }
 
 // recent is a compact record of a recent request for sequence detectors.
@@ -286,11 +287,12 @@ type Window struct {
 	notFound  distinctWindow // distinct paths that returned 404
 	made      distinctWindow // see Event.Created
 
-	gaps    [gapRing]int64 // inter-arrival nanos
-	gapAt   [gapRing]int64 // when each gap ended
-	gapN    int
-	recent  [recentRing]recent
-	recentN int
+	gaps     [gapRing]int64 // inter-arrival nanos, but of what pages load
+	gapAt    [gapRing]int64 // when each gap ended
+	gapN     int
+	lastStep int64 // when the last of those requests came
+	recent   [recentRing]recent
+	recentN  int
 
 	// Rolling detector state (short window semantics via decay).
 	retryLoops     float64 // probe-mutate-retry transitions
@@ -314,6 +316,7 @@ type Summary struct {
 	ShortNotFound  int
 	ShortRejected  int
 	ShortDecoy     int
+	ShortLoaded    int // assets that are there, see Event.loaded
 	LongRequests   int // last 30 min
 	LongErrors     int
 	DistinctPaths  int
@@ -394,10 +397,14 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, several bool) 
 	// Events can arrive slightly out of order (concurrent responses
 	// complete in any order). Time never moves backwards for a window: a
 	// late event is folded in without rewinding LastSeen or adding a gap.
-	if w.LastSeen != 0 && now > w.LastSeen {
-		w.gaps[w.gapN%gapRing] = now - w.LastSeen
-		w.gapAt[w.gapN%gapRing] = now
-		w.gapN++
+	loaded := ev.loaded()
+	if !loaded && now > w.lastStep {
+		if w.lastStep != 0 {
+			w.gaps[w.gapN%gapRing] = now - w.lastStep
+			w.gapAt[w.gapN%gapRing] = now
+			w.gapN++
+		}
+		w.lastStep = now
 	}
 	if now > w.LastSeen {
 		w.LastSeen = now
@@ -421,6 +428,9 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, several bool) 
 		if rejected {
 			b.Rejected++
 		}
+		if loaded {
+			b.Loaded++
+		}
 		if ev.Decoy {
 			b.Decoy++
 		}
@@ -428,9 +438,6 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, several bool) 
 
 	gen := shortGen(now)
 	ph := maphash.String(seed, ev.Method+" "+ev.Path)
-	// A page loads hundreds of scripts and pictures. Those that are there are no
-	// sign of anything.
-	loaded := ev.IsAsset && !ev.Decoy && !ev.ByBindii && (ev.Status >= 200 && ev.Status < 300 || ev.Status == 304)
 	if !loaded {
 		w.paths.add(ph, gen)
 	}
@@ -573,6 +580,7 @@ func (w *Window) summary(k Key, now int64) Summary {
 			s.ShortNotFound += int(b.NotFound)
 			s.ShortRejected += int(b.Rejected)
 			s.ShortDecoy += int(b.Decoy)
+			s.ShortLoaded += int(b.Loaded)
 		}
 	}
 	mn := now / int64(time.Minute)

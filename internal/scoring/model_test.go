@@ -109,11 +109,15 @@ func (w *plainWindow) check(s *Summary, now int64) string {
 	rejected := func(ev *Event) bool {
 		return !ev.ByBindii && (ev.Status == 404 || ev.Status == 500 || ev.Status == 401 && ev.Path == "/login")
 	}
+	loaded := func(ev *Event) bool { // by a page
+		return ev.IsAsset && !ev.Decoy && !ev.ByBindii && (ev.Status == 200 || ev.Status == 304)
+	}
 	same("ShortRequests", s.ShortRequests, count(time.Second, 60, status(0, 999)))
 	same("ShortErrors", s.ShortErrors, count(time.Second, 60, status(400, 999)))
 	same("ShortNotFound", s.ShortNotFound, count(time.Second, 60, status(404, 404)))
 	same("ShortRejected", s.ShortRejected, count(time.Second, 60, rejected))
 	same("ShortDecoy", s.ShortDecoy, count(time.Second, 60, func(ev *Event) bool { return ev.Decoy }))
+	same("ShortLoaded", s.ShortLoaded, count(time.Second, 60, loaded))
 	same("LongRequests", s.LongRequests, count(time.Minute, 30, status(0, 999)))
 	same("LongErrors", s.LongErrors, count(time.Minute, 30, status(400, 999)))
 
@@ -141,9 +145,6 @@ func (w *plainWindow) check(s *Summary, now int64) string {
 		}
 	}
 	userAgent := func(ev *Event) string { return ev.Client.UserAgent }
-	loaded := func(ev *Event) bool { // by a page
-		return ev.IsAsset && !ev.Decoy && !ev.ByBindii && (ev.Status == 200 || ev.Status == 304)
-	}
 	distinct("DistinctPaths", s.DistinctPaths, func(ev *Event) []string {
 		if loaded(ev) {
 			return nil
@@ -263,12 +264,13 @@ func (w *plainWindow) check(s *Summary, now int64) string {
 	}))
 
 	var gaps []time.Duration
-	for i, last := 1, w.at[0]; i < len(w.at); i++ {
-		if w.at[i] > last {
-			if now-w.at[i] <= int64(time.Minute) {
-				gaps = append(gaps, time.Duration(w.at[i]-last))
+	step := int64(0) // when the last request came that is not one of a page's many
+	for i := range w.at {
+		if w.at[i] > step && !loaded(&w.evs[i]) {
+			if step != 0 && now-w.at[i] <= int64(time.Minute) {
+				gaps = append(gaps, time.Duration(w.at[i]-step))
 			}
-			last = w.at[i]
+			step = w.at[i]
 		}
 	}
 	same("Gaps", fmt.Sprint(s.Gaps), fmt.Sprint(gaps[max(0, len(gaps)-gapRing):]))

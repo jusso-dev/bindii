@@ -128,7 +128,8 @@ func Enumeration(s *Summary, _ *Event) (float64, string) {
 }
 
 // MachineCadence scores machine-speed inter-arrival: a low median gap with
-// low variance, or a sustained high rate. For browser-like clients it also
+// low variance, or a sustained high rate, apart from the scripts and pictures
+// that pages load. For browser-like clients it also
 // scores HTML page requests with no following asset requests.
 func MachineCadence(s *Summary, ev *Event) (float64, string) {
 	if len(s.Gaps) < 15 {
@@ -150,7 +151,7 @@ func MachineCadence(s *Summary, ev *Event) (float64, string) {
 	if median < float64(150*time.Millisecond) {
 		regular = ramp(float64(150*time.Millisecond)-median, 0, float64(140*time.Millisecond)) * ramp(0.6-cv, 0, 0.5)
 	}
-	rate := ramp(float64(s.ShortRequests), 120, 600) // requests per minute
+	rate := ramp(float64(s.ShortRequests-s.ShortLoaded), 120, 600) // requests per minute
 	score := math.Max(regular, rate)
 
 	// Browser-like clients that fetch many pages but never their assets.
@@ -170,7 +171,7 @@ func MachineCadence(s *Summary, ev *Event) (float64, string) {
 	if score == 0 {
 		return 0, ""
 	}
-	return score, fmt.Sprintf("median gap %s, cv %.2f, %d requests/min", time.Duration(median).Round(time.Millisecond), cv, s.ShortRequests)
+	return score, fmt.Sprintf("median gap %s, cv %.2f, %d requests/min", time.Duration(median).Round(time.Millisecond), cv, s.ShortRequests-s.ShortLoaded)
 }
 
 func meanStd(xs []float64) (float64, float64) {

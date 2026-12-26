@@ -105,6 +105,12 @@ func (ev *Event) basicRefused() bool {
 	return ev.Status == 401 && ev.basic != 0 && !ev.passwordField && !signIn.MatchString(ev.Path)
 }
 
+// loaded reports an asset that is there. A page loads hundreds of scripts and
+// pictures at once, and that is no sign of anything.
+func (ev *Event) loaded() bool {
+	return ev.IsAsset && !ev.Decoy && !ev.ByBindii && (ev.Status >= 200 && ev.Status < 300 || ev.Status == 304)
+}
+
 // Together reports whether the request came before an earlier one, of which the
 // time and the duration are given, was answered, and within limit of it. Then it
 // cannot be a reaction to the answer: a page sends a dozen requests before it

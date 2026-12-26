@@ -59,7 +59,7 @@ Each detector is a pure function of the key's summary and the current event, ret
 | `payload_mutation` | 20 | Many distinct payloads per endpoint relative to request count, combined with volume. It scores in full if the application rejects a fifth of the requests or more, and a fifth of that if it accepts them all, as when someone saves, records or uploads things |
 | `error_feedback` | 20 | A high share of rejected requests combined with changes in encoding, method or content type after rejected requests for the same resource. A changed method or content type counts only if it is rejected too, since many clients look whether a file is there before they create it |
 | `enumeration` | 20 | Many distinct normalised paths or query keys, sequential id walks (`/orders/1000`, `/orders/1001`, ...) and bursts of distinct 404s. Scripts, pictures and other assets that are there (2xx, 304) do not count, because a large application loads hundreds of them. The more of its requests create something (201, or an accepted `PUT`), the less it counts, down to nothing from a quarter on: whoever copies files asks for many names |
-| `machine_cadence` | 15 | Median inter-arrival under 150 ms with low variation, or a sustained high rate; for browser-like clients, many page loads with no asset requests |
+| `machine_cadence` | 15 | Median inter-arrival under 150 ms with low variation, or a sustained high rate, apart from scripts, pictures and other assets that are there; for browser-like clients, many page loads with no asset requests |
 | `decoy_hit` | 60 | Requests to decoy routes |
 | `cross_ip` | 0.5 (share) | A correlation key seen from several IPs lends half of its own score, scaled by how many IPs, to each request using it, unless the key is `common` |
 

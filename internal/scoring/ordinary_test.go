@@ -352,3 +352,52 @@ func TestErrorsElsewhereDoNotCountAgainstADashboard(t *testing.T) {
 		t.Errorf("scores %.1f: %+v", peak.Score, peak.Reasons)
 	}
 }
+
+// Whoever edits a site opens a page every quarter of a minute, and each loads a
+// hundred and fifty scripts within a second, from the cache or not. A program
+// that asks for as many pages is as fast as before, whatever it loads between.
+func TestWorkingInALargeApplicationScoresNothing(t *testing.T) {
+	c := client("198.51.100.81", "browser")
+	c.UserAgent = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0"
+	script := func(i, status int) Event {
+		ev := req(c, "GET", fmt.Sprintf("/js/%s-%s.js", string(rune('a'+i%26)), strings.Repeat("x", 1+i/26)), "", "", status)
+		ev.Took, ev.AcceptsHTML = 20*time.Millisecond, false
+		return ev
+	}
+	s := newSim(t)
+	var peak Result
+	step := func(ev Event, gap time.Duration) Result {
+		res := s.step(ev, gap)
+		if res.Score > peak.Score {
+			peak = Result{Score: res.Score, Reasons: slices.Clone(res.Reasons)}
+		}
+		return res
+	}
+	for page := range 16 {
+		step(req(c, "GET", "/admin/"+strings.Repeat("p", page%6+1), "", "", 200), 12*time.Second)
+		for i := range 150 {
+			step(script(i, []int{200, 304}[page%2]), time.Duration(i%7)*time.Millisecond)
+		}
+		for i := range 6 {
+			ev := req(c, "GET", "/api/"+strings.Repeat("a", i+1), "", "", 200)
+			ev.AcceptsHTML = false
+			step(ev, 5*time.Millisecond)
+		}
+	}
+	if peak.Score >= 5 {
+		t.Errorf("an editor scores %.1f: %+v", peak.Score, peak.Reasons)
+	}
+
+	for _, between := range []int{0, 3} {
+		s, peak = newSim(t), Result{}
+		for i := range 300 {
+			step(req(c, "GET", "/items/1", "", "", 200), 40*time.Millisecond)
+			for j := range between {
+				step(script(i*between+j, 200), time.Duration(1+i%13)*time.Millisecond)
+			}
+		}
+		if !slices.ContainsFunc(peak.Reasons, func(r Reason) bool { return r.Detector == DetMachineCadence && r.Contribution > 6 }) {
+			t.Errorf("a program that loads %d pictures between two requests scores %+v", between, peak.Reasons)
+		}
+	}
+}
