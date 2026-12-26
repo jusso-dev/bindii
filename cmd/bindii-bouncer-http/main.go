@@ -33,7 +33,7 @@ func run(args []string) int {
 	actions := fs.String("actions", "block", "decision actions to deny (comma-separated: block, tarpit, challenge)")
 	failClosed := fs.Bool("fail-closed", false, "deny every request when the Decision API has been unreachable for three resync intervals (default: keep the last known decisions)")
 	showVersion := fs.Bool("version", false, "print the version")
-	if err := fs.Parse(args); err != nil {
+	if err := bouncer.Parse(fs, args); err != nil {
 		return 2
 	}
 	if *showVersion {
@@ -58,11 +58,10 @@ func run(args []string) int {
 		}
 		nets = append(nets, p)
 	}
-	var acts []string
-	for _, a := range strings.Split(*actions, ",") {
-		if a = strings.TrimSpace(a); a != "" {
-			acts = append(acts, a)
-		}
+	acts, err := bouncer.ParseActions(*actions)
+	if err != nil {
+		log.Error("invalid --actions", "error", err.Error())
+		return 2
 	}
 	m := client.NewMatcher(acts...)
 	cl, err := c.NewClient("bindii-bouncer-http/"+version, []string{"ip", "cidr"}, m, log)

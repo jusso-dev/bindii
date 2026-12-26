@@ -27,7 +27,7 @@ func run(args []string) int {
 	uninstall := fs.Bool("uninstall", false, "remove the bouncer's table (or ipsets and chain) and exit")
 	keep := fs.Bool("keep-on-exit", true, "leave blocked addresses in place on exit (they expire by timeout); false removes the table")
 	showVersion := fs.Bool("version", false, "print the version")
-	if err := fs.Parse(args); err != nil {
+	if err := bouncer.Parse(fs, args); err != nil {
 		return 2
 	}
 	if *showVersion {

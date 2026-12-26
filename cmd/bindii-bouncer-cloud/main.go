@@ -108,7 +108,7 @@ func runCloudflare(args []string) int {
 	limit := fs.Int("limit", 10000, "list item capacity for your plan")
 	comment := fs.String("comment", "bindii", "comment marking items Bindii manages (others are never touched)")
 	base := fs.String("api-base", "https://api.cloudflare.com/client/v4", "Cloudflare API base URL")
-	if err := fs.Parse(args); err != nil {
+	if err := bouncer.Parse(fs, args); err != nil {
 		return 2
 	}
 	if *account == "" || *list == "" {
@@ -132,7 +132,7 @@ func runAWS(args []string) int {
 	v4 := fs.String("ipv4-set", "", "IPv4 IP set as name:id")
 	v6 := fs.String("ipv6-set", "", "IPv6 IP set as name:id (optional)")
 	endpoint := fs.String("endpoint", "", "WAFv2 endpoint (default https://wafv2.<region>.amazonaws.com)")
-	if err := fs.Parse(args); err != nil {
+	if err := bouncer.Parse(fs, args); err != nil {
 		return 2
 	}
 	if *region == "" || *v4 == "" {

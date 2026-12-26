@@ -44,6 +44,38 @@ func (c *Common) Register(fs *flag.FlagSet, name string) {
 	fs.StringVar(&c.LogFormat, "log-format", "json", "json or text")
 }
 
+// Parse parses the arguments and refuses what is left over. The parser stops at
+// the first word that is no flag, and would ignore all flags after it.
+func Parse(fs *flag.FlagSet, args []string) error {
+	if err := fs.Parse(args); err != nil {
+		return err // reported by the flag set
+	}
+	if fs.NArg() > 0 {
+		err := fmt.Errorf("unexpected argument %q: this and all that follows it would be ignored", fs.Arg(0))
+		fmt.Fprintln(fs.Output(), err)
+		return err
+	}
+	return nil
+}
+
+// ParseActions reads a comma-separated list of decision actions. A misspelt one
+// would never match, and the bouncer would let everyone through.
+func ParseActions(list string) (actions []string, err error) {
+	for a := range strings.SplitSeq(list, ",") {
+		switch a = strings.TrimSpace(a); a {
+		case "":
+		case "block", "tarpit", "challenge":
+			actions = append(actions, a)
+		default:
+			return nil, fmt.Errorf("unknown action %q: use block, tarpit or challenge", a)
+		}
+	}
+	if len(actions) == 0 {
+		return nil, errors.New("no action to enforce: use block, tarpit or challenge")
+	}
+	return actions, nil
+}
+
 func envOr(k, def string) string {
 	if v := os.Getenv(k); v != "" {
 		return v
