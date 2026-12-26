@@ -40,9 +40,9 @@ type Match struct {
 	// all that had any part in it.
 	Others     string
 	From, Took []netip.Addr
-	// Embedded reports that pages of other sites made a browser send this. A
-	// decision by address is for such requests only, then.
-	Embedded bool
+	// Part, if set, says that a decision by address is only for some of its
+	// requests: see identity.Client.Part.
+	Part string
 }
 
 // EngineOptions configure an Engine.
@@ -604,6 +604,11 @@ func (st *scenState) process(s *Scenario, ev *scoring.Event, in input) (Match, b
 	if groupVal == "" {
 		return Match{}, false
 	}
+	if s.perHost() && !ev.Client.Embedded {
+		if p := part(s, ev); p != "" {
+			groupVal += "|" + p // reentry_guard is not to cover up what the client does itself
+		}
+	}
 	fired := false
 	switch s.Type {
 	case TypeSequence:
@@ -895,6 +900,16 @@ func (g *group) host(s *Scenario, a netip.Addr, now time.Time) netip.Prefix {
 	return netip.PrefixFrom(a, a.BitLen())
 }
 
+// part returns which part of a host's requests a match is for. What pages of other
+// sites make a browser send counts apart anyway. A picture on a page of this one is
+// a request like others, except where a single one is enough for a decision.
+func part(s *Scenario, ev *scoring.Event) string {
+	if ev.Client.Embedded || s.Type == TypeTrigger {
+		return ev.Client.Part()
+	}
+	return ""
+}
+
 func (st *scenState) match(s *Scenario, ev *scoring.Event, groupVal string, now time.Time) Match {
 	var val string
 	c := ev.Client
@@ -918,7 +933,7 @@ func (st *scenState) match(s *Scenario, ev *scoring.Event, groupVal string, now 
 	}
 	m := Match{Scenario: s.Name, Key: scoring.Key{Kind: s.scope, Val: val}, Group: groupVal, Action: s.action,
 		Duration: time.Duration(s.Decision.Duration), Labels: labels, Time: now, Origin: s.Origin, Source: s.Source,
-		ASN: ev.Client.ASN, JA4: ev.Client.JA4, Path: ev.Path, Embedded: ev.Client.Embedded}
+		ASN: ev.Client.ASN, JA4: ev.Client.JA4, Path: ev.Path, Part: part(s, ev)}
 	if ev.Client.IP.IsValid() {
 		m.ClientIP = ev.Client.IP.String()
 	}

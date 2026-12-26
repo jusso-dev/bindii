@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"net/netip"
+	"slices"
 	"time"
 
 	"github.com/jusso-dev/bindii/internal/decision"
@@ -136,10 +137,22 @@ func recordOf(d decision.Decision) DecisionRecord {
 		Origin: d.Origin, Expires: d.ExpiresAt, Shadow: d.Shadow, EnforceInShadow: d.EnforceInShadow}
 }
 
-// embeddedKey is in place of the correlation key where pages of other sites have
-// made a browser send a request. What follows from it is for such requests at
-// the address only.
-var embeddedKey = scoring.Key{Kind: scoring.KeyCorrelation, Val: identity.Embedded}
+// partKey is in place of the correlation key where a decision is only for some
+// of the requests of an address: see identity.Client.Part.
+func partKey(part string) scoring.Key {
+	return scoring.Key{Kind: scoring.KeyCorrelation, Val: part}
+}
+
+// partOf returns the partKey among the keys, if there is one.
+func partOf(keys []scoring.Key) (scoring.Key, bool) {
+	i := slices.IndexFunc(keys, func(k scoring.Key) bool {
+		return k == partKey(identity.Embedded) || k == partKey(identity.Pictures)
+	})
+	if i < 0 {
+		return scoring.Key{}, false
+	}
+	return keys[i], true
+}
 
 // ClientKeys returns the decision keys for a client: IP, correlation key,
 // session and prefix.
@@ -149,8 +162,8 @@ func ClientKeys(c identity.Client, session string) []scoring.Key {
 		keys = append(keys, scoring.Key{Kind: scoring.KeyIP, Val: c.IP.String()})
 	}
 	switch {
-	case c.Embedded:
-		keys = append(keys, embeddedKey)
+	case c.Part() != "":
+		keys = append(keys, partKey(c.Part()))
 	case c.CorrelationKey != "" && !c.CommonKey:
 		keys = append(keys, scoring.Key{Kind: scoring.KeyCorrelation, Val: c.CorrelationKey})
 	}

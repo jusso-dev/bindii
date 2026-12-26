@@ -108,6 +108,7 @@ func (r *Resolver) Resolve(req *http.Request) Client {
 	}
 	c.UserAgent = truncate(req.Header.Get("User-Agent"), MaxUserAgent)
 	c.Embedded = embedded(req.Header)
+	c.Picture = !c.Embedded && picture(req.Header)
 
 	if r.enricher != nil {
 		n := r.enricher.Lookup(c.IP)

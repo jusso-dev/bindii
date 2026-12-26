@@ -440,7 +440,7 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, several bool) 
 		if ev.ByBindii {
 			b.Held++
 		}
-		if ev.Decoy {
+		if ev.Decoy && !ev.Client.Picture { // somebody else may have put it on the page
 			b.Decoy++
 		}
 	}
@@ -472,7 +472,7 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, several bool) 
 		b := identity.HostNet(ev.Client.IP).Addr().As16() // an IPv6 host has a /64
 		h := maphash.Bytes(seed, b[:])
 		w.ips.add(h, gen)
-		if several && (rejected || ev.Decoy) {
+		if several && (rejected || ev.Decoy && !ev.Client.Picture) {
 			w.badIPs.add(h, gen)
 		}
 	}

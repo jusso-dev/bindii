@@ -27,7 +27,9 @@ func embeddingServer(t *testing.T) (srv *Server, send func(ip, path string, vers
 		http.NotFound(w, r)
 	}))
 	t.Cleanup(up.Close)
-	srv, _ = startServer(t, scoringConfig(t, up.URL, config.ModeEnforce))
+	cfg := scoringConfig(t, up.URL, config.ModeEnforce)
+	cfg.Server.TrustedProxies = []string{"127.0.0.1"}
+	srv, _ = startServer(t, cfg)
 	c := &http.Client{Timeout: 300 * time.Millisecond, Transport: &http.Transport{DisableKeepAlives: true}}
 	return srv, func(ip, path string, version int, fetch ...string) (string, error) {
 		req, _ := http.NewRequest(http.MethodGet, "http://"+srv.Addrs()[0].String()+path, nil)
@@ -58,7 +60,10 @@ func TestPagesOfOthersDoNotGetTheirVisitorsHeld(t *testing.T) {
 		for _, ip := range []string{fmt.Sprintf("203.0.113.%d", 10+i), fmt.Sprintf("2001:470:1:%d::1", 10+i)} {
 			_, _ = send(ip, "/.env", 142, how...)
 			_, _ = send(ip, "/.git/config", 142, how...)
-			held := func() bool { b, err := send(ip, "/shop/logo.png", 142, picture...); return err != nil || b != "kettles" }
+			held := func() bool {
+				b, err := send(ip, "/shop/logo.png", 142, picture...)
+				return err != nil || b != "kettles"
+			}
 			waitFor(t, held) // what they are made to send
 			for _, own := range [][]string{{"none", "navigate", "document", "?1"}, {"same-origin", "cors", "empty"}, {"cross-site", "navigate", "document", "?1"}, nil} {
 				if b, err := send(ip, "/shop", 142, own...); b != "kettles" {
@@ -72,6 +77,41 @@ func TestPagesOfOthersDoNotGetTheirVisitorsHeld(t *testing.T) {
 	for _, d := range srv.Deception().DecisionStore().Find(decision.Filter{IncludeShadow: true}, func(d decision.Decision) bool { return d.Scope != decision.ScopeClient }, 10) {
 		t.Errorf("a decision for more than that: %+v", d)
 	}
+}
+
+// Where people write something for others, in a forum, an issue or a mail, they
+// can put a picture there. Whoever reads it must not lose the site for that, at
+// worst the pictures on it.
+func TestPicturesOfOthersDoNotGetReadersHeld(t *testing.T) {
+	picture := []string{"same-origin", "no-cors", "image"}
+	for name, paths := range map[string][]string{"decoys": {"/.env", "/.git/config"}, "a secret file": {"/.ssh/id_rsa"}} {
+		_, send := embeddingServer(t)
+		for v, ip := range []string{"203.0.113.30", "2001:470:1:30::1"} {
+			version := 142 + v // or the one would be asked to pass a challenge for the other
+			for _, path := range paths {
+				_, _ = send(ip, path, version, picture...)
+			}
+			waitFor(t, func() bool {
+				b, err := send(ip, "/shop/logo.png", version, picture...)
+				return err != nil || b != "kettles"
+			})
+			for _, own := range [][]string{{"none", "navigate", "document", "?1"}, {"same-origin", "cors", "empty"}, {"same-origin", "no-cors", "script"}, nil} {
+				if b, err := send(ip, "/shop", version, own...); b != "kettles" {
+					t.Errorf("%s: %s as %v gets %.60q %v", name, ip, own, b, err)
+				}
+			}
+			// What the same address does itself counts all the same, and at once.
+			_, _ = send(ip, paths[0], version, "none", "navigate", "document", "?1")
+			waitFor(t, func() bool { b, err := send(ip, "/shop", version); return err != nil || b != "kettles" })
+		}
+	}
+	// Whoever claims to want pictures only is held for that, with any browser.
+	_, send := embeddingServer(t)
+	_, _ = send("203.0.113.31", "/.env", 100, picture...)
+	waitFor(t, func() bool {
+		b, err := send("203.0.113.31", "/shop", 101, "none", "no-cors", "image")
+		return err != nil || b != "kettles"
+	})
 }
 
 // Whoever says that another site is to blame for all it does is held for that.

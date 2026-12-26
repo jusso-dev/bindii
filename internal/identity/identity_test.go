@@ -528,8 +528,22 @@ func TestEmbedded(t *testing.T) {
 		{[]string{"cross-site", "navigate", "document"}, true}, {[]string{"cross-site", "navigate", "iframe", "?1"}, true}, {[]string{"cross-site", "no-cors", "image"}, true},
 		{[]string{"cross-site", "cors", "empty"}, true}, {[]string{"cross-site", "websocket", "websocket"}, true}, {[]string{"cross-site"}, true},
 	} {
-		if got := resolve(c.fetch...); got.Embedded != c.want || (got.CorrelationKey != own) != c.want {
+		if got := resolve(c.fetch...); got.Embedded != c.want || got.Embedded != (got.Part() == Embedded) || (got.CorrelationKey != own) != c.want {
 			t.Errorf("%q: embedded %t, key %s (own %s)", c.fetch, got.Embedded, got.CorrelationKey, own)
+		}
+	}
+	// Pictures on pages of this site are requests like others, but can be told.
+	for _, dest := range []string{"image", "video", "audio", "track"} {
+		if got := resolve("same-origin", "no-cors", dest); got.Part() != Pictures || got.CorrelationKey != own {
+			t.Errorf("%s: %q, key %s", dest, got.Part(), got.CorrelationKey)
+		}
+		if got := resolve("cross-site", "no-cors", dest); got.Part() != Embedded {
+			t.Errorf("%s of another site: %q", dest, got.Part())
+		}
+	}
+	for _, dest := range []string{"", "document", "script", "style", "font", "empty", "iframe"} {
+		if got := resolve("same-origin", "no-cors", dest); got.Part() != "" {
+			t.Errorf("%q: %q", dest, got.Part())
 		}
 	}
 }

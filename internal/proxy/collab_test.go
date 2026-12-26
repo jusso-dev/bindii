@@ -87,7 +87,7 @@ func TestCollabScoreAndScenarioThresholds(t *testing.T) {
 	s.Matched(scenario.Match{Scenario: "bindii/x", Key: scoring.Key{Kind: scoring.KeyPrefix, Val: "2001:470:1:2::/64"}, ClientIP: "2001:470:1:2::9", Action: "block", Time: now})
 	s.Matched(scenario.Match{Scenario: "bindii/x", Key: scoring.Key{Kind: scoring.KeyPrefix, Val: "203.0.113.0/24"}, ClientIP: "203.0.113.8", Action: "block", Time: now})
 	// Pages of other sites made these browsers send it.
-	s.Matched(scenario.Match{Scenario: "bindii/x", Key: scoring.Key{Kind: scoring.KeyIP, Val: "203.0.113.11"}, ClientIP: "203.0.113.11", Embedded: true, Action: "block", Time: now})
+	s.Matched(scenario.Match{Scenario: "bindii/x", Key: scoring.Key{Kind: scoring.KeyIP, Val: "203.0.113.11"}, ClientIP: "203.0.113.11", Part: identity.Embedded, Action: "block", Time: now})
 	e := rc("203.0.113.12", 99)
 	e.Client.Embedded = true
 	s.observe(e)

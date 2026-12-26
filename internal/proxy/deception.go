@@ -502,9 +502,9 @@ func (d *DeceptionService) onHit(h deception.Hit) {
 			from = append(from, a)
 		}
 	}
-	if slices.Contains(h.Keys, embeddedKey) {
+	if part, ok := partOf(h.Keys); ok {
 		for _, a := range from {
-			d.Decisions().Put(DecisionRecord{Key: embeddedKey, Address: a, Action: kind, Reason: string(h.Kind), Scenario: decoyScenario, Origin: "decoy", Expires: exp, Shadow: h.Shadow})
+			d.Decisions().Put(DecisionRecord{Key: part, Address: a, Action: kind, Reason: string(h.Kind), Scenario: decoyScenario, Origin: "decoy", Expires: exp, Shadow: h.Shadow})
 		}
 		return
 	}
@@ -535,10 +535,10 @@ func (d *DeceptionService) onHit(h deception.Hit) {
 	}
 }
 
-// embeddedAt returns the address of a match by address for what pages of other
-// sites made a browser send.
-func embeddedAt(m scenario.Match) (netip.Addr, bool) {
-	if _, host := hostOf(m.Key); !m.Embedded || !host {
+// partAt returns the address of a match by address that is for some of its
+// requests only.
+func partAt(m scenario.Match) (netip.Addr, bool) {
+	if _, host := hostOf(m.Key); m.Part == "" || !host {
 		return netip.Addr{}, false
 	}
 	a, err := netip.ParseAddr(m.ClientIP)
@@ -576,8 +576,8 @@ func (d *DeceptionService) Matched(m scenario.Match) {
 		}
 	}
 	rec := DecisionRecord{Key: m.Key, Action: kind, Reason: reason, Scenario: m.Scenario, Origin: origin, Expires: m.Time.Add(m.Duration)}
-	if at, ok := embeddedAt(m); ok {
-		rec.Key, rec.Address = embeddedKey, at
+	if at, ok := partAt(m); ok {
+		rec.Key, rec.Address = partKey(m.Part), at
 	}
 	shadow := func(at netip.Addr) bool {
 		switch g := d.gate.Load(); {

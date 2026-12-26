@@ -6,7 +6,6 @@ import (
 	"math"
 	"net/netip"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -136,8 +135,8 @@ func (s *CollabService) onHit(h deception.Hit) {
 	default:
 		return
 	}
-	if slices.Contains(h.Keys, embeddedKey) {
-		return // the visitor of another site, who does not know
+	if _, ok := partOf(h.Keys); ok {
+		return // whoever is at that address does not know of it
 	}
 	for _, k := range h.Keys {
 		if k.Kind != scoring.KeyIP {
@@ -184,7 +183,7 @@ func (s *CollabService) Matched(m scenario.Match) {
 	} else if m.Key.Kind != scoring.KeyIP {
 		return
 	}
-	if m.Embedded || m.Action == "" || m.Action == "log" || strings.HasSuffix(m.Scenario, "@staged") {
+	if m.Part != "" || m.Action == "" || m.Action == "log" || strings.HasSuffix(m.Scenario, "@staged") {
 		return
 	}
 	c, ok := s.client(ip, "")

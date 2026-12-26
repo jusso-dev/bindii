@@ -891,8 +891,8 @@ func (s *Store) Match(c identity.Client, session string, now time.Time, skip Ski
 	if len(s.hosts) > 0 && ip.IsValid() && c.CorrelationKey != "" {
 		consider(s.byValue[scopeValue{ScopeClient, ClientValue(ip, c.CorrelationKey)}])
 	}
-	if len(s.hosts) > 0 && ip.IsValid() && c.Embedded {
-		consider(s.byValue[scopeValue{ScopeClient, ClientValue(ip, identity.Embedded)}])
+	if part := c.Part(); part != "" && len(s.hosts) > 0 && ip.IsValid() {
+		consider(s.byValue[scopeValue{ScopeClient, ClientValue(ip, part)}])
 	}
 	if session != "" {
 		consider(s.byValue[scopeValue{ScopeSession, session}])

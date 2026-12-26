@@ -31,11 +31,39 @@ type Client struct {
 	// Embedded reports a request that a page of another site has made the
 	// browser send, without a click. Whoever is behind it does not know.
 	Embedded bool
+	// Picture reports a request for a picture, a sound or a video on a page of this
+	// site. Where people write for others, that can be any address they like.
+	Picture bool
 }
 
-// Embedded stands for the fingerprint in decisions on what pages of other sites
-// make browsers at an address send. It is no correlation key.
-const Embedded = "embedded"
+// In decisions on some of the requests of an address, these stand for the
+// fingerprint: what pages of other sites make browsers send, and the pictures on
+// pages of this one. They are no correlation keys.
+const (
+	Embedded = "embedded"
+	Pictures = "pictures"
+)
+
+// Part returns which of these requests this is one of, or nothing.
+func (c *Client) Part() string {
+	switch {
+	case c.Embedded:
+		return Embedded
+	case c.Picture:
+		return Pictures
+	}
+	return ""
+}
+
+// picture reports what a browser asks for to show a picture or play something. As
+// with embedded, it is no excuse.
+func picture(h http.Header) bool {
+	switch h.Get("Sec-Fetch-Dest") {
+	case "image", "video", "audio", "track":
+		return true
+	}
+	return false
+}
 
 // embedded reports a picture, a script, a frame or a form in the background that
 // belongs to a page of another site, or a page that it has sent the visitor on to
