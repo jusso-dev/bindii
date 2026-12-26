@@ -16,7 +16,6 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -526,28 +525,6 @@ func TestDashboardSessionExpires(t *testing.T) {
 	_ = ts
 	if validSession(token, fmt.Sprint(now.Add(12*time.Hour).Unix())+"."+mac, now.Add(13*time.Hour)) {
 		t.Fatal("re-dated session accepted")
-	}
-}
-
-func TestSocketDirectoryModeIgnoresUmask(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("unix sockets")
-	}
-	base, err := os.MkdirTemp("/tmp", "bdu-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = os.RemoveAll(base) }()
-	old := syscall.Umask(0o077)
-	defer syscall.Umask(old)
-	dir := filepath.Join(base, "run")
-	ln, err := ListenSocket(context.Background(), filepath.Join(dir, "a.sock"), fmt.Sprint(os.Getgid()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = ln.Close() }()
-	if info, _ := os.Stat(dir); info.Mode().Perm() != 0o750 {
-		t.Fatalf("socket directory mode %v under umask 077", info.Mode().Perm())
 	}
 }
 

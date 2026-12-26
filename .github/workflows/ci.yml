@@ -131,12 +131,12 @@ jobs:
           go-version: stable
           check-latest: true
       - name: Build
-        run: go build ./...
+        run: go build ./... && go vet ./...
       - name: Start the programs
         run: go test -count=1 -v ./test/smoke
       - name: Packages
         if: always()
-        run: go test -count=1 ./internal/atomicfile ./internal/config ./internal/decision ./internal/deception ./internal/feeds ./internal/identity ./internal/lifecycle ./internal/observe ./internal/rollout ./internal/scenario ./internal/scoring ./internal/secretfile ./pkg/...
+        run: go test -count=1 ./internal/admin ./internal/atomicfile ./internal/config ./internal/decision ./internal/deception ./internal/feeds ./internal/identity ./internal/lifecycle ./internal/observe ./internal/rollout ./internal/scenario ./internal/scoring ./internal/secretfile ./pkg/...
 
   harness:
     # Short adversarial harness run (ci profile, about two minutes)
