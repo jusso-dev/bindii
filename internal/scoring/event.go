@@ -76,6 +76,7 @@ type Event struct {
 	cameFrom           uint64 // a hash of the page that the Referer field names
 	key                uint64 // a hash of an API key in the header
 	queryKey           uint64 // the same for the query
+	boundary           string // between the parts of a form
 	passed             bool   // the password may have been refused all the same, see mayHaveRefused
 	formAgain          bool   // a form was answered with a page, see SetAnswer
 	sentBack           bool   // or by sending the visitor back to it
@@ -106,7 +107,7 @@ func (ev *Event) SetBasicAuth(user, password string) {
 // SetHeaders makes what may be an attack in the header fields and cookies part of
 // the payload. Call it before SetText.
 func (ev *Event) SetHeaders(header http.Header) {
-	ev.tricks, ev.key, ev.cameFrom = HeaderTricks(header), headerKey(header), 0
+	ev.tricks, ev.key, ev.cameFrom, ev.boundary = HeaderTricks(header), headerKey(header), 0, boundaryOf(header)
 	if from := header.Get("Referer"); from != "" {
 		if u, err := url.Parse(from[:min(len(from), maxPathText)]); err == nil {
 			ev.cameFrom = page(u)
@@ -375,7 +376,7 @@ func (ev *Event) SetText(rawPath, rawQuery string, body []byte) {
 		}
 	}
 	object := newObjectID(ev.Path, ev.RawPath)
-	ev.PayloadSig, ev.PayloadHash, ev.credentials = payload(ev.Path, pathParams(rawPath), rawQuery, body, ev.basic, ev.ContentType, &object)
+	ev.PayloadSig, ev.PayloadHash, ev.credentials = payload(ev.Path, pathParams(rawPath), rawQuery, body, ev.basic, ev.ContentType, ev.boundary, &object)
 	ev.Object = object.sum()
 	ev.numbers = numbers(ev.RawPath, rawQuery, body, ev.ContentType) ^ ev.tricks
 	ev.PayloadHash ^= ev.tricks

@@ -21,6 +21,7 @@ type credentials struct {
 	// cuts are hashes of the password without its last letter, without the last
 	// two and so on: a page may send a password while somebody types it.
 	cuts [12]uint16
+	rest uint32 // of all that is not secret in the request
 }
 
 // maxUsers is how many fields for a user name are looked at.
@@ -45,20 +46,20 @@ type Guesses struct {
 }
 
 type typedPassword struct {
-	users, password uint32
-	cuts            [12]uint16
-	shorter         bool // it was made shorter, or sent before
+	others, password uint32 // others is of all else in the request
+	cuts             [12]uint16
+	shorter          bool // it was made shorter, or sent before
 }
 
 // goesOn reports whether somebody goes on typing a password, or takes letters
 // back, and remembers the state. Whoever does the former after the latter has
 // another one. Otherwise the start of a list of guesses, before each of them,
-// would do.
-func (t *typedPassword) goesOn(users uint32, c credentials, known bool) bool {
-	last := *t
-	*t = typedPassword{users: users, password: c.password, cuts: c.cuts, shorter: known || last.password == c.password}
+// would do. Nothing else in the request changes meanwhile.
+func (t *typedPassword) goesOn(ev *Event, known bool) bool {
+	last, c := *t, ev.credentials
+	*t = typedPassword{others: hash32(fmt.Sprint(c.rest, ev.tricks)), password: c.password, cuts: c.cuts, shorter: known || last.password == c.password}
 	switch {
-	case last.password == 0 || last.users != users:
+	case last.password == 0 || last.others != t.others:
 		return false
 	case slices.Contains(last.cuts[:], uint16(c.password)): // #nosec G115 -- a part of a hash
 		t.shorter = true
@@ -74,7 +75,7 @@ func (g *Guesses) Typing(ev *Event) bool {
 	if ev.Status != 400 && ev.Status != 422 || ev.ByBindii || ev.credentials.password == 0 {
 		return false
 	}
-	return g.checked.goesOn(hash32(fmt.Sprint(ev.credentials.users)), ev.credentials, false)
+	return g.checked.goesOn(ev, false)
 }
 
 // Verdict is what a password looks like that was not refused with an error.
@@ -132,7 +133,7 @@ func (g *Guesses) Note(ev *Event) Verdict {
 		added[i] = user
 		longer = longer || latest != 0 && latest != g.typed.password && slices.Contains(c.cuts[:], uint16(latest)) // #nosec G115 -- a part of a hash
 	}
-	typing := g.typed.goesOn(all, c, known)
+	typing := g.typed.goesOn(ev, known)
 	for _, user := range added {
 		if user != 0 {
 			g.latest[g.n%len(g.latest)] = struct{ user, users, password uint32 }{user, all, c.password}
@@ -254,7 +255,7 @@ func (r *credentialReader) kindOf(name string) fieldKind {
 func (r *credentialReader) credentials() (c credentials) {
 	secrets := slices.Clone(r.passwords)
 	for _, code := range r.codeValues {
-		if canBeGuessed(code) {
+		if code = plainCode(code); len(code) <= longestCode || isInt(string(code)) {
 			secrets = append(secrets, code)
 		}
 	}
@@ -300,14 +301,38 @@ func (r *credentialReader) credentials() (c credentials) {
 	return c
 }
 
-// longestCode is more than any code has that somebody types.
+// longestCode is more than any code has that somebody types. A longer one is a
+// token that nobody could guess. When it has expired, everybody in an office sends
+// another one that is refused. More digits than that are a code with zeros before
+// it.
 const longestCode = 20
 
-// canBeGuessed tells a code from a token that nobody could guess. When the latter
-// has expired, everybody in an office sends another one that is refused. More
-// digits than that are a code with zeros before it.
-func canBeGuessed(code []byte) bool {
-	return len(code) <= longestCode || len(bytes.Trim(code, "0123456789")) == 0
+// escaped matches characters that are no letters or digits, as forms and JSON
+// have them.
+var escaped = regexp.MustCompile(`%[2-7][0-9a-fA-F]|%0[0-9a-fA-F]|\\u00[0-7][0-9a-fA-F]|\\[a-z"/\\]`)
+
+// plainCode returns the letters and digits of a code. Applications take away what
+// is around them, and some of them what is between. If it begins with digits
+// alone, words may come after it that have nothing to do with it, as in GraphQL:
+// verify(otp: 4711) { token }.
+func plainCode(code []byte) []byte {
+	code = escaped.ReplaceAll(code, nil)
+	out, digits := make([]byte, 0, len(code)), 0
+	for word := range bytes.SplitSeq(code, []byte{0}) {
+		n := len(out)
+		for _, c := range word {
+			if isAlnum(c) || c >= 0x80 {
+				out = append(out, c)
+			}
+		}
+		if digits == n && isInt(string(out[n:])) {
+			digits = len(out)
+		}
+	}
+	if digits >= minSecret-1 {
+		return out[:digits]
+	}
+	return out
 }
 
 // joinValues returns different values as one, and how many letters they have.
@@ -430,6 +455,7 @@ func (ev *Event) SearchGuess(rawQuery string, body []byte, cut bool) {
 		return
 	}
 	if c := r.credentials(); c.all != 0 {
+		c.rest = ev.credentials.rest
 		ev.credentials, ev.passwordField, ev.Credentials = c, true, true
 		ev.SetStatus(ev.Status)
 	}

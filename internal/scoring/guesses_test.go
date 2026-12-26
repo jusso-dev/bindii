@@ -432,6 +432,9 @@ func TestLongTokensAreNoCodes(t *testing.T) {
 		{"/login/otp", asForm, "token=471100", true}, {"/login/otp", asForm, "code=KTL-471-100", true}, {"/login/otp", asForm, "code=" + strings.Repeat("0", 40) + "4711", true},
 		{"/pay", asForm, "cardNumber=4111+1111+1111+1111", true}, {"/login", asForm, "password=" + strings.Repeat("kettle-", 8), true},
 		{"/login", asForm, "password=kettle&token=" + jwt, true},
+		{"/graphql/login", "application/json", `{"query":"mutation { verify(otp: 471100) { token user { id email name phone } } }"}`, true},
+		{"/login/otp", "application/json", `{"code":"4711\n\n\n\n\n\n\n\n\n\n\u0020\u0020\u0020"}`, true}, {"/login/otp", asForm, "code=4711" + strings.Repeat("%20", 12), true},
+		{"/login/otp", asForm, "code=" + strings.Repeat("+", 30) + "KTL-4711" + strings.Repeat("-", 30), true}, {"/login/otp", asForm, "code=" + strings.Repeat("-", 30), false},
 	} {
 		ev := &Event{Method: "POST", ContentType: c.contentType}
 		ev.SetText(c.path, "", []byte(c.body))
@@ -448,5 +451,47 @@ func TestLongTokensAreNoCodes(t *testing.T) {
 	}
 	if guess(jwt) != guess(jwt+"x") {
 		t.Error("another token is another guess")
+	}
+	code := func(body string) uint64 {
+		ev := &Event{Method: "POST", ContentType: asForm}
+		ev.SetText("/login/otp", "", []byte(body))
+		ev.SetStatus(401)
+		return ev.Guess()
+	}
+	for _, same := range []string{"code=4711++++", "code=47-11", "code=4711%0A", "code=4711%20%20) and more"} {
+		if code("code=4711") != code(same) || code("code=4712") == code(same) {
+			t.Errorf("%s is another code than 4711", same)
+		}
+	}
+}
+
+// Somebody types a password only if nothing else in the request changes.
+func TestTypingChangesNothingElse(t *testing.T) {
+	type sent struct {
+		query, body, cookie string
+		typing              bool
+	}
+	for name, list := range map[string][]sent{
+		"typing":                {{"", "email=a&password=kett", "", false}, {"", "email=a&password=kettl", "", true}, {"", "email=a&password=kettle", "", true}},
+		"with the time":         {{"at=1798272008", "password=kett", "", false}, {"at=1798272009", "password=kettl", "", true}},
+		"in two fields":         {{"", "password=kett&again_password=kett", "", false}, {"", "password=kettl&again_password=kettl", "", true}},
+		"an attack beside":      {{"", "q=1'+or+a&password=kett", "", false}, {"", "q=1'+or+b&password=kettl", "", false}},
+		"numbers of an attack":  {{"", "q=1'+and+ascii(pw)>64&password=kett", "", false}, {"", "q=1'+and+ascii(pw)>96&password=kettl", "", false}},
+		"in the query":          {{"q=1'+or+a", "password=kett", "", false}, {"q=1'+or+b", "password=kettl", "", false}},
+		"in a cookie":           {{"", "password=kett", "id=1' or a=1", false}, {"", "password=kettl", "id=1' or b=1", false}},
+		"after a lot":           {{"", strings.Repeat("a=b&", 300) + "q=x&password=kett", "", false}, {"", strings.Repeat("a=b&", 300) + "q=y&password=kettl", "", false}},
+		"a list in more fields": {{"", "password=kettle", "", false}, {"", "password_0=kettle&password=teapot", "", false}, {"", "password_0=kettle&password_1=teapot&password=saucer", "", false}},
+		"a list in one":         {{"", "password=kettle", "", false}, {"", "password=kettle&password=teapot", "", false}},
+	} {
+		var g Guesses
+		for i, s := range list {
+			ev := &Event{Method: "POST", ContentType: asForm}
+			ev.SetHeaders(http.Header{"Cookie": {s.cookie}})
+			ev.SetText("/register", s.query, []byte(s.body))
+			ev.SetStatus(422)
+			if got := g.Typing(ev); got != s.typing {
+				t.Errorf("%s, %d: %t", name, i, got)
+			}
+		}
 	}
 }

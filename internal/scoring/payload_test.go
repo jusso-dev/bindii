@@ -2,6 +2,7 @@ package scoring
 
 import (
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 )
@@ -62,7 +63,7 @@ func TestNamesOfValues(t *testing.T) {
 		`{"password":"ab/(cd)","user":"cook"}`:                        "password:ab password:cd user:cook",
 		"<pin>47/11</pin><user>cook</user>":                           "pin:47 pin:11 user:cook",
 		"--x\r\nContent-Disposition: form-data; name=\"pin\"\n\n4711": "pin:4711",
-		parts: "filename:a.jpg Content-Type:image Content-Type:jpeg photo:tea* photo:leaves* note:black note:or note:green",
+		parts: "filename:a.jpg Content-Type:image Content-Type:jpeg photo:tea photo:leaves note:black note:or note:green",
 	} {
 		words, _ := tokens(text)
 		f := fields{parts: strings.HasPrefix(text, "--")}
@@ -70,9 +71,6 @@ func TestNamesOfValues(t *testing.T) {
 		for _, w := range words {
 			if name := f.next(w); name != "" {
 				v := name + ":" + w.text
-				if f.in && f.file {
-					v += "*"
-				}
 				got = append(got, v)
 			}
 		}
@@ -132,9 +130,13 @@ func TestWhatIsAFile(t *testing.T) {
 		{"", "", false}, {`; filename="a.sql"`, "", true}, {"; filename=a.sql", "", true}, {`; filename="a b.sql"`, "Content-Type: text/plain\r\n", true},
 		{`; filename=""`, "", false}, {`; filename=""`, "Content-Type: text/plain\r\n", false}, {"; filename*=x", "", false}, {"; filename", "", false},
 		{"; filename=", "", false}, {"", "X: filename=a.sql\r\n", false}, {"", "X-Name: filename\r\n", false}, {`; x="filename"`, "", false},
+		{`; x="; filename=y"`, "", false}, {`; x="a\"; filename=y"`, "", false}, {"", "X-Y: form-data; filename=y\r\n", false},
+		{"", "Content-Disposition: form-data; filename=y\r\n", false}, {`; filename="a.sql"`, "Content-Disposition: form-data; name=\"id\"\r\n", false},
+		{";\r\n filename=y", "", false}, {`; filename*=utf-8''a.sql`, "", false},
 	} {
 		sig := func(sql string) uint64 {
 			ev := &Event{Method: "POST", ContentType: "multipart/form-data"}
+			ev.SetHeaders(http.Header{"Content-Type": {"multipart/form-data; boundary=b"}})
 			ev.SetText("/items", "", fmt.Appendf(nil, part, c.disposition, c.head, sql))
 			return ev.PayloadSig
 		}

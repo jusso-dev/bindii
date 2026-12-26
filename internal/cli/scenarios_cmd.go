@@ -252,6 +252,7 @@ func (r *replayEvent) toEvent() (scoring.Event, error) {
 	if r.ContentType == "" {
 		r.ContentType = h.Get("Content-Type")
 	}
+	h.Set("Content-Type", r.ContentType)
 	ev := scoring.Event{
 		Time: r.Time, Took: time.Duration(r.TookMS * float64(time.Millisecond)), Client: c, Method: r.Method, Host: r.Host, Status: r.Status, SessionKey: r.SessionKey, Decoy: r.Decoy, ByBindii: r.ByBindii,
 		ContentType: scoring.MediaType(r.ContentType), BrowserLike: scoring.IsBrowserLike(r.UserAgent), AcceptsHTML: scoring.AcceptsHTML(h.Get("Accept")),

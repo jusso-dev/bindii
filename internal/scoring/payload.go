@@ -367,10 +367,8 @@ type fields struct {
 	value string // the field that it was a value of
 	list  string // the field of a JSON array: "otp":["4","8"]
 	head  bool   // in the head of a part of a multipart form
-	line  bool   // in the line of it that names the field, which may name a file, too
 	part  string // the field of that part
 	in    bool   // its value has begun
-	file  bool   // it is a file
 }
 
 // joins reports whether delimiters are what stands between a name and its
@@ -398,19 +396,15 @@ func joins(before string) (value, list bool) {
 func (f *fields) next(w word) (name string) {
 	list := ""
 	value, isList := joins(w.before)
-	f.line = f.line && !strings.Contains(w.before, "\n")
-	if f.part != "" && f.line && value && strings.EqualFold(f.last, "filename") && strings.Count(w.before, `"`) < 2 {
-		f.file = true // it has a name, or else many applications read it as a field
-	}
 	switch {
 	case f.in && strings.Contains(w.before, "\n") && strings.HasPrefix(w.text, "--"):
-		f.part, f.head, f.in, f.file = "", false, false, false // the next part
+		f.part, f.head, f.in = "", false, false // the next part
 	case f.in:
 		name = f.part
 	case f.part != "" && (strings.Contains(w.before, "\r\n\r\n") || strings.Contains(w.before, "\n\n")):
 		name, f.in = f.part, true
 	case f.parts && strings.EqualFold(w.text, "form-data"):
-		f.head, f.line = true, true
+		f.head = true
 	case f.head && value && strings.EqualFold(f.last, "name"):
 		f.part = w.text
 	case value:
@@ -448,7 +442,7 @@ const maxTail = 2 * maxTokens
 // Hamming distance measures how different two payloads are. hash is exact:
 // any other change gives a new value, for distinct counting.
 func Payload(normPath, rawQuery string, body []byte) (sig, hash uint64) {
-	sig, hash, _ = payload(normPath, "", rawQuery, body, 0, "", &objectID{n: -1})
+	sig, hash, _ = payload(normPath, "", rawQuery, body, 0, "", "", &objectID{n: -1})
 	return sig, hash
 }
 
@@ -462,7 +456,7 @@ func Payload(normPath, rawQuery string, body []byte) (sig, hash uint64) {
 // nor does the content of a file. In hash they do, and so does what comes after
 // the limits, as it is. It has a seed: nobody can choose payloads that have the
 // same, or learn a password from it.
-func payload(normPath, params, rawQuery string, body []byte, basic uint64, contentType string, object *objectID) (sig, hash uint64, c credentials) {
+func payload(normPath, params, rawQuery string, body []byte, basic uint64, contentType, boundary string, object *objectID) (sig, hash uint64, c credentials) {
 	file := isFile(contentType, body)
 	var v [64]int32
 	add := func(prefix, tok string, weight int32) {
@@ -473,6 +467,10 @@ func payload(normPath, params, rawQuery string, body []byte, basic uint64, conte
 	}
 	var h maphash.Hash
 	h.SetSeed(basicSeed)
+	// rest is of all but the passwords and codes: whoever still types one of them
+	// changes nothing else.
+	var rest maphash.Hash
+	rest.SetSeed(basicSeed)
 	add("p:", normPath, 2)
 	_, _ = h.WriteString(normPath)
 	if basic != 0 {
@@ -492,15 +490,25 @@ func payload(normPath, params, rawQuery string, body []byte, basic uint64, conte
 	section := func(prefix, text string) {
 		_ = h.WriteByte(0)
 		_, _ = h.WriteString(prefix)
-		words, rest := tokens(text)
+		words, tail := tokens(text)
 		literal := hasSyntax(text)
 		f := fields{parts: prefix == "b:" && contentType == "multipart/form-data"}
+		var parts []span
+		if f.parts {
+			parts = files(text, boundary)
+		}
+		at := 0
 		for _, w := range words {
+			at += len(w.before) + len(w.text)
 			last := f.last
 			name := f.next(w)
 			object.named(name, w.text)
 			t := normToken(last, w)
-			if content := prefix == "b:" && file || f.in && f.file; !content {
+			for len(parts) > 0 && at > parts[0].to {
+				parts = parts[1:]
+			}
+			content := prefix == "b:" && file || len(parts) > 0 && at-len(w.text) >= parts[0].from
+			if !content {
 				if isMeasure(t) {
 					add(prefix, "{int}", 1)
 				} else {
@@ -508,17 +516,24 @@ func payload(normPath, params, rawQuery string, body []byte, basic uint64, conte
 				}
 			}
 			// Longer numbers are times.
-			if r.add(name, w.text) || literal && t == "{int}" && len(strings.TrimLeft(w.text, "0")) < 10 {
+			secret := r.add(name, w.text)
+			if secret || literal && t == "{int}" && len(strings.TrimLeft(w.text, "0")) < 10 {
 				t = w.text
+			}
+			if !secret {
+				_, _ = rest.WriteString(w.before)
+				_, _ = rest.WriteString(t)
+				_ = rest.WriteByte(1)
 			}
 			_, _ = h.WriteString(w.before)
 			_ = h.WriteByte(1)
 			_, _ = h.WriteString(t)
 			_ = h.WriteByte(1)
 		}
-		_, _ = h.WriteString(rest)
-		if len(words) == maxTokens {
-			end(rest)
+		_, _ = h.WriteString(tail)
+		if len(words) == maxTokens { // else it has no letters
+			_, _ = rest.WriteString(tail)
+			end(tail)
 		}
 		r.sectionEnds()
 	}
@@ -535,12 +550,18 @@ func payload(normPath, params, rawQuery string, body []byte, basic uint64, conte
 	}
 	if len(sample) < len(rawQuery) {
 		_, _ = h.WriteString(rawQuery)
+		_, _ = rest.WriteString(rawQuery)
 		end(rawQuery)
 	}
 	if n := min(len(body), maxBodySignature); n > 0 {
-		section("b:", plainLetters(string(body[:n])))
+		text := string(body[:n])
+		if boundary == "" { // nobody escapes letters between the parts of a form
+			text = plainLetters(text)
+		}
+		section("b:", text)
 		if len(body) > n {
 			_, _ = h.Write(body[n:])
+			_, _ = rest.Write(body[n:])
 			end(string(body[max(n, len(body)-maxTail):]))
 		}
 	}
@@ -549,7 +570,9 @@ func payload(normPath, params, rawQuery string, body []byte, basic uint64, conte
 			sig |= 1 << uint(i)
 		}
 	}
-	return sig, max(h.Sum64(), 1), r.credentials()
+	c = r.credentials()
+	c.rest = uint32(rest.Sum64()) // #nosec G115 -- a part of a hash
+	return sig, max(h.Sum64(), 1), c
 }
 
 // PayloadSignature returns the simhash part of Payload.

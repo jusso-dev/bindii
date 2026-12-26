@@ -3,6 +3,7 @@ package scenario
 import (
 	"fmt"
 	"math/rand/v2"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -26,6 +27,7 @@ func (c refusedClient) firstMatch(t *testing.T, n int, address func(i int) strin
 	for i := range n {
 		x := ev(address(i), time.Duration(i)*c.every, "/", c.status)
 		x.Method, x.ContentType, x.Client.CorrelationKey, x.Took = "POST", scoring.MediaType(c.contentType), "client", 40*time.Millisecond
+		x.SetHeaders(http.Header{"Content-Type": {c.contentType}})
 		x.SetText(c.path, "", []byte(c.body(i)))
 		if len(acted(run(e, x))) > 0 {
 			return i + 1
@@ -160,6 +162,7 @@ func TestGuessesMatchUnderAnyName(t *testing.T) {
 			path = "/" + strings.ToUpper(path[1:min(len(path), 1+i%3)]) + path[min(len(path), 1+i%3):]
 			x := ev("203.0.113.9", time.Duration(i)*500*time.Millisecond, "/", c.status)
 			x.Method, x.ContentType, x.Client.CorrelationKey = "POST", scoring.MediaType(c.contentType), "agent"
+			x.SetHeaders(http.Header{"Content-Type": {c.contentType}})
 			x.SetText(path, "", []byte(c.body(i)))
 			if len(acted(run(e, x))) > 0 {
 				first = i + 1
