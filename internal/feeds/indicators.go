@@ -23,8 +23,8 @@ const (
 )
 
 // Indicator is one parsed indicator. Lines may carry optional metadata
-// columns after whitespace: "action=tarpit", "reason=...", "ttl=12h" (the
-// ttl is capped by the bundle's validity).
+// columns after whitespace: "action=tarpit" and "reason=...". Others are
+// ignored. Indicators last as long as the bundle is valid.
 type Indicator struct {
 	Kind   IndicatorKind
 	Value  string // canonical: masked prefix, ASN number, JA4, key
@@ -93,6 +93,14 @@ func ParseIndicators(kind IndicatorKind, b []byte, allowBroad bool) ([]Indicator
 	return out, nil
 }
 
+// internal reports an address of a kind that is not routed on the internet.
+func internal(a netip.Addr) bool {
+	return a.IsPrivate() || a.IsLinkLocalUnicast() || sharedSpace.Contains(a)
+}
+
+// sharedSpace is for carrier-grade NAT, and used by overlay networks.
+var sharedSpace = netip.MustParsePrefix("100.64.0.0/10")
+
 func canonicalIndicator(kind IndicatorKind, s string, allowBroad bool) (string, error) {
 	switch kind {
 	case KindIPv4, KindIPv6:
@@ -121,6 +129,12 @@ func canonicalIndicator(kind IndicatorKind, s string, allowBroad bool) (string, 
 		}
 		if !allowBroad && ((p.Addr().Is4() && p.Bits() < FeedMinBitsV4) || (p.Addr().Is6() && p.Bits() < FeedMinBitsV6)) {
 			return "", fmt.Errorf("CIDR %s is broader than policy allows (/%d for IPv4, /%d for IPv6)", p, FeedMinBitsV4, FeedMinBitsV6)
+		}
+		if !allowBroad && !p.IsSingleIP() && internal(p.Addr()) {
+			// Lists of addresses that cannot come from the internet have
+			// them. Here they are the visitors from the operator's own
+			// network, or everyone behind its load balancer.
+			return "", fmt.Errorf("refusing %s, an internal network (allow_broad_cidrs permits it)", p)
 		}
 		return p.String(), nil
 	case KindASN:

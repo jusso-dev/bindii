@@ -661,8 +661,8 @@ func TestReporterFalsePositives(t *testing.T) {
 	}
 	r2 := NewReporter(t0)
 	r2.Seed(loaded)
-	if r2.Snapshot(t0).WouldEnforce != 2 {
-		t.Fatal("seed lost counts")
+	if again := r2.Snapshot(t0); again.WouldEnforce != 2 || again.FlaggedClients != 2 || again.PossibleFalsePositives != 1 {
+		t.Fatalf("after a restart: %+v", again)
 	}
 }
 

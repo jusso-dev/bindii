@@ -134,7 +134,7 @@ type Reporter struct {
 	allow                                        *counter
 	flagged                                      sync.Map // netip.Addr -> *flagged
 	nflagged                                     atomic.Int64
-	seededFP                                     uint64
+	seededFP, seededFlagged                      uint64
 }
 
 // NewReporter returns an empty reporter.
@@ -231,10 +231,10 @@ func (r *Reporter) snapshot(now time.Time, n int) Report {
 		Since: r.since, GeneratedAt: now, Requests: r.requests.Load(), WouldEnforce: r.would,
 		ByOutcome: r.outcome.top(n), ByAction: r.action.top(n), ByScenario: r.scen.top(n),
 		TopIPs: r.ips.top(n), TopASNs: r.asns.top(n), TopPaths: r.paths.top(n), TopUserAgents: r.uas.top(n),
-		Allowlisted: r.allow.top(n), PossibleFalsePositives: r.seededFP,
+		Allowlisted: r.allow.top(n), PossibleFalsePositives: r.seededFP, FlaggedClients: r.seededFlagged,
 	}
 	r.mu.Unlock()
-	rep.FlaggedClients = uint64(r.nflagged.Load())
+	rep.FlaggedClients += uint64(r.nflagged.Load())
 	r.flagged.Range(func(k, v any) bool {
 		f := v.(*flagged)
 		c := f.clean.Load()
@@ -278,8 +278,8 @@ func LoadReport(dataDir string) (Report, bool, error) {
 }
 
 // Seed continues aggregation from a saved report (counts carried over at
-// the saved resolution; flagged clients are not carried over, but the
-// false positive count is).
+// the saved resolution; which clients were flagged is not carried over, but how
+// many, and how many of them were possible false positives, is).
 func (r *Reporter) Seed(rep Report) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -288,7 +288,7 @@ func (r *Reporter) Seed(rep Report) {
 	}
 	r.requests.Add(rep.Requests)
 	r.would += rep.WouldEnforce
-	r.seededFP = rep.PossibleFalsePositives
+	r.seededFP, r.seededFlagged = rep.PossibleFalsePositives, rep.FlaggedClients
 	for _, p := range []struct {
 		c   *counter
 		src []Counted
@@ -304,7 +304,7 @@ func (r *Reporter) Seed(rep Report) {
 func (r *Reporter) Reset(now time.Time) {
 	r.mu.Lock()
 	r.reset(now)
-	r.seededFP = 0
+	r.seededFP, r.seededFlagged = 0, 0
 	r.mu.Unlock()
 	r.requests.Store(0)
 	r.flagged.Range(func(k, _ any) bool { r.flagged.Delete(k); return true })

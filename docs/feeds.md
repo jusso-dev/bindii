@@ -45,7 +45,7 @@ The URL of a private feed may hold what lets one read it: a user and password (`
 
 Safeguards:
 
-- **CIDR breadth:** feeds may not list CIDRs broader than /16 (IPv4) or /48 (IPv6; a /32 is a whole provider allocation), nor unspecified or loopback addresses. A source with `allow_broad_cidrs: true` lifts the breadth limit.
+- **CIDR breadth:** feeds may not list CIDRs broader than /16 (IPv4) or /48 (IPv6; a /32 is a whole provider allocation), nor unspecified or loopback addresses. Internal networks (`192.168.0.0/16`, link-local or shared address space, for example) are refused as well, since lists of unroutable addresses have them and your own visitors may be there; single internal addresses are fine. A source with `allow_broad_cidrs: true` lifts both limits.
 - **Whole-bundle rejection:** one malformed line rejects the whole bundle, rather than loading part of it.
 - **Allowlists and rollout still apply:** feed decisions go through the rollout gate like any other decision. Allowlists, shadow mode and canary all apply. Feed decisions are also evicted first when the decision store is full.
 

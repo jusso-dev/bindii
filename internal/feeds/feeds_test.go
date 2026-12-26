@@ -203,6 +203,16 @@ func TestIndicatorParsing(t *testing.T) {
 			t.Errorf("%q accepted", bad)
 		}
 	}
+	for in, ok := range map[string]bool{"192.168.0.0/16": false, "10.1.2.0/24": false, "169.254.0.0/16": false, "100.64.8.0/24": false, "10.1.2.3": true, "172.15.0.0/16": true} {
+		for _, broad := range []bool{false, true} {
+			if _, err := ParseIndicators(KindIPv4, []byte(in), broad); (err == nil) != (ok || broad) {
+				t.Errorf("%s with allow_broad_cidrs %t: %v", in, broad, err)
+			}
+		}
+	}
+	if _, err := ParseIndicators(KindIPv6, []byte("fd00:1::/64"), false); err == nil {
+		t.Error("an internal IPv6 network accepted")
+	}
 	if _, err := ParseIndicators(KindIPv4, []byte("10.0.0.0/8\n"), true); err != nil {
 		t.Fatal("allow_broad_cidrs not honoured")
 	}
