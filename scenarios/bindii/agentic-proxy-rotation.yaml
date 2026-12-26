@@ -1,12 +1,14 @@
 name: bindii/agentic-proxy-rotation
-description: The same non-common client fingerprint seen from many IP addresses while producing errors (the IP rotation companion to the behaviour scenarios above).
+description: The same non-common client fingerprint seen from many IP addresses, each with requests of its own that fail (the IP rotation companion to the behaviour scenarios above). Visitors who share a fingerprint and run into the same few errors do not count.
 type: counter
-version: 1
+version: 2
 filter: "!evt.Client.CommonKey && evt.Client.CorrelationKey != '' && evt.Status >= 400"
 groupby: evt.Client.CorrelationKey
-distinct: evt.Client.IP
+distinct: evt.PayloadSig
+spread: evt.Client.IP
 window: 10m
-threshold: 8
+threshold: 12
+min_spread: 8
 labels:
   category: agentic-attack
   confidence: medium

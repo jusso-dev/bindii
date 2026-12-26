@@ -228,6 +228,7 @@ type group struct {
 	level    float64 // leaky bucket level
 	lastLeak time.Time
 	hits     []hit        // distinct values (counter or leaky); at most MaxHitsPerGroup
+	spread   []hit        // where new distinct values came from; at most min_spread
 	ring     *counterRing // counters without distinct: fixed-size time buckets
 	seq      []seqLevel   // a sequence's steps
 	latest   int64        // the latest event of a sequence, in nanoseconds
@@ -266,6 +267,9 @@ func hitCap(s *Scenario) int {
 	}
 	if s.Type == TypeLeaky && s.Capacity+1 > n {
 		n = s.Capacity + 1
+	}
+	if s.spread != nil {
+		n = max(4*n, 64) // a value that is forgotten would be new again
 	}
 	return min(max(n, 1), MaxHitsPerGroup)
 }
@@ -409,12 +413,15 @@ func (st *scenState) process(s *Scenario, ev *scoring.Event, in input) (Match, b
 		if s.distinct != nil {
 			g.hits = expire(g.hits, now.Add(-time.Duration(s.Window)))
 			count = mostWithin(g.hits, hit{at: now, h: dh}, time.Duration(s.Window))
-			if i := indexHash(g.hits, dh); i >= 0 {
-				if now.After(g.hits[i].at) {
-					g.hits[i].at = now // refresh a repeated value
+			if s.spread != nil && !containsHash(g.hits, dh) {
+				g.spread = appendDistinct(g.spread, hit{at: now, h: maphash.String(st.seed, s.spread(in.evt))}, s.MinSpread)
+			}
+			g.hits = appendDistinct(g.hits, hit{at: now, h: dh}, limit)
+			if s.spread != nil {
+				g.spread = expire(g.spread, now.Add(-time.Duration(s.Window)))
+				if len(g.spread) < s.MinSpread {
+					return Match{}, false
 				}
-			} else {
-				g.hits = appendCapped(g.hits, hit{at: now, h: dh}, limit)
 			}
 		} else {
 			if g.ring == nil {
@@ -425,7 +432,7 @@ func (st *scenState) process(s *Scenario, ev *scoring.Event, in input) (Match, b
 		}
 		if count >= s.Threshold && (s.MinDistinct == 0 || count >= s.MinDistinct) {
 			fired = true
-			g.hits = g.hits[:0]
+			g.hits, g.spread = g.hits[:0], g.spread[:0]
 			if g.ring != nil {
 				g.ring.reset()
 			}
@@ -501,6 +508,18 @@ func appendCapped(hs []hit, h hit, limit int) []hit {
 		return hs
 	}
 	return append(hs, h)
+}
+
+// appendDistinct is appendCapped, but only moves a value that is already
+// there to its latest time.
+func appendDistinct(hs []hit, h hit, limit int) []hit {
+	if i := indexHash(hs, h.h); i >= 0 {
+		if h.at.After(hs[i].at) {
+			hs[i].at = h.at
+		}
+		return hs
+	}
+	return appendCapped(hs, h, limit)
 }
 
 func indexHash(hs []hit, h uint64) int {

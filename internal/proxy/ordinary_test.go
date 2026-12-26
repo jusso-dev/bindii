@@ -2,10 +2,12 @@ package proxy
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -112,4 +114,58 @@ func TestExpiredSessionIsNotProbing(t *testing.T) {
 	}
 	wg.Wait()
 	v.check("203.0.113.2", firefox, "/login", "sign in")
+}
+
+const iPhone = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Mobile/15E148 Safari/604.1"
+
+// People with the same phone have the same fingerprint, and all of them ask
+// for an icon that the site does not have. A site needs more than 50 of them
+// within ten minutes before the fingerprint counts as common.
+func TestVisitorsWithTheSamePhoneAreNotOneAttacker(t *testing.T) {
+	v := newVisitors(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/page-") {
+			_, _ = io.WriteString(w, "page")
+			return
+		}
+		http.NotFound(w, r)
+	})
+	ip := func(i int) string { return fmt.Sprintf("203.0.%d.7", i) }
+	for i := range 45 {
+		for _, p := range []string{fmt.Sprintf("/page-%d", i), "/apple-touch-icon.png", "/apple-touch-icon-precomposed.png", "/favicon.ico"} {
+			if _, err := v.get(ip(i), iPhone, p, 5*time.Second); err != nil {
+				t.Fatalf("visitor %d: %v", i, err)
+			}
+		}
+	}
+	v.check(ip(50), iPhone, "/page-1", "page")
+}
+
+// An attacker that changes its address is caught, whether it looks for
+// pages or tries payloads, by what its fingerprint does from all of them.
+func TestRotatingAddressesAreOneAttacker(t *testing.T) {
+	words := strings.Fields("admin backup old test dev staging debug console graphql swagger openapi users orders uploads private config settings internal export import")
+	for name, path := range map[string]func(i int) string{
+		"pages":    func(i int) string { return "/" + words[i] },
+		"payloads": func(i int) string { return "/search?q=" + url.QueryEscape(words[i]+"' OR "+words[(i+7)%len(words)]) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := newVisitors(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/search" {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				http.NotFound(w, r)
+			})
+			for i := range words {
+				_, _ = v.get(fmt.Sprintf("203.0.%d.9", i%10), "python-httpx/0.27.0", path(i), 300*time.Millisecond)
+				time.Sleep(20 * time.Millisecond) // detections are made in the background
+			}
+			if v.srv.scen.Engine.Stats().Matches == 0 {
+				t.Error("no scenario matched")
+			}
+			if body, err := v.get("203.0.99.9", "python-httpx/0.27.0", "/", 300*time.Millisecond); err == nil {
+				t.Errorf("a new address of the attacker is served %q", body)
+			}
+		})
+	}
 }

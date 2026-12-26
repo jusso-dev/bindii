@@ -31,7 +31,7 @@ reentry_guard: 5m      # do not re-fire for the same group within this period
 | --- | --- |
 | `trigger` | A single event matches the filter (for example a decoy hit) |
 | `leaky` | A leaky bucket per group overflows `capacity`. With `distinct`, only new distinct values add to the bucket |
-| `counter` | Matching events (or distinct values, with `distinct`) within `window` reach `threshold` |
+| `counter` | Matching events (or distinct values, with `distinct`) within `window` reach `threshold`. With `spread`, the distinct values must also have come first from at least `min_spread` different values of that field |
 | `sequence` | Ordered `steps` occur in order within `window`, each matching its filter `count` times (default 1), within the step's own `window` (windows slide: an older event stops counting), and starting within `max_gap` of the previous step. Every order of events that fits is found, also when the client began the sequence before and did not finish it |
 
 ```yaml
@@ -54,7 +54,20 @@ steps:
 decision: { action: block, duration: 1h, scope: ip }
 ```
 
-`groupby` and `distinct` take a plain event field such as `evt.Client.IP`, `evt.Client.CorrelationKey`, `evt.SessionKey`, `evt.Path` or `evt.PayloadSig`, so group keys stay bounded. `groupby` defaults to `evt.Client.IP`.
+With `spread: evt.Client.IP`, a counter tells one client that changes its address from many that have something in common. Of the group's distinct values, only the first occurrence counts for the address it came from, so a hundred visitors who meet the same three errors have a spread of three at most:
+
+```yaml
+type: counter
+filter: "evt.Status >= 400"
+groupby: evt.Client.CorrelationKey
+distinct: evt.PayloadSig
+spread: evt.Client.IP
+window: 10m
+threshold: 12        # at least 12 different requests that failed,
+min_spread: 8        # from at least 8 addresses that each brought a new one
+```
+
+`groupby`, `distinct` and `spread` take a plain event field such as `evt.Client.IP`, `evt.Client.CorrelationKey`, `evt.SessionKey`, `evt.Path` or `evt.PayloadSig`, so group keys stay bounded. `groupby` defaults to `evt.Client.IP`.
 
 ## Expressions
 
@@ -95,7 +108,7 @@ Safety limits, enforced at load time because scenarios can come from feeds:
 - Per-scenario, per-group state lives in bounded LRU maps (`scenarios.max_keys`, default 10,000 groups per scenario), and each group's state has a fixed maximum size whatever the scenario says:
   - leaky bucket: a level and a timestamp, plus at most 256 distinct hashes when `distinct` is set;
   - counter without `distinct`: a ring of 32 time buckets over the window (the window is approximated to within 1/32), so a `threshold` of 100,000 costs the same as 5;
-  - counter with `distinct`: at most 256 distinct hashes (distinct thresholds and `min_distinct` are capped at 256 at load time);
+  - counter with `distinct`: at most 256 distinct hashes (distinct thresholds and `min_distinct` are capped at 256 at load time), and with `spread` the latest `min_spread` sources;
   - sequence: for each step, when the run up to it began, and the times of the events that count towards it, at most 256 for all steps together. Steps whose counts do not fit in that are counted in 32 time buckets, like a counter.
 
   Memory per scenario is therefore at most about `max_keys` × 6 KiB (60 MiB at the default; up to 16 KiB per key for a sequence of 16 steps with large counts), and the work per event per scenario is bounded by the same constants, which keeps the per-event budget enforceable.
@@ -145,7 +158,7 @@ bindii scenarios validate [paths...]           # errors with file, line and fiel
 bindii scenarios test <scenario|all> <events.jsonl> [--file scenario.yaml]
 ```
 
-`scenarios test` replays JSON lines (`time`, `ip`, `correlation_key`, `common_key`, `ja4`, `user_agent`, `session_key`, `method`, `host`, `path`, `query`, `body`, `content_type`, `status`, `decoy`, `score`) and prints each match. `test/scenarios/benign.jsonl` (about 1,200 benign browsing events, no matches expected) and `test/scenarios/agentic.jsonl` (fuzzing, encoding rotation, schema fuzzing, error chasing, enumeration, secret and MCP recon, proxy rotation, a decoy hit and a scanner user agent) are replay fixtures with expected match counts checked in `TestScenariosTestReplayFixtures`. `agentic-machine-cadence` is log only and needs a sustained minute of traffic, so it is covered by unit tests rather than the fixture.
+`scenarios test` replays JSON lines (`time`, `ip`, `correlation_key`, `common_key`, `ja4`, `user_agent`, `session_key`, `method`, `host`, `path`, `query`, `body`, `content_type`, `status`, `decoy`, `score`) and prints each match. `test/scenarios/benign.jsonl` (about 1,400 benign browsing events, including visitors with the same uncommon browser and a dashboard whose session has expired; no matches expected) and `test/scenarios/agentic.jsonl` (fuzzing, encoding rotation, schema fuzzing, error chasing, enumeration, secret and MCP recon, proxy rotation, a decoy hit and a scanner user agent) are replay fixtures with expected match counts checked in `TestScenariosTestReplayFixtures`. `agentic-machine-cadence` is log only and needs a sustained minute of traffic, so it is covered by unit tests rather than the fixture.
 
 ## Starter agentic offensive framework ruleset
 
@@ -169,7 +182,7 @@ By their own descriptions these projects drive conventional scanners and HTTP to
 | `agentic-rapid-enumeration` | counter, IP | Thirty distinct normalised non-asset paths returning 401/403/404 within a minute. Sequential object-id walks (`/orders/1000`, `/orders/1001`) collapse to one normalised path; write a scenario with `distinct: evt.IDValue` for those, and the behavioural engine's `enumeration` detector scores them already | Broken links after a migration hit by crawlers; shared NAT with many users hitting stale bookmarks | Raise `threshold`; verified crawlers are allowlisted in issue #7 |
 | `agentic-api-schema-fuzzing` | leaky, correlation | Repeated 400/422 on JSON APIs with changing keys or types (8 distinct payloads overflowing 10) | Client releases with schema mismatches (bursts from many correlation keys rather than one) | Raise `capacity`; scope to API hosts in the filter |
 | `agentic-machine-cadence` | leaky, IP, log only | Sustained non-asset requests above about 5 per second (a bucket of 300 leaking 5 per second fires after about a minute at 10 per second, or sooner when faster). This is a rate signal only; inter-arrival regularity (low variance) is scored by the behavioural engine's `machine_cadence` detector | Legitimate high-rate API clients and service-to-service traffic | Log only by default; allowlist service ranges |
-| `agentic-proxy-rotation` | counter, correlation | The same non-common fingerprint producing errors from 8 or more IPs within 10 minutes | Mobile clients roaming between networks while hitting a failing endpoint | Raise `threshold`; common fingerprints are excluded |
+| `agentic-proxy-rotation` | counter, correlation | At least 12 different failing requests with the same non-common fingerprint within 10 minutes, new ones coming from 8 or more IPs. Visitors with the same browser who meet the same errors, such as a missing icon, do not add up | A site with very many different dead links, visited by many people with the same uncommon browser | Raise `threshold` and `min_spread`; common fingerprints are excluded |
 | `mcp-endpoint-recon` | trigger, IP | A non-browser client requesting an MCP or LLM endpoint (`/mcp`, `/sse`, `/messages`, `/v1/chat/completions`, `/v1/models`, `/.well-known/mcp`) that returns an error. Browser traffic to similarly named routes (a contact form at `/messages`, an EventSource at `/sse`) is excluded | Your own non-browser tooling probing for an MCP server | Disable on sites that serve MCP to non-browser clients |
 | `secret-file-recon` | trigger, IP | A request for a secret file (`.env`, `.git/config`, `.aws/credentials`, SSH keys, `.npmrc`, `wp-config.php.bak`) at any status, or for a generic backup filename (`config.json`, `backup.zip`, `db.sql`) that returns an error | Essentially none; sites that legitimately serve `config.json` or `backup.zip` are excluded because those only count on error responses | Usually leave as is |
 | `decoy-hit` | trigger, IP | Any request to a decoy route (issue #6) | None by construction, provided decoys never overlap real content | Decoy configuration in issue #6 |

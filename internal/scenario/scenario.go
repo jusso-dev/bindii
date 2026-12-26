@@ -66,11 +66,13 @@ type Def struct {
 	Filter       string            `yaml:"filter"`
 	GroupBy      string            `yaml:"groupby"`
 	Distinct     string            `yaml:"distinct"`
+	Spread       string            `yaml:"spread"`
 	Capacity     int               `yaml:"capacity"`
 	Leak         Duration          `yaml:"leak"`
 	Window       Duration          `yaml:"window"`
 	Threshold    int               `yaml:"threshold"`
 	MinDistinct  int               `yaml:"min_distinct"`
+	MinSpread    int               `yaml:"min_spread"`
 	Steps        []StepDef         `yaml:"steps"`
 	Labels       map[string]string `yaml:"labels"`
 	Decision     DecisionDef       `yaml:"decision"`
@@ -144,6 +146,7 @@ type Scenario struct {
 	filter   *Filter
 	groupBy  func(*Evt) string
 	distinct func(*Evt) string
+	spread   func(*Evt) string
 	steps    []Step
 	action   string
 	scope    scoring.KeyKind
@@ -332,6 +335,19 @@ func compileNode(file string, n *yaml.Node) (*Scenario, Errors) {
 	}
 	if def.MinDistinct > 0 && s.distinct == nil {
 		add("min_distinct", "requires distinct")
+	}
+	if def.Spread != "" {
+		if s.spread = groupFields[def.Spread]; s.spread == nil {
+			add("spread", "must be one of the event fields %s", fieldList())
+		}
+		if def.Type != TypeCounter || def.Distinct == "" {
+			add("spread", "requires type counter and distinct")
+		}
+		if def.MinSpread < 2 || def.MinSpread > def.Threshold {
+			add("min_spread", "must be between 2 and the threshold")
+		}
+	} else if def.MinSpread != 0 {
+		add("min_spread", "requires spread")
 	}
 	for i, st := range def.Steps {
 		f := fmt.Sprintf("steps[%d]", i)
