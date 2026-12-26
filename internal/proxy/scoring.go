@@ -128,7 +128,7 @@ func (s *ScoringStage) Observe(rc *RequestContext) {
 	}
 	ev.SetStatus(rc.Response.Status)
 	ev.Took = rc.Response.Duration
-	ev.Broken = rc.Response.Broken
+	ev.Broken, ev.Known = rc.Response.Broken, rc.Response.Known
 	ev.RespBytes = rc.Response.Bytes
 	ev.ByBindii = !rc.FromApp
 	s.engine.Enqueue(*ev)

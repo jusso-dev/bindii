@@ -21,8 +21,7 @@ const (
 	// the hosts of each.
 	maxFailing      = 4096
 	maxFailingHosts = 8
-	// maxWorked bounds the requests remembered to have worked. There are at
-	// least as many of the latest, and at most twice as many.
+	// maxWorked bounds the requests remembered to have worked, see lately.
 	maxWorked = 32768
 	// maxCompared is the size of a request, and of its body, up to which it is
 	// compared with others.
@@ -40,11 +39,11 @@ const (
 // that is new counts. The fingerprint does not matter, because the visitors may
 // all have the browser that their company has chosen.
 type brokenRequests struct {
-	once        sync.Once
-	seed        maphash.Seed
-	mu          sync.Mutex
-	failed      map[uint64]*failing
-	worked, old map[uint64]struct{}
+	once   sync.Once
+	seed   maphash.Seed
+	mu     sync.Mutex
+	failed map[uint64]*failing
+	worked lately
 }
 
 type failing struct {
@@ -60,7 +59,7 @@ func (b *brokenRequests) note(rc *RequestContext, status int, now time.Time) boo
 		return false
 	}
 	b.once.Do(func() {
-		b.seed, b.failed, b.worked = maphash.MakeSeed(), map[uint64]*failing{}, map[uint64]struct{}{}
+		b.seed, b.failed = maphash.MakeSeed(), map[uint64]*failing{}
 	})
 	r := rc.Request
 	k := scoring.Shape(b.seed, truncMethod(r.Method), rc.Route+" "+scoring.RequestPath(r.URL), r.URL.RawQuery, string(rc.bodyPrefix),
@@ -68,17 +67,10 @@ func (b *brokenRequests) note(rc *RequestContext, status int, now time.Time) boo
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if !failed {
-		if _, ok := b.worked[k]; !ok {
-			if len(b.worked) >= maxWorked {
-				b.old, b.worked = b.worked, map[uint64]struct{}{}
-			}
-			b.worked[k] = struct{}{}
-		}
+		b.worked.add(k, maxWorked)
 		return false
 	}
-	_, lately := b.worked[k]
-	_, before := b.old[k]
-	return b.others(k, identity.HostNet(rc.Client.IP), now) >= failingHosts || lately || before
+	return b.others(k, identity.HostNet(rc.Client.IP), now) >= failingHosts || b.worked.has(k)
 }
 
 // allKnown reports whether all of a request is known, and not too much. What

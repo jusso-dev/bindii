@@ -238,7 +238,7 @@ func (s *ScenarioService) Observe(rc *RequestContext) {
 	e := *ev
 	e.SetStatus(rc.Response.Status)
 	e.Took = rc.Response.Duration
-	e.Broken = rc.Response.Broken
+	e.Broken, e.Known = rc.Response.Broken, rc.Response.Known
 	e.ByBindii = !rc.FromApp // without scoring, nobody has said so
 	e.RespBytes = rc.Response.Bytes
 	select {

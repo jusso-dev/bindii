@@ -1,0 +1,119 @@
+package proxy
+
+import (
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jusso-dev/bindii/internal/config"
+)
+
+func TestKnownEndpoints(t *testing.T) {
+	e := newKnownEndpoints()
+	ask := func(method, target string, status int) bool {
+		return e.note(&RequestContext{Request: httptest.NewRequest(method, target, nil)}, status)
+	}
+	for i, c := range []struct {
+		method, target string
+		status         int
+		want           bool
+	}{
+		{"POST", "/v1/embeddings", 404, false},
+		{"POST", "/v1/embeddings", 401, false}, // to everything, perhaps
+		{"POST", "/v1/embeddings", 302, false},
+		{"POST", "/v1/embeddings", 503, false},
+		{"POST", "/v1/embeddings", 0, false},
+		{"POST", "/v1/embeddings", 404, false},
+		{"POST", "/v1/embeddings", 422, true},
+		{"POST", "/v1/embeddings?a=b", 404, true},
+		{"GET", "/v1/embeddings", 404, false}, // a page for everything has every GET
+		{"HEAD", "/users/7", 200, true},
+		{"GET", "/users/8", 404, true},
+	} {
+		if got := ask(c.method, c.target, c.status); got != c.want {
+			t.Errorf("%d: %+v: %t", i, c, got)
+		}
+	}
+	name := func(i int) string { return fmt.Sprintf("/%c%c%c%c", 'a'+i%26, 'a'+i/26%26, 'a'+i/676%26, 'a'+i/17576) }
+	for i := range maxKnown - 2 {
+		ask("GET", name(i), 200)
+	}
+	if !ask("POST", "/v1/embeddings", 404) {
+		t.Error("forgotten too early")
+	}
+	for i := range 3 * maxKnown {
+		ask("GET", name(i+maxKnown), 200)
+	}
+	if n := len(e.set.cur) + len(e.set.old); n > 2*maxKnown {
+		t.Errorf("%d remembered", n)
+	}
+}
+
+// A server for language models answers 404 for a model that it does not have.
+// A program whose models are gone was taken for someone who looks for such a
+// server, on a site that is one, and its address was challenged for an hour.
+func TestMissingModelsAreNoRecon(t *testing.T) {
+	models := func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		switch {
+		case r.URL.Path == "/v1/models":
+			_, _ = io.WriteString(w, `{"object":"list","data":[]}`)
+		case r.Method != http.MethodPost || !strings.HasPrefix(r.URL.Path, "/v1/") || strings.HasPrefix(r.URL.Path, "/v1/completions"):
+			w.WriteHeader(http.StatusNotFound)
+		case len(b) == 0:
+			w.WriteHeader(http.StatusBadRequest)
+		case strings.Contains(string(b), "good"):
+			_, _ = io.WriteString(w, "app")
+		default:
+			http.Error(w, `{"error":{"message":"model not found"}}`, http.StatusNotFound)
+		}
+	}
+	nothing := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) }
+	const program = "OpenAI/Python 1.99.1"
+	for name, c := range map[string]struct {
+		app     http.HandlerFunc
+		paths   []string
+		another bool // someone uses it as they should, before
+		matches bool
+	}{
+		"models that are gone":            {models, []string{"/v1/chat/completions", "/v1/embeddings"}, false, false}, // the check for decoys has found one of them
+		"others have them":                {models, []string{"/v1/embeddings", "/v1/audio/speech", "/v1/chat/completions"}, true, false},
+		"a site that has nothing of that": {nothing, []string{"/v1/completions", "/v1/embeddings"}, false, true},
+		"looking for more than there is":  {models, []string{"/v1/completions", "/sse", "/v1/embeddings"}, true, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			up := httptest.NewServer(c.app)
+			t.Cleanup(up.Close)
+			cfg := scoringConfig(t, up.URL, config.ModeEnforce)
+			cfg.Server.TrustedProxies = []string{"127.0.0.1"}
+			cfg.Deception.ExcludeIfUpstreamServes = true
+			srv, _ := startServer(t, cfg)
+			v := &visitors{t: t, srv: srv, c: &http.Client{Timeout: 5 * time.Second}}
+			waitFor(t, func() bool {
+				_, why := srv.Deception().Svc.Decoys()[0].Disabled()
+				return why != "conflict check pending"
+			})
+			if c.another {
+				for _, p := range c.paths {
+					_, _ = v.send("203.0.113.4", program, http.MethodPost, p, `{"model":"good"}`, 5*time.Second)
+				}
+			}
+			for range 3 {
+				for _, p := range c.paths {
+					_, _ = v.send("198.51.100.7", program, http.MethodPost, p, `{"model":"gone"}`, time.Second)
+				}
+			}
+			waitFor(t, func() bool { return srv.scen.Engine.Stats().Events > 0 })
+			time.Sleep(200 * time.Millisecond)
+			m := srv.scen.Engine.Stats().MatchesByScenario
+			if m["bindii/mcp-endpoint-recon"] > 0 != c.matches || m["bindii/decoy-hit"] > 0 {
+				t.Errorf("matches: %v", m)
+			}
+		})
+	}
+}

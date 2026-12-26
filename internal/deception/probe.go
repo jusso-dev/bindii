@@ -58,6 +58,9 @@ var below = map[string][]string{
 // probeWorkers bounds concurrent probe requests.
 const probeWorkers = 8
 
+// ReasonServes says that the upstream has an endpoint.
+func ReasonServes(method, path string) string { return "upstream serves " + method + " " + path }
+
 // ProbeUpstream checks which decoys the upstream legitimately serves, so a
 // decoy never shadows real content. For each decoy it probes the
 // normalised path (and, for exact decoys, every variant the matcher
@@ -158,7 +161,7 @@ func ProbeUpstream(ctx context.Context, upstream string, decoys []*Decoy, client
 						}
 						switch v {
 						case verdictServed:
-							state, reason = verdictServed, "upstream serves "+m+" "+path
+							state, reason = verdictServed, ReasonServes(m, path)
 							break paths
 						case verdictUnknown:
 							state = verdictUnknown

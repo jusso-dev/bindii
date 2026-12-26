@@ -70,6 +70,7 @@ type Evt struct {
 	IDValue        int // last numeric path segment (object id), 0 when none
 	Decoy          bool
 	Rejected       bool   // see scoring.Event.Rejected
+	KnownEndpoint  bool   // see scoring.Event.Known
 	Encoding       string // comma-separated encoding indicators
 	Evasion        string // those of them that are tricks
 	EvasionInURL   bool   // some of these are in the path or the query
@@ -345,7 +346,7 @@ func FromEvent(ev *scoring.Event, score float64) Evt {
 	e := Evt{
 		Time: ev.Time.Unix(), TimeMs: ev.Time.UnixMilli(), Method: tr(ev.Method), Host: tr(ev.Host), Path: tr(ev.Path), RawPath: tr(ev.RawPath),
 		QueryKeys: ev.QueryKeys, Status: ev.Status, RespBytes: int(ev.RespBytes), BodyBytes: ev.BodyBytes, PayloadSig: int(ev.PayloadSig),
-		SessionKey: ev.SessionKey, MatchedRule: ev.MatchedRule, Decoy: ev.Decoy, Rejected: ev.Rejected(),
+		SessionKey: ev.SessionKey, MatchedRule: ev.MatchedRule, Decoy: ev.Decoy, Rejected: ev.Rejected(), KnownEndpoint: ev.Known,
 		IDValue:  int(ev.IDValue),
 		Encoding: ev.Encoding.String(), Evasion: ev.Encoding.Evasion().String(), EvasionInURL: ev.EncodingInURL.Evasion() != 0, ContentType: ev.ContentType, IsAsset: ev.IsAsset, BrowserLike: ev.BrowserLike,
 		Score: score,

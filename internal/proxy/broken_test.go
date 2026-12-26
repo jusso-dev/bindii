@@ -115,7 +115,7 @@ func TestRequestsThatWorkedBefore(t *testing.T) {
 	for i := range 2 * maxWorked {
 		a.ask(visitor, "GET", "/more", word(i), 200)
 	}
-	if n := len(a.b.worked) + len(a.b.old); n > 2*maxWorked {
+	if n := len(a.b.worked.cur) + len(a.b.worked.old); n > 2*maxWorked {
 		t.Errorf("%d remembered", n)
 	}
 }

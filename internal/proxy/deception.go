@@ -38,6 +38,7 @@ type DeceptionService struct {
 	decoyFilter func([]*deception.Decoy) []*deception.Decoy
 	decoyCfg    []*deception.Decoy
 	probeOn     bool
+	known       *knownEndpoints // is told what the upstreams have
 	upstreams   string // the upstreams probed and clear are for (see upstreamsOf)
 	probe       int    // the latest probe; results of earlier ones are dropped
 	cfg         *config.Config
@@ -124,7 +125,7 @@ func NewDeceptionService(cfg *config.Config, pipeline *Engine, scen *ScenarioSer
 	}
 	store := NewMemoryDecisions(cfg.DecisionAPI.MaxDecisions)
 	d := &DeceptionService{Svc: svc, log: log.With("component", "deception"),
-		probed: map[string]string{}, clear: map[string]bool{}, decoyCfg: decoys, probeOn: probeOn, upstreams: upstreamsOf(cfg),
+		probed: map[string]string{}, clear: map[string]bool{}, decoyCfg: decoys, probeOn: probeOn, known: pipeline.known, upstreams: upstreamsOf(cfg),
 		cfg: cfg, watch: map[string]*decoyWatch{}, recheckEvery: recheckEvery}
 	d.store.Store(store)
 	d.rebuild()
@@ -257,6 +258,11 @@ func (d *DeceptionService) applyProbe(probe int, decoys []*deception.Decoy, serv
 		delete(d.clear, k)
 		if r, ok := served[k]; ok {
 			d.probed[k] = r
+			for _, m := range append([]string{http.MethodGet}, dc.Methods...) {
+				if path := deception.NormalisePath(dc.Path); r == deception.ReasonServes(m, path) {
+					d.known.add(m, path)
+				}
+			}
 		} else if clear[k] {
 			d.clear[k] = true
 		}

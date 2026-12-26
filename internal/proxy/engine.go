@@ -149,6 +149,7 @@ type Engine struct {
 	responders sync.Map // ActionKind -> Responder
 	breaker    *breaker
 	broken     brokenRequests
+	known      *knownEndpoints
 	limiter    *logging.ErrorLimiter
 	now        func() time.Time
 
@@ -167,6 +168,7 @@ func NewEngine(s Settings, log *slog.Logger) *Engine {
 		log:     log.With("component", "pipeline"),
 		breaker: newBreaker(s.ErrorThreshold, s.Window, s.Cooldown),
 		limiter: logging.NewErrorLimiter(10 * time.Second),
+		known:   newKnownEndpoints(),
 		now:     time.Now,
 	}
 	var b [4]byte
@@ -422,6 +424,7 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request, next http.Handler
 		rc.resp = ResponseMeta{Status: status, Bytes: rw.bytes, Duration: e.now().Sub(start)}
 		if rc.FromApp {
 			rc.resp.Broken = e.broken.note(rc, status, start)
+			rc.resp.Known = e.known.note(rc, status)
 		}
 		if rw.bytes == 0 {
 			if sz, ok := w.(interface{ Size() int }); ok && sz.Size() > 0 {

@@ -1,13 +1,14 @@
 name: bindii/mcp-endpoint-recon
 description: A non-browser client probing for MCP or LLM API endpoints, at least two of which the site does not have (404, 410 or 501, or 405 to a POST). Other errors are those of an API's own clients, whose session has expired for example. Browser traffic to similarly named routes, such as a contact form at /messages, is excluded.
 type: counter
-version: 5
-filter: '!evt.BrowserLike && (evt.Status in [404, 410, 501] || evt.Status == 405 && evt.Method == "POST") && (evt.Path == "/messages" || evt.Path matches `^/(mcp|sse|v1/chat/completions|v1/completions|v1/models|v1/embeddings|\.well-known/mcp)(/|$)`)'
+version: 6
+filter: '!evt.BrowserLike && !evt.KnownEndpoint && (evt.Status in [404, 410, 501] || evt.Status == 405 && evt.Method == "POST") && (evt.Path == "/messages" || evt.Path matches `^/(mcp|sse|v1/chat/completions|v1/completions|v1/models|v1/embeddings|\.well-known/mcp)(/|$)`)'
 groupby: evt.Client.IP
 # One alone says little. MCP servers answer GET with 405 if they have no
 # stream to offer, and 404 once a session has expired, and their clients then
 # begin another. A probe for /mcp alone meets the decoy that is there if the
-# site has no such server.
+# site has no such server. An API for language models answers 404 for a model that
+# it does not have, which is no search for the endpoint: it is known then.
 distinct: evt.Path
 cleared_by: "evt.Status in 200..299 && evt.Method != 'OPTIONS'"
 window: 10m

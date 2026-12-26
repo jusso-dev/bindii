@@ -81,6 +81,9 @@ type ResponseMeta struct {
 	// Broken reports a server error for which the request is not to blame (see
 	// brokenRequests).
 	Broken bool
+	// Known reports that the application has this endpoint (see
+	// knownEndpoints).
+	Known bool
 }
 
 // RequestContext carries per-request state through the pipeline. It is
