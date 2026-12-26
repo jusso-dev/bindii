@@ -98,6 +98,7 @@ func New(opts Options) (*Bindii, error) {
 	started := false
 	defer func() {
 		if !started {
+			cancel()
 			_ = b.Close(ctx) // end what was started before the error
 		}
 	}()
