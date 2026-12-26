@@ -8,7 +8,7 @@ import (
 )
 
 // maxHeaderText is how much of the header fields is read for HeaderTricks.
-const maxHeaderText = 32 << 10
+const maxHeaderText = 8 << 10
 
 // notTricks are fields that have quotes and function calls for other reasons:
 // addresses, names of files, and what programs tell about themselves. Passwords
@@ -91,23 +91,18 @@ func isKeyName(name string) bool {
 	return false
 }
 
-// headerKey returns a hash of the key that a program identifies itself with, or
+// headerKey returns a hash of the keys that a program identifies itself with, or
 // 0. Other ways to sign a request are new each time.
-func headerKey(header http.Header) uint64 {
+func headerKey(header http.Header) (sum uint64) {
 	for _, name := range keyFields {
-		if v := header.Get(name); v != "" {
-			return keyHash(v)
-		}
+		sum += keyHash(header.Get(name))
 	}
-	scheme, token, ok := strings.Cut(header.Get("Authorization"), " ")
-	if !ok {
-		return 0
-	}
+	scheme, token, _ := strings.Cut(header.Get("Authorization"), " ")
 	switch lowerASCII(scheme) {
 	case "bearer", "token", "apikey", "api-key", "key":
-		return keyHash(strings.TrimPrefix(strings.TrimSpace(token), "token="))
+		sum += keyHash(strings.TrimPrefix(strings.TrimSpace(token), "token="))
 	}
-	return 0
+	return sum
 }
 
 // keyHash returns a hash of a key that somebody could have found or guessed, or

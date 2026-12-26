@@ -2,9 +2,12 @@ name: bindii/object-enumeration
 description: One object after another by its number (/invoices/1001, /invoices/1002, ?user_id=7), most of which the application refuses or does not have.
 type: counter
 version: 1
-# Only numbers count, because they can be guessed. A program that synchronises
-# asks for some that are gone as well, but gets most of them. One that looks
-# whether an object is there before it creates it does the latter, too.
+# Only logged: for many programs a 404 is a good answer, because an order has no
+# refund and a contact no picture. Where numbers are given out one by one and
+# nobody has a reason to ask for others, a challenge or a block will do.
+#
+# Only numbers count, because they can be guessed. A program that looks whether an
+# object is there before it creates it is left out.
 filter: "evt.Object != 0 && evt.Rejected && evt.Status in [403, 404, 410] && evt.OftenRejected && !evt.OftenCreates && !evt.IsAsset"
 groupby: evt.Client.IP
 distinct: evt.Object
@@ -15,9 +18,9 @@ window: 1m
 threshold: 30
 labels:
   category: agentic-attack
-  confidence: medium
+  confidence: low
 decision:
-  action: challenge
+  action: log
   duration: 15m
   scope: ip
 reentry_guard: 5m

@@ -35,9 +35,9 @@ func TestOnePasswordForManyUsers(t *testing.T) {
 	}
 }
 
-// Whoever goes through a list of API keys gets the challenge. An office whose
-// people have to sign in again in the morning does not, nor does a program with
-// an old key, or one whose key is good.
+// Whoever goes through a list of API keys is noticed, but only logged. An office
+// whose people have to sign in again in the morning is not, if its tokens say
+// whose they are, nor is a program with an old key, or one whose key is good.
 func TestKeysThatAreTriedOut(t *testing.T) {
 	for name, c := range map[string]struct {
 		header, value string // with a number
@@ -63,13 +63,16 @@ func TestKeysThatAreTriedOut(t *testing.T) {
 			x.SetText("/api/me", "", nil)
 			x.SetStatus(c.status)
 			for _, m := range e.Process(x, 0) {
-				if m.Action != "log" && first == 0 {
+				if m.Action != "log" {
+					t.Fatalf("%s: held by %s", name, m.Scenario)
+				}
+				if first == 0 {
 					first = i + 1
 				}
 			}
 		}
 		if (first > 0) != c.want || first > 0 && first < 60 {
-			t.Errorf("%s: held after %d", name, first)
+			t.Errorf("%s: noticed after %d", name, first)
 		}
 	}
 }

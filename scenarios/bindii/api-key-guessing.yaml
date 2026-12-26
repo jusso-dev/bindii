@@ -1,0 +1,21 @@
+name: bindii/api-key-guessing
+description: Many different API keys from one address that the application refuses, as from somebody who goes through a list of keys that have leaked.
+type: counter
+version: 1
+# Only logged: when the tokens of a whole office have expired, or the signed links
+# of a gallery, that looks the same. Where an application has keys that do not
+# expire, a challenge or a block will do.
+filter: "evt.Key != 0 && !evt.IsAsset"
+groupby: evt.Client.IP
+distinct: evt.Key
+burst: 1s
+window: 10m
+threshold: 60
+labels:
+  category: credential-attack
+  confidence: low
+decision:
+  action: log
+  duration: 1h
+  scope: ip
+reentry_guard: 10m

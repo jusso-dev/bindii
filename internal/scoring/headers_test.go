@@ -78,7 +78,7 @@ func TestKeys(t *testing.T) {
 		}
 		ev.SetText("/api/me", query, nil)
 		ev.SetStatus(status)
-		return ev.Guess()
+		return ev.Key()
 	}
 	const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhbm4ifQ.c2lnbmF0dXJl"
 	for _, c := range [][3]string{

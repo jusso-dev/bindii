@@ -78,6 +78,7 @@ type Evt struct {
 	Rejected       bool   // see scoring.Event.Rejected
 	KnownEndpoint  bool   // see scoring.Event.Known
 	Guess          int    // see scoring.Event.Guess
+	Key            int    // see scoring.Event.Key
 	Sprayed        bool   // the password was that of another user a moment ago; see scoring.Guesses
 	Encoding       string // comma-separated encoding indicators
 	Evasion        string // see scoring.Event.Evasion
@@ -361,7 +362,7 @@ func FromEvent(ev *scoring.Event, score float64) Evt {
 	e := Evt{
 		Time: ev.Time.Unix(), TimeMs: ev.Time.UnixMilli(), Method: tr(ev.Method), Host: tr(ev.Host), Path: tr(ev.Path), RawPath: tr(ev.RawPath),
 		QueryKeys: ev.QueryKeys, Status: ev.Status, RespBytes: int(ev.RespBytes), PayloadSig: int(cmp.Or(ev.PayloadHash, ev.PayloadSig)), // #nosec G115 -- a hash
-		SessionKey: ev.SessionKey, MatchedRule: ev.MatchedRule, Decoy: ev.Decoy, Rejected: ev.Rejected(), KnownEndpoint: ev.Known, Guess: int(ev.Guess()), // #nosec G115 -- a hash
+		SessionKey: ev.SessionKey, MatchedRule: ev.MatchedRule, Decoy: ev.Decoy, Rejected: ev.Rejected(), KnownEndpoint: ev.Known, Guess: int(ev.Guess()), Key: int(ev.Key()), // #nosec G115 -- a hash
 
 		IDValue:  int(ev.IDValue),
 		Object:   int(ev.Object), // #nosec G115 -- a hash

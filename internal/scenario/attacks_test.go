@@ -11,8 +11,9 @@ import (
 )
 
 // What somebody tries first with an application, five times a second, and after
-// how many requests they are held at the latest. 0 is for what only the
-// application could tell, because it answers as if all were well.
+// how many requests they are held at the latest. 0 is for what is not noticed,
+// most of it because the application answers as if all were well. A negative
+// number is for what is only logged, because ordinary programs do the same.
 func TestTypicalAttacks(t *testing.T) {
 	const form, page = asForm, "text/html; charset=UTF-8"
 	word := func(i int) string { return kitchen[i%24] + kitchen[(i*7+i/24)%24] + fmt.Sprint(i%10) }
@@ -34,10 +35,10 @@ func TestTypicalAttacks(t *testing.T) {
 		answer string
 		held   int
 	}{
-		"numbers in the path":     {func(i int) request { return get(fmt.Sprintf("/api/invoices/%d", 1000+i*17), "") }, 403, asJSON, 40},
-		"numbers in the query":    {func(i int) request { return get("/api/invoice", fmt.Sprintf("id=%d", 1000+i)) }, 404, asJSON, 40},
-		"numbers in JSON":         {func(i int) request { return post("/api/invoice", asJSON, fmt.Sprintf(`{"id":%d}`, 1000+i)) }, 403, asJSON, 40},
-		"numbers of gift cards":   {func(i int) request { return get(fmt.Sprintf("/api/giftcards/%d/balance", 4006381000000000+i*7919), "") }, 404, asJSON, 40},
+		"numbers in the path":     {func(i int) request { return get(fmt.Sprintf("/api/invoices/%d", 1000+i*17), "") }, 403, asJSON, -40},
+		"numbers in the query":    {func(i int) request { return get("/api/invoice", fmt.Sprintf("id=%d", 1000+i)) }, 404, asJSON, -40},
+		"numbers in JSON":         {func(i int) request { return post("/api/invoice", asJSON, fmt.Sprintf(`{"id":%d}`, 1000+i)) }, 403, asJSON, -40},
+		"numbers of gift cards":   {func(i int) request { return get(fmt.Sprintf("/api/giftcards/%d/balance", 4006381000000000+i*7919), "") }, 404, asJSON, -40},
 		"numbers, all handed out": {func(i int) request { return get(fmt.Sprintf("/api/invoices/%d", 1000+i), "") }, 200, asJSON, 0},
 		"UUIDs, which nobody guesses": {func(i int) request {
 			return get(fmt.Sprintf("/api/invoices/0e3cc6c1-5b0c-4c1b-9d39-%012x", i*7919), "")
@@ -49,9 +50,9 @@ func TestTypicalAttacks(t *testing.T) {
 		"passwords, 401":                 {func(i int) request { return post("/api/login", asJSON, `{"user":"cook","password":"`+word(i)+`"}`) }, 401, asJSON, 20},
 		"passwords, the form again":      {func(i int) request { return post("/login", form, "user=cook&password="+word(i)) }, 200, page, 20},
 		"codes, 401":                     {func(i int) request { return post("/login/otp", form, fmt.Sprintf("code=%06d", i*7919)) }, 401, page, 20},
-		"API keys in the header":         {func(i int) request { return with("X-Api-Key", word(i)+word(i*3+1)) }, 403, asJSON, 70},
-		"API keys in the query":          {func(i int) request { return get("/api/me", "api_key="+word(i)+word(i*3+1)) }, 401, asJSON, 70},
-		"tokens":                         {func(i int) request { return with("Authorization", "Bearer sk-"+word(i)+word(i*3+1)) }, 401, asJSON, 70},
+		"API keys in the header":         {func(i int) request { return with("X-Api-Key", word(i)+word(i*3+1)) }, 403, asJSON, -70},
+		"API keys in the query":          {func(i int) request { return get("/api/me", "api_key="+word(i)+word(i*3+1)) }, 401, asJSON, -70},
+		"tokens":                         {func(i int) request { return with("Authorization", "Bearer sk-"+word(i)+word(i*3+1)) }, 401, asJSON, -70},
 		"sessions, which nobody guesses": {func(i int) request { return with("Cookie", "session="+word(i)+word(i*3+1)) }, 401, asJSON, 0},
 		"names of files":                 {func(i int) request { return get("/"+word(i)+".php", "") }, 404, page, 40},
 		"names of files, a page for all": {func(i int) request { return get("/"+word(i)+".php", "") }, 200, page, 0},
@@ -61,13 +62,13 @@ func TestTypicalAttacks(t *testing.T) {
 		}, 400, asJSON, 60},
 		"ports to load": {func(i int) request {
 			return post("/preview", asJSON, fmt.Sprintf(`{"url":"http://127.0.0.1:%d/"}`, 1000+i))
-		}, 500, asJSON, 20},
+		}, 500, asJSON, 0},
 		"injection, 500":              {func(i int) request { return get("/items", "q="+word(i)+"'+union+select+"+word(i*3)) }, 500, page, 20},
 		"blind injection, some 500":   {func(i int) request { return get("/items", "id="+strings.ReplaceAll(blind(i), " ", "+")) }, -500, page, 60},
 		"blind injection in a cookie": {func(i int) request { return with("Cookie", "lang=en; id="+strings.ReplaceAll(blind(i), ",", "%2C")) }, -500, page, 60},
 		"paths of files":              {func(i int) request { return get("/download", "file="+strings.Repeat("..%2F", 1+i%8)+"etc%2F"+word(i)) }, 400, page, 60},
 	} {
-		e, first := bundled(t), 0
+		e, first, logged := bundled(t), 0, 0
 		sc := scoring.NewEngine(scoring.DefaultSettings(), scoring.Options{})
 		for i := range 300 {
 			r := c.send(i)
@@ -90,12 +91,18 @@ func TestTypicalAttacks(t *testing.T) {
 				if m.Action != "log" && first == 0 {
 					first = i + 1
 				}
+				if m.Action == "log" && logged == 0 && m.Scenario != "bindii/agentic-machine-cadence" {
+					logged = -(i + 1)
+				}
 			}
 			sc.ObserveSync(*x)
 		}
 		_ = sc.Close(t.Context())
-		if first > c.held || first == 0 && c.held > 0 {
-			t.Errorf("%s: held after %d requests, want at most %d (0 is never)", name, first, c.held)
+		if first == 0 {
+			first = logged
+		}
+		if (first > 0) != (c.held > 0) || (first < 0) != (c.held < 0) || max(first, -first) > max(c.held, -c.held) {
+			t.Errorf("%s: %d, want %d at most", name, first, c.held)
 		}
 	}
 }

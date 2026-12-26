@@ -7,7 +7,8 @@ import (
 )
 
 // Whoever goes through the numbers of objects, and is refused most of them, is
-// noticed. Programs that ask for many, and people who open lists, are not.
+// noticed, but only logged. Programs that ask for many, and people who open
+// lists, are not even that, as a rule.
 func TestObjectEnumeration(t *testing.T) {
 	type request struct {
 		method, path, body string
@@ -77,7 +78,10 @@ func TestObjectEnumeration(t *testing.T) {
 				x.SetText(path, query, []byte(r.body))
 				x.SetStatus(r.status)
 				for _, m := range run(e, x) {
-					if first == 0 && m.Action != "log" {
+					if m.Action != "log" && m.Scenario != "bindii/agentic-rapid-enumeration" { // which is for files
+						t.Fatalf("%s: held by %s", name, m.Scenario)
+					}
+					if first == 0 {
 						first = n
 					}
 				}

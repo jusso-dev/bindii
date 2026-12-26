@@ -162,20 +162,22 @@ func (ev *Event) judged() bool {
 	return ev.passed
 }
 
-// Guess returns a hash of the user name and the password or code, or else of the
-// API key, if there was one and the answer says something about it, or 0. It has
-// a seed that is new at every start and leaves nothing to learn about them.
+// Guess returns a hash of the user name and the password or code, if there was one
+// and the answer says something about it, or 0. It has a seed that is new at
+// every start and leaves nothing to learn about them.
 func (ev *Event) Guess() uint64 {
 	if !ev.judged() {
 		return 0
 	}
-	if g := ev.guess(); g != 0 || ev.Status != 401 && ev.Status != 403 {
-		return g
+	return ev.guess()
+}
+
+// Key returns a hash of the API key that was refused, if there was one, or 0.
+func (ev *Event) Key() uint64 {
+	if ev.Status != 401 && ev.Status != 403 || ev.ByBindii {
+		return 0
 	}
-	if ev.key != 0 {
-		return ev.key
-	}
-	return ev.queryKey
+	return ev.key ^ ev.queryKey
 }
 
 func (ev *Event) basicRefused() bool {
@@ -369,8 +371,7 @@ func (ev *Event) SetText(rawPath, rawQuery string, body []byte) {
 	ev.queryKey = 0
 	for pair := range strings.SplitSeq(q, "&") {
 		if name, value, _ := strings.Cut(pair, "="); isKeyName(name) {
-			ev.queryKey = keyHash(value)
-			break
+			ev.queryKey += keyHash(value)
 		}
 	}
 	object := newObjectID(ev.Path, ev.RawPath)

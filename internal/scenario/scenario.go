@@ -132,6 +132,7 @@ var groupFields = map[string]func(*Evt) string{
 	"evt.IDValue":               func(e *Evt) string { return itoa(e.IDValue) },
 	"evt.Guess":                 func(e *Evt) string { return itoa(e.Guess) },
 	"evt.Object":                func(e *Evt) string { return itoa(e.Object) },
+	"evt.Key":                   func(e *Evt) string { return itoa(e.Key) },
 }
 
 // payloadField is the one that stands for a payload.

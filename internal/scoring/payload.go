@@ -142,8 +142,6 @@ func normToken(name string, w word) string {
 		}
 	}
 	switch ph := classify(id); {
-	case ph == "{int}" && w.before == ":" && isHostName(name): // a port
-		return t
 	case ph != "":
 		return ph
 	case isTime(t):
@@ -154,11 +152,6 @@ func normToken(name string, w word) string {
 		return "{id}"
 	}
 	return t
-}
-
-// isHostName reports an address that a port may follow. An hour is none.
-func isHostName(s string) bool {
-	return isDotted(s) || strings.EqualFold(s, "localhost") || strings.IndexByte(s, '.') > 0 && isLetter(s[len(s)-1]|0x20)
 }
 
 // numbersRequests are names of values that are new with every request, whatever
@@ -507,12 +500,7 @@ func payload(normPath, params, rawQuery string, body []byte, basic uint64, conte
 			object.named(name, w.text)
 			t := normToken(last, w)
 			if content := prefix == "b:" && file || f.in && f.file; !content {
-				if isHostName(t) || w.before == ":" && isInt(t) { // or a port, see normToken: often nothing else differs
-					// Words that differ in the last letter have much the same hash,
-					// which is as it should be for msg-17 and msg-18, but not here.
-					t = strings.ToLower(t)
-					add(prefix, t+prefix+t, 3)
-				} else if isMeasure(t) {
+				if isMeasure(t) {
 					add(prefix, "{int}", 1)
 				} else {
 					add(prefix, strings.ToLower(t), 1)
