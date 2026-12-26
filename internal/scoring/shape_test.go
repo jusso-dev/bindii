@@ -82,6 +82,37 @@ func TestShape(t *testing.T) {
 			request{path: "/", query: "q=50%25"}, nil,
 			[]request{{path: "/", query: "q=50%"}, {path: "/", query: "q=50%2525"}},
 		},
+		"what a database calculates": {
+			request{path: "/items", query: "id=1'+and+ascii(substring(pw,1,1))>64--+-&page=2"},
+			[]request{{path: "/items", query: "id=1'+and+ascii(substring(pw,1,1))>64--+-&page=3"}},
+			[]request{
+				{path: "/items", query: "id=1'+and+ascii(substring(pw,1,1))>96--+-&page=2"},
+				{path: "/items", query: "id=1'+and+ascii(substring(pw,2,1))>64--+-&page=2"},
+			},
+		},
+		"the same in JSON": {
+			request{path: "/items", body: `{"id":"1\" and ascii(substring(pw,1,1))<64","page":2}`},
+			[]request{{path: "/items", body: `{"id":"1\" and ascii(substring(pw,1,1))<64","page":3}`}},
+			[]request{{path: "/items", body: `{"id":"1\" and ascii(substring(pw,1,1))<96","page":2}`}},
+		},
+		"in XML": {
+			request{path: "/items", body: `<item><id>1' and ascii(substring(pw,1,1))>64</id><page>2</page></item>`},
+			[]request{{path: "/items", body: `<item><id>1' and ascii(substring(pw,1,1))>64</id><page>3</page></item>`}},
+			[]request{{path: "/items", body: `<item><id>1' and ascii(substring(pw,1,1))>96</id><page>2</page></item>`}},
+		},
+		"in XML with a text as it is": {
+			request{path: "/items", body: `<id><![CDATA[1' and ascii(substring(pw,1,1))<64]]></id>`}, nil,
+			[]request{{path: "/items", body: `<id><![CDATA[1' and ascii(substring(pw,1,1))<96]]></id>`}},
+		},
+		"in the path": {
+			request{path: "/items/1'%20and%20ascii(pw)%3E64"}, nil,
+			[]request{{path: "/items/1'%20and%20ascii(pw)%3E96"}, {path: "/items/1%27%20and%20ascii%28pw%29%3E64"}},
+		},
+		"the key of an entity": {
+			request{path: "/odata/Orders(7)/Items('A-7')"},
+			[]request{{path: "/odata/Orders(8)/Items('A-7')"}},
+			[]request{{path: "/odata/Orders(7)/Items('A-7'')"}, {path: "/odata/Orders(7-1)/Items('A-7')"}},
+		},
 		"what else is the same": {
 			request{path: "/", body: "a", kind: "application/json"}, nil,
 			[]request{{path: "/", body: "a", kind: "application/xml"}, {path: "/", body: "a"}},

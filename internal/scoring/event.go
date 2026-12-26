@@ -69,9 +69,10 @@ type Event struct {
 	basic              uint64 // a hash of the user name and password of basic authentication
 	passwordField      bool
 	credentials        credentials
-	passed             bool // the password may have been refused all the same, see mayHaveRefused
-	formAgain          bool // a form was answered with a page, see SetAnswer
-	searched           bool // by SearchGuess
+	numbers            uint64 // see the function of that name
+	passed             bool   // the password may have been refused all the same, see mayHaveRefused
+	formAgain          bool   // a form was answered with a page, see SetAnswer
+	searched           bool   // by SearchGuess
 
 	// Derived attributes used by detectors.
 	Encoding      EncodingFlags // encoding indicators seen in path, query and body
@@ -307,6 +308,7 @@ func (ev *Event) SetText(rawPath, rawQuery string, body []byte) {
 	ev.passwordField = hasPasswordField(plainLetters(q)) || hasPasswordField(plainLetters(string(body[:min(len(body), maxSignInText)]))) ||
 		len(body) > maxSignInText && hasPasswordField(plainLetters(string(body[max(maxSignInText, len(body)-maxTail):])))
 	ev.PayloadSig, ev.PayloadHash, ev.credentials = payload(ev.Path, pathParams(rawPath), rawQuery, body, ev.basic, ev.ContentType)
+	ev.numbers = numbers(ev.RawPath, rawQuery, body, ev.ContentType)
 	if code := codeInPath(ev.RawPath); code != "" {
 		ev.credentials.all ^= maphash.String(basicSeed, code)
 		ev.PayloadHash ^= ev.credentials.all

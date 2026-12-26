@@ -11,7 +11,7 @@ import (
 // PayloadID tells how much a payload differs from another one.
 type PayloadID struct {
 	Sig         uint64 // Event.PayloadSig
-	hash, guess uint32 // of Event.PayloadHash, and of Event.Guess
+	hash, guess uint32 // of Event.PayloadHash, and of Event.Guess and Event.numbers
 }
 
 // Change is how much a payload differs from another.
@@ -31,14 +31,15 @@ const (
 func (ev *Event) PayloadID() PayloadID {
 	fold := func(h uint64) uint32 { return uint32(h ^ h>>32) } // #nosec G115 -- a hash
 	id := PayloadID{Sig: ev.PayloadSig, hash: fold(ev.PayloadHash)}
-	if g := ev.Guess(); g != 0 {
+	if g := ev.Guess() ^ ev.numbers; g != 0 {
 		id.guess = fold(g) | 1
 	}
 	return id
 }
 
 // Change compares two payloads. Another password, or the same one for another
-// user, is always different, whatever else is in the request.
+// user, is always different, whatever else is in the request. So are other
+// numbers for a database to calculate with.
 func (p PayloadID) Change(q PayloadID) Change {
 	switch {
 	case p.hash != 0 && p.hash == q.hash:
@@ -247,6 +248,64 @@ func codeInPath(rawPath string) string {
 	return rawPath
 }
 
+// numbers returns a hash of the numbers in values that may tell a database or a
+// shell to calculate something, or 0. Whoever reads a password that way sends the
+// same words each time: is the 3rd letter after 96? Numbers of ten digits are
+// times, and those of two after a colon are minutes.
+func numbers(rawPath, rawQuery string, body []byte, contentType string) uint64 {
+	var h maphash.Hash
+	h.SetSeed(basicSeed)
+	found := false
+	value := func(s string) {
+		if strings.IndexAny(s, "0123456789") < 0 || !mayCalculate(s) {
+			return
+		}
+		_ = h.WriteByte(1)
+		_ = eachToken(s, func(w word) bool {
+			if t := strings.TrimLeft(w.text, "0"); isInt(w.text) && len(t) < 10 && (len(w.text) != 2 || w.before != ":") {
+				found = true
+				_, _ = h.WriteString(t)
+				_ = h.WriteByte(0)
+			}
+			return true
+		})
+	}
+	escaped := func(s string) {
+		for pair := range strings.SplitSeq(s, "&") {
+			_, v, _ := strings.Cut(pair, "=")
+			if u, err := url.QueryUnescape(v); err == nil {
+				v = u
+			}
+			value(v)
+		}
+	}
+	if mayCalculate(rawPath) {
+		if p, err := url.PathUnescape(rawPath); err == nil {
+			rawPath = p
+		}
+		value(keyInPath.ReplaceAllString(rawPath, ""))
+	}
+	escaped(truncEscaped(rawQuery, maxQueryText))
+	text := string(body[:min(len(body), maxBodySignature)])
+	switch {
+	case isFile(contentType):
+	case contentType == "application/x-www-form-urlencoded":
+		escaped(text)
+	case isJSON(strings.TrimLeft(text, " \t\r\n")):
+		eachString(text, value)
+	default: // each line, because the parts of a form are not only their values
+		for line := range strings.SplitSeq(text, "\n") {
+			if !strings.HasPrefix(line, "--") && !strings.HasPrefix(line, "Content-") {
+				value(line)
+			}
+		}
+	}
+	if !found {
+		return 0
+	}
+	return max(h.Sum64(), 1)
+}
+
 // isFile reports whether a body is a file that nobody types.
 func isFile(mediaType string) bool {
 	switch mediaType {
@@ -401,7 +460,7 @@ func payload(normPath, params, rawQuery string, body []byte, basic uint64, conte
 				}
 			}
 			// Longer numbers are times.
-			if r.add(name, w.text) || literal && t == "{int}" && len(w.text) < 10 {
+			if r.add(name, w.text) || literal && t == "{int}" && len(strings.TrimLeft(w.text, "0")) < 10 {
 				t = w.text
 			}
 			_, _ = h.WriteString(w.before)
