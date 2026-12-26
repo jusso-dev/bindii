@@ -134,7 +134,7 @@ Key and secret files are never read: only their paths appear. Review the bundle 
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET | `/admin/v1/status` | Version, uptime, mode, component health, 24 hour counters, decision counts, feeds, tarpit, rollback |
-| GET | `/admin/v1/decisions` | List decisions (`scope`, `origin`, `action`, `include_expired`, `limit`) |
+| GET | `/admin/v1/decisions` | List decisions (`scope`, `origin`, `action`, `include_expired`, `limit`, 100 by default). `more` is true if the limit has left some out |
 | POST | `/admin/v1/decisions` | Add a manual decision (`scope`, `value`, `action`, `duration`, `reason`, `enforce_in_shadow`) |
 | DELETE | `/admin/v1/decisions/{id}` | Delete one decision |
 | DELETE | `/admin/v1/decisions?scope=&value=` | Delete every decision for a scope and value |

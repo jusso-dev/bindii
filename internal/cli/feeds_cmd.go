@@ -445,7 +445,7 @@ func newFeedsListCmd(g *globalOptions) *cobra.Command {
 				State  feeds.SourceState `json:"state"`
 				Stored []string          `json:"stored_versions"`
 			}
-			var rows []feedRow
+			rows := []feedRow{} // a list in JSON as well when there are none
 			for _, s := range cfg.Feeds.Sources {
 				st, err := store.LoadState(s.Name)
 				if err != nil {

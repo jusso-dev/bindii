@@ -221,7 +221,13 @@ func newDecisionsListCmd(g *globalOptions) *cobra.Command {
 			for _, r := range out.Expired {
 				row(w, r.ID, r.Scope, r.Value, r.Action, r.Origin, orDash(r.Scenario), r.Cause+" "+ago(r.RemovedAt, now), note(r.Decision))
 			}
-			return w.Flush()
+			if err := w.Flush(); err != nil {
+				return err
+			}
+			if out.More {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "there are more than these %d; --limit shows more\n", len(out.Decisions))
+			}
+			return nil
 		},
 	}
 	cmd.Flags().StringVar(&scope, "scope", "", "only this scope (ip, cidr, client, correlation, session, ja4, asn)")

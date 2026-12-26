@@ -121,6 +121,22 @@ func TestCLIAgainstDaemon(t *testing.T) {
 	if code != 0 || json.Unmarshal([]byte(out), &dl) != nil || len(dl.Decisions) != 1 {
 		t.Fatalf("list json: %d %q", code, out)
 	}
+	// A list that is cut off says so, and an empty one is a list in JSON too.
+	if code, _, _ = run("--config", cfg, "decisions", "add", "--scope", "asn", "--value", "64500", "--action", "log"); code != 0 {
+		t.Fatalf("second add: %d", code)
+	}
+	for limit, more := range map[string]bool{"1": true, "2": false} {
+		code, out, errOut = run("--config", cfg, "decisions", "list", "--limit", limit)
+		both := strings.Contains(out, "64500") && strings.Contains(out, "203.0.113.7")
+		if code != 0 || strings.Contains(errOut, "--limit") != more || both == more {
+			t.Fatalf("list --limit %s: %d %q %q", limit, code, out, errOut)
+		}
+	}
+	for _, args := range [][]string{{"feeds", "list"}, {"rollout", "report"}, {"decisions", "list", "--scope", "ja4"}, {"decoys", "list"}} {
+		if code, out, errOut = run(append([]string{"--config", cfg, "-o", "json"}, args...)...); code == 0 && strings.Contains(out, "null") {
+			t.Errorf("%v: %q", args, out)
+		}
+	}
 	if code, _, _ = run("--config", cfg, "decisions", "add", "--scope", "ip", "--value", "nope", "--action", "block"); code != ExitValidation {
 		t.Fatalf("invalid add exit code %d", code)
 	}

@@ -231,7 +231,7 @@ func (r *Reporter) snapshot(now time.Time, n int) Report {
 		Since: r.since, GeneratedAt: now, Requests: r.requests.Load(), WouldEnforce: r.would,
 		ByOutcome: r.outcome.top(n), ByAction: r.action.top(n), ByScenario: r.scen.top(n),
 		TopIPs: r.ips.top(n), TopASNs: r.asns.top(n), TopPaths: r.paths.top(n), TopUserAgents: r.uas.top(n),
-		Allowlisted: r.allow.top(n), PossibleFalsePositives: r.seededFP, FlaggedClients: r.seededFlagged,
+		FalsePositives: []FalsePositive{}, Allowlisted: r.allow.top(n), PossibleFalsePositives: r.seededFP, FlaggedClients: r.seededFlagged,
 	}
 	r.mu.Unlock()
 	rep.FlaggedClients += uint64(r.nflagged.Load())

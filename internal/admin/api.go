@@ -306,7 +306,9 @@ func splitList(vs []string) []string {
 // DecisionList is the decisions response.
 type DecisionList struct {
 	Decisions []decision.Decision `json:"decisions"`
-	Expired   []decision.Removed  `json:"recently_removed,omitempty"`
+	// More reports that the limit has left some out.
+	More    bool               `json:"more,omitempty"`
+	Expired []decision.Removed `json:"recently_removed,omitempty"`
 }
 
 func (a *API) listDecisions(w http.ResponseWriter, r *http.Request) {
@@ -321,7 +323,10 @@ func (a *API) listDecisions(w http.ResponseWriter, r *http.Request) {
 	if action != "" {
 		keep = func(d decision.Decision) bool { return d.Action == action }
 	}
-	out := DecisionList{Decisions: a.o.Backend.Decisions().Find(f, keep, limit)}
+	out := DecisionList{Decisions: a.o.Backend.Decisions().Find(f, keep, limit+1)}
+	if len(out.Decisions) > limit {
+		out.Decisions, out.More = out.Decisions[:limit], true
+	}
 	if inc {
 		for _, d := range a.o.Backend.Decisions().RecentlyRemoved(f, 0) {
 			if action != "" && d.Action != action {
