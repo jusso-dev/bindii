@@ -39,8 +39,8 @@ type DeceptionService struct {
 	decoyCfg    []*deception.Decoy
 	probeOn     bool
 	known       *knownEndpoints // is told what the upstreams have
-	upstreams   string // the upstreams probed and clear are for (see upstreamsOf)
-	probe       int    // the latest probe; results of earlier ones are dropped
+	upstreams   string          // the upstreams probed and clear are for (see upstreamsOf)
+	probe       int             // the latest probe; results of earlier ones are dropped
 	cfg         *config.Config
 	watch       map[string]*decoyWatch // by decoy key; see recheck
 	// recheckEvery is the constant of that name, but in tests.
