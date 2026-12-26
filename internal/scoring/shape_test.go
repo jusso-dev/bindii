@@ -77,3 +77,30 @@ func TestShape(t *testing.T) {
 		}
 	}
 }
+
+// Whatever is put into a request, other than digits in a number or an id, makes
+// it another one. Only then is it safe to let off what worked before.
+func FuzzShapeSeesEveryCharacter(f *testing.F) {
+	for _, s := range []string{"", "q=blue&id=7", `{"q":"orders","id":12,"at":"2026-12-26T16:00:00Z"}`, "0e3cc6c1-5b0c-4c1b-9d39-6c5a3c0a8d11", "\x03\x04", "a.b-c_d+e", "9f86d081884c7d659a2feaa0c55ad015"} {
+		f.Add(s, uint(1), byte('\''), false)
+		f.Add(s, uint(3), byte(3), true)
+		f.Add(s, uint(0), byte('-'), false)
+	}
+	seed := maphash.MakeSeed()
+	f.Fuzz(func(t *testing.T, s string, at uint, c byte, inPath bool) {
+		if isAlnum(c) || len(s) > 4<<10 {
+			return
+		}
+		i := int(at % uint(len(s)+1)) // #nosec G115 -- less than the length
+		with := s[:i] + string([]byte{c}) + s[i:]
+		shape := func(s string) uint64 {
+			if inPath {
+				return Shape(seed, "GET", s, "", "", false)
+			}
+			return Shape(seed, "POST", "/", "", s, false)
+		}
+		if shape(s) == shape(with) {
+			t.Errorf("%q is the same as %q", with, s)
+		}
+	})
+}
