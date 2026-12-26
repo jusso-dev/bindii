@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jusso-dev/bindii/internal/identity"
 	"github.com/jusso-dev/bindii/internal/stopwrite"
 )
 
@@ -56,7 +57,7 @@ type Tarpit struct {
 	drain    context.CancelFunc
 
 	mu    sync.Mutex
-	perIP map[netip.Prefix]int // see clientNet
+	perIP map[netip.Prefix]int // see identity.HostNet, or one IPv6 host could take all slots
 
 	onDisconnect atomic.Pointer[DisconnectFunc]
 }
@@ -94,20 +95,9 @@ func (t *Tarpit) OnDisconnect(f DisconnectFunc) { t.onDisconnect.Store(&f) }
 // ErrTarpitFull reports that a limit was reached.
 var ErrTarpitFull = errors.New("tarpit full")
 
-// clientNet is what MaxPerIP counts: an address, or the /64 of an IPv6 one,
-// because every host has that many and could take all slots with them.
-func clientNet(ip netip.Addr) netip.Prefix {
-	bits := ip.BitLen()
-	if ip.Is6() && !ip.Is4In6() {
-		bits = 64
-	}
-	p, _ := ip.Prefix(bits)
-	return p
-}
-
 // acquire reserves a slot for ip with a body of n bytes.
 func (t *Tarpit) acquire(ip netip.Addr, n int) bool {
-	from := clientNet(ip)
+	from := identity.HostNet(ip)
 	if t.active.Add(1) > int64(t.opts.MaxConnections) {
 		t.active.Add(-1)
 		return false
@@ -131,7 +121,7 @@ func (t *Tarpit) acquire(ip netip.Addr, n int) bool {
 }
 
 func (t *Tarpit) release(ip netip.Addr, n int) {
-	from := clientNet(ip)
+	from := identity.HostNet(ip)
 	t.mu.Lock()
 	if t.perIP[from] <= 1 {
 		delete(t.perIP, from)

@@ -217,10 +217,7 @@ func (t *distinctTracker) stickyCommon(inputs string, common bool) bool {
 }
 
 func (t *distinctTracker) observe(key string, ip netip.Addr, now time.Time, window time.Duration) int {
-	b := ip.As16()
-	if ip.Unmap().Is6() {
-		clear(b[8:]) // every IPv6 host has a /64 of addresses of its own
-	}
+	b := HostNet(ip).Addr().As16()
 	h := maphash.Bytes(t.seed, b[:])
 	nowN := now.UnixNano()
 	cutoff := nowN - int64(window)

@@ -63,6 +63,20 @@ func DefaultPrefix(ip netip.Addr) netip.Prefix {
 	return p
 }
 
+// HostNet returns the addresses that one client on the internet can use as it
+// likes: its IPv4 address, or the /64 of its IPv6 one, because every host has
+// that many. An internal network has many people in one /64, and nobody outside
+// has such an address, so there it is the address alone.
+func HostNet(ip netip.Addr) netip.Prefix {
+	ip = ip.Unmap().WithZone("")
+	bits := ip.BitLen()
+	if ip.Is6() && !ip.IsPrivate() && !ip.IsLinkLocalUnicast() && !ip.IsLoopback() {
+		bits = 64
+	}
+	p, _ := ip.Prefix(bits)
+	return p
+}
+
 func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s

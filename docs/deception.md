@@ -91,7 +91,7 @@ Tarpitted clients get a valid status and headers at once, then the body drips `d
 
 Limits are mandatory, because tarpits hold connections:
 
-- `max_connections` globally, `max_connections_per_ip` (the addresses of one IPv6 /64 share it, because every host has that many), and `max_total_buffer_mb` of reserved body memory. When any limit is reached, the client gets an immediate uniform response instead of a held connection, so attackers cannot exhaust tarpit slots to hurt anyone else.
+- `max_connections` globally, `max_connections_per_ip` (the addresses of one public IPv6 /64 share it, because every host has that many), and `max_total_buffer_mb` of reserved body memory. When any limit is reached, the client gets an immediate uniform response instead of a held connection, so attackers cannot exhaust tarpit slots to hurt anyone else.
 - Every write, including the status and headers, has a write deadline, and the connection is forced closed at `max_duration` even if a write is blocked, so a client that stops reading (reverse slowloris) cannot pin a slot.
 - Early disconnects are counted, reported as `tarpit_early_disconnect` hits, and fed into behavioural scoring as status 499 events. Agents often set short timeouts and retry, so an early disconnect followed by a retry is itself a signal.
 - `max_total_buffer_mb` bounds the response body memory reserved by tarpitted connections; the other per-connection costs (goroutine stack, socket buffers) are bounded by `max_connections`.
