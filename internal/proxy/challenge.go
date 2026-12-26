@@ -77,6 +77,21 @@ func binding(cl identity.Client) string {
 	return b
 }
 
+// boundTo reports whether sig is a MAC of parts for the client. Its
+// correlation key may have become common since, or stopped being it, so both
+// bindings will do: the one without the key is only given to clients whose
+// key is common, or who have none.
+func (c *Challenger) boundTo(cl identity.Client, sig string, parts ...string) bool {
+	alone, keyed := cl, cl
+	alone.CorrelationKey, keyed.CommonKey = "", false
+	for _, b := range []string{binding(keyed), binding(alone)} {
+		if hmac.Equal([]byte(sig), []byte(c.mac(append(parts[:len(parts):len(parts)], b)...))) {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *Challenger) mac(parts ...string) string {
 	m := hmac.New(sha256.New, c.key)
 	for _, p := range parts {
@@ -105,7 +120,7 @@ func (c *Challenger) verify(cl identity.Client, nonce, counter string) bool {
 		return false
 	}
 	rs, exp, d, sig := parts[0], parts[1], parts[2], parts[3]
-	if !hmac.Equal([]byte(sig), []byte(c.mac("nonce", rs, exp, d, binding(cl)))) {
+	if !c.boundTo(cl, sig, "nonce", rs, exp, d) {
 		return false
 	}
 	e, err := strconv.ParseInt(exp, 10, 64)
@@ -150,7 +165,7 @@ func (c *Challenger) Passed(r *http.Request, cl identity.Client) bool {
 	if err != nil || c.now().Unix() > e {
 		return false
 	}
-	return hmac.Equal([]byte(sig), []byte(c.mac("pass", exp, binding(cl))))
+	return c.boundTo(cl, sig, "pass", exp)
 }
 
 func (c *Challenger) passCookie(cl identity.Client, secure bool) *http.Cookie {

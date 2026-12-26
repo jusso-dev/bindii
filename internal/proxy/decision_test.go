@@ -191,6 +191,42 @@ func TestChallengeFlow(t *testing.T) {
 	}
 }
 
+// A fingerprint becomes common, and stops being it, while its owners hold a
+// pass or are solving a challenge. They are not asked again for that.
+func TestPassOutlivesPopularity(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Challenge.Difficulty = 4
+	ch := NewChallenger([]byte("0123456789abcdef0123456789abcdef"), &cfg)
+	client := func(ip, key string, common bool) identity.Client {
+		c := clientFor(ip)
+		c.CorrelationKey, c.CommonKey = key, common
+		return c
+	}
+	for _, common := range []bool{false, true} {
+		owner := client("203.0.113.60", "k1", common)
+		nonce := ch.nonce(owner, 4)
+		counter := 0
+		for !ch.verify(owner, nonce, strconv.Itoa(counter)) {
+			counter++
+		}
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.AddCookie(ch.passCookie(owner, false))
+		later := client("203.0.113.60", "k1", !common)
+		if !ch.verify(later, nonce, strconv.Itoa(counter)) {
+			t.Errorf("common %t, then %t: the solution is refused", common, !common)
+		}
+		if !ch.Passed(r, owner) || !ch.Passed(r, later) {
+			t.Errorf("common %t, then %t: the pass is refused", common, !common)
+		}
+		if ch.Passed(r, client("203.0.113.61", "k1", common)) {
+			t.Errorf("common %t: the pass is good for another address", common)
+		}
+		if !common && ch.Passed(r, client("203.0.113.60", "k2", false)) {
+			t.Error("the pass is good for another fingerprint")
+		}
+	}
+}
+
 // After the challenge the visitor gets the page they asked for, at exactly the
 // address they asked for it, and never one on another site.
 func TestChallengeReturnsToTheSameAddress(t *testing.T) {
