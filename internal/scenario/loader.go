@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -340,44 +341,78 @@ func listFiles(src Source) (out []string, errs []pathErr, ok bool) {
 		return nil, errs, false
 	}
 	rootOK := true
-	_ = filepath.WalkDir(src.Dir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			errs = append(errs, pathErr{p, err})
-			if p == src.Dir {
-				rootOK = false
-			}
-			if d != nil && d.IsDir() {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		if d.IsDir() && p != src.Dir && strings.HasPrefix(d.Name(), "..") && src.Origin != "feed" {
-			// Kubernetes mounts a ConfigMap as links into a directory named
-			// after the time. The links keep their names when it changes.
-			return fs.SkipDir
-		}
-		if d.Type()&fs.ModeSymlink != 0 {
-			if src.Origin == "feed" || !isScenarioFile(p) {
-				return nil // feed directories never follow symlinks
-			}
-			st, err := os.Stat(p)
+	root, err := filepath.EvalSymlinks(src.Dir)
+	if err != nil {
+		return nil, append(errs, pathErr{src.Dir, err}), false
+	}
+	// walk lists dir, which is reached through the directories in via, by
+	// their real names.
+	var walk func(dir string, via []string)
+	walk = func(dir string, via []string) {
+		_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
 				errs = append(errs, pathErr{p, err})
-			} else if st.Mode().IsRegular() {
+				if p == dir && len(via) == 0 {
+					rootOK = false
+				}
+				if d != nil && d.IsDir() {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			if d.IsDir() && p != dir && strings.HasPrefix(d.Name(), "..") && src.Origin != "feed" {
+				// Kubernetes mounts a ConfigMap as links into a directory named
+				// after the time. The links keep their names when it changes.
+				return fs.SkipDir
+			}
+			if d.Type()&fs.ModeSymlink != 0 {
+				if src.Origin == "feed" {
+					return nil // feed directories never follow symlinks
+				}
+				st, err := os.Stat(p)
+				switch {
+				case err != nil:
+					if isScenarioFile(p) {
+						errs = append(errs, pathErr{p, err})
+					}
+				case st.Mode().IsRegular() && isScenarioFile(p):
+					out = append(out, p)
+				case st.IsDir() && !strings.HasPrefix(d.Name(), ".."):
+					// Kubernetes links a directory of the ConfigMap. Links out of
+					// the source, or back to where they are, are not followed.
+					real, err := filepath.EvalSymlinks(p)
+					if err != nil {
+						errs = append(errs, pathErr{p, err})
+					} else if rel, err := filepath.Rel(root, real); err != nil || !filepath.IsLocal(rel) || rel == "." {
+						errs = append(errs, pathErr{p, errors.New("the link leads out of the scenario directory, or to it, and is not followed")})
+					} else if !slices.Contains(via, real) && len(via) < maxLinkDepth {
+						walk(p+inside, append(via[:len(via):len(via)], real))
+					}
+				}
+				return nil
+			}
+			// Only regular files: a FIFO or device named *.yaml would block
+			// the loader on open.
+			if d.Type().IsRegular() && isScenarioFile(p) {
 				out = append(out, p)
 			}
 			return nil
-		}
-		// Only regular files: a FIFO or device named *.yaml would block
-		// the loader on open.
-		if d.Type().IsRegular() && isScenarioFile(p) {
-			out = append(out, p)
-		}
-		return nil
-	})
+		})
+	}
+	if src.Origin == "feed" {
+		walk(src.Dir, nil)
+	} else {
+		walk(src.Dir+inside, nil) // the directory may be a link itself
+	}
 	sort.Strings(out)
 	return out, errs, rootOK
 }
+
+// inside makes WalkDir go into a directory that is reached by a link.
+const inside = string(filepath.Separator) + "."
+
+// maxLinkDepth bounds links to directories within directories reached by one.
+const maxLinkDepth = 8
 
 func isScenarioFile(p string) bool {
 	return strings.HasSuffix(p, ".yaml") || strings.HasSuffix(p, ".yml")
