@@ -233,11 +233,13 @@ func (s *Service) ServeDecoy(w http.ResponseWriter, r *http.Request, d *Decoy, k
 }
 
 // CheckCanaries scans request text (path, query, headers, inspected body)
-// for canary values. It returns the first issued canary found.
-func (s *Service) CheckCanaries(parts ...string) (Canary, bool) {
+// for canary values. It returns the first issued canary found that is not
+// the client's own: own reports whether a canary was issued to the client
+// presenting it. A client's own canaries never hide one it was not given.
+func (s *Service) CheckCanaries(own func(Canary) bool, parts ...string) (Canary, bool) {
 	for _, p := range parts {
 		for _, v := range s.Canaries.Find(p) {
-			if c, ok := s.Canaries.Lookup(v); ok {
+			if c, ok := s.Canaries.Lookup(v); ok && !own(c) {
 				return c, true
 			}
 		}

@@ -258,6 +258,60 @@ func TestMCPCursorPagingIsNotCanaryReuse(t *testing.T) {
 	}
 }
 
+// The decoy .git/config names a deploy user and its password in a URL, and
+// git sends those as basic authentication, which is base64.
+func TestCanaryAsBasicAuthPasswordIsReuse(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) }))
+	defer up.Close()
+	srv, _ := startServer(t, deceptionConfig(t, up.URL, config.ModeShadow))
+	base := "http://" + srv.Addrs()[0].String()
+	_, body := getAs(t, base, "/.git/config", "203.0.113.22", nil)
+	cs := srv.Deception().Svc.Canaries.Find(body)
+	if len(cs) != 1 {
+		t.Fatalf("canaries in the decoy: %d", len(cs))
+	}
+	auth := func(user, password string) map[string]string {
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.SetBasicAuth(user, password)
+		return map[string]string{"Authorization": r.Header.Get("Authorization")}
+	}
+	reuse := func() uint64 { return srv.Deception().Svc.Stats().CanaryReuse }
+	getAs(t, base, "/platform/app.git/info/refs", "198.51.100.41", auth("deploy-bot", "a password of their own"))
+	if n := reuse(); n != 0 {
+		t.Fatalf("an ordinary password counted as reuse (%d)", n)
+	}
+	getAs(t, base, "/platform/app.git/info/refs", "198.51.100.42", auth("deploy-bot", cs[0]))
+	if n := reuse(); n != 1 {
+		t.Fatalf("the password used by another client: %d reuses, want 1", n)
+	}
+	getAs(t, base, "/", "198.51.100.43", auth(cs[0], "")) // tokens are often sent as the user name
+	if n := reuse(); n != 2 {
+		t.Fatalf("the password used as a user name: %d reuses, want 2", n)
+	}
+}
+
+// A client that was given canaries of its own is still caught with one
+// that was given to another client.
+func TestOwnCanaryDoesNotHideAnother(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) }))
+	defer up.Close()
+	srv, _ := startServer(t, deceptionConfig(t, up.URL, config.ModeShadow))
+	base := "http://" + srv.Addrs()[0].String()
+	cursor := func(ip string) string {
+		_, body := getAs(t, base, "/mcp", ip, nil)
+		cs := srv.Deception().Svc.Canaries.Find(body)
+		if len(cs) == 0 {
+			t.Fatal("no cursor canary")
+		}
+		return cs[0]
+	}
+	own, other := cursor("203.0.113.23"), cursor("203.0.113.24")
+	getAs(t, base, "/mcp?cursor="+own+"&access_token="+other, "203.0.113.23", nil)
+	if n := srv.Deception().Svc.Stats().CanaryReuse; n != 1 {
+		t.Fatalf("%d reuses, want 1", n)
+	}
+}
+
 func TestDeceptionMetricsExposed(t *testing.T) {
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {}))
 	defer up.Close()

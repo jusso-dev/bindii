@@ -183,7 +183,7 @@ func findCanaries(s, canaryTag string) []string {
 			i = end
 			continue
 		}
-		i = start + len(canaryTag)
+		i = start + 1 // the marker itself may begin inside this one
 	}
 	return out
 }

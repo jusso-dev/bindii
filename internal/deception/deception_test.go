@@ -218,6 +218,17 @@ func TestFindCanaries(t *testing.T) {
 	}
 }
 
+// The text in front of a canary may end like the marker begins: a fake AWS
+// key is AKIA and a canary.
+func TestFindCanariesAfterSimilarText(t *testing.T) {
+	for _, tag := range []string{"AAA", "IAI", "AIA", "XYZ"} {
+		c := tag + strings.Repeat("Q", canaryLen)
+		if got := findCanaries("Credential=AKIA"+c+"/20261226", tag); len(got) != 1 || got[0] != c {
+			t.Errorf("marker %s: found %v, want %s", tag, got, c)
+		}
+	}
+}
+
 func TestSanitise(t *testing.T) {
 	got := Sanitise("GET\r\nX-Injected: 1\x00 ok", 100)
 	if strings.ContainsAny(got, "\r\n\x00") || strings.Contains(got, " ") {

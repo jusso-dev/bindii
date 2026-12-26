@@ -539,10 +539,16 @@ func (s *deceptionStage) Process(_ context.Context, rc *RequestContext) (Action,
 	for _, vs := range r.Header {
 		parts = append(parts, vs...)
 	}
+	// Basic authentication is base64: a planted password (the one in the
+	// decoy .git/config, say) shows only once it is decoded.
+	if user, password, ok := r.BasicAuth(); ok {
+		parts = append(parts, user, password)
+	}
 	if len(rc.bodyPrefix) > 0 {
 		parts = append(parts, string(rc.bodyPrefix))
 	}
-	if c, ok := d.Svc.CheckCanaries(parts...); ok && !sameClient(c, keys) {
+	own := func(c deception.Canary) bool { return sameClient(c, keys) }
+	if c, ok := d.Svc.CheckCanaries(own, parts...); ok {
 		shadow := d.shadow()
 		if g := d.gate.Load(); g != nil {
 			shadow = g.ShadowForRequest(rc)
