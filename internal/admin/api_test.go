@@ -599,6 +599,43 @@ func TestBearerGuessingIsLimited(t *testing.T) {
 	t.Fatal("1000 wrong admin tokens in a row from one address were all checked")
 }
 
+// Every IPv6 host has a /64 of addresses of its own, and must not get the free
+// guesses of each. But others may share the network, an office for example, and
+// one of them that goes on with a wrong token must not lock them out.
+func TestGuessingFromOneIPv6NetworkIsLimited(t *testing.T) {
+	addr := func(network, host int) string { return fmt.Sprintf("2001:db8:0:%x::%x", network, host) }
+	for _, free := range []int{0, 10} {
+		now := time.Unix(1_800_000_000, 0)
+		l := newFailLimit(func() time.Time { return now }, free)
+		guesses := 0
+		for i := range 5000 {
+			if !l.blocked(addr(1, i)) {
+				l.fail(addr(1, i))
+				guesses++
+			}
+		}
+		if guesses > 200 {
+			t.Errorf("free %d: %d guesses at once from the addresses of one network", free, guesses)
+		}
+		for _, other := range []string{addr(2, 1), "192.0.2.1", "fe80::1%eth0", ""} {
+			if l.blocked(other) {
+				t.Errorf("free %d: %q is blocked for the guesses of others", free, other)
+			}
+		}
+
+		l = newFailLimit(func() time.Time { return now }, free)
+		for range 600 { // ten minutes of a script that asks every second
+			if !l.blocked(addr(3, 1)) {
+				l.fail(addr(3, 1))
+			}
+			if l.blocked(addr(3, 2)) {
+				t.Fatalf("free %d: a neighbour is locked out by one wrong script", free)
+			}
+			now = now.Add(time.Second)
+		}
+	}
+}
+
 // Closing must not remove a socket another daemon has put at the path.
 func TestCloseKeepsForeignSocket(t *testing.T) {
 	dir, err := os.MkdirTemp("/tmp", "bdh-")

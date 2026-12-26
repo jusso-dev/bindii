@@ -651,6 +651,10 @@ func (l *rateLimit) Allow(client string) bool {
 // failLimit blocks an address for a second after each failed sign-in, once
 // it has had free failures within a minute, so a short hand-written token
 // cannot be guessed quickly. It remembers at most failLimitMax addresses.
+//
+// An IPv6 host has a /64 of addresses to guess from, so these are limited
+// together as well, but only after many more failures: an office or a cluster
+// may share a /64, and one wrong script must not lock everybody out.
 type failLimit struct {
 	free int
 
@@ -670,6 +674,24 @@ const (
 	failLimitWindow = time.Minute
 )
 
+// netFailures is how many failures within a minute a /64 may have that is
+// used by addresses which have free ones each.
+func netFailures(free int) int { return 80 + 10*free }
+
+// limitKeys returns what the failures of an address count for: the address,
+// and the /64 of an IPv6 one, or "".
+func limitKeys(host string) (addr, network string) {
+	a, err := netip.ParseAddr(host)
+	if err != nil {
+		return host, ""
+	}
+	if a = a.Unmap(); a.Is6() && !a.IsLinkLocalUnicast() {
+		p, _ := a.Prefix(64)
+		network = p.String()
+	}
+	return a.String(), network
+}
+
 func newFailLimit(now func() time.Time, free int) *failLimit {
 	return &failLimit{free: free, now: now, hosts: map[string]failState{}}
 }
@@ -678,7 +700,8 @@ func (l *failLimit) blocked(host string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
-	return now.Before(l.hosts[host].until) || now.Before(l.hosts[""].until)
+	addr, network := limitKeys(host)
+	return now.Before(l.hosts[addr].until) || now.Before(l.hosts[network].until) || now.Before(l.hosts[""].until)
 }
 
 func (l *failLimit) fail(host string) {
@@ -697,13 +720,20 @@ func (l *failLimit) fail(host string) {
 			l.hosts = map[string]failState{"": {until: now.Add(time.Second)}}
 		}
 	}
-	s := l.hosts[host]
-	if now.Sub(s.since) > failLimitWindow {
-		s = failState{since: now}
+	count := func(key string, free int) {
+		s := l.hosts[key]
+		if now.Sub(s.since) > failLimitWindow {
+			s = failState{since: now}
+		}
+		s.n++
+		if s.n > free {
+			s.until = now.Add(time.Second)
+		}
+		l.hosts[key] = s
 	}
-	s.n++
-	if s.n > l.free {
-		s.until = now.Add(time.Second)
+	addr, network := limitKeys(host)
+	count(addr, l.free)
+	if network != "" {
+		count(network, netFailures(l.free))
 	}
-	l.hosts[host] = s
 }
