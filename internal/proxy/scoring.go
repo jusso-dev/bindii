@@ -127,6 +127,7 @@ func (s *ScoringStage) Observe(rc *RequestContext) {
 		ev = s.buildEvent(rc)
 	}
 	ev.SetStatus(rc.Response.Status)
+	ev.SetAnswerType(rc.Response.Type)
 	ev.Took = rc.Response.Duration
 	ev.Broken, ev.Known = rc.Response.Broken, rc.Response.Known
 	ev.RespBytes = rc.Response.Bytes

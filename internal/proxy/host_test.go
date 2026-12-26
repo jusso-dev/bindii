@@ -366,3 +366,39 @@ func TestSites(t *testing.T) {
 		}
 	}
 }
+
+// What an application answers with tells whether it was a picture that somebody
+// asked for, or data under the name of one.
+func TestDataUnderTheNameOfAPictureCounts(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/users/") {
+			w.Header().Set("Content-Type", "application/json")
+		} else {
+			w.Header().Set("Content-Type", "image/png")
+		}
+		_, _ = io.WriteString(w, "{}")
+	}))
+	t.Cleanup(up.Close)
+	srv, _ := startServer(t, scoringConfig(t, up.URL, config.ModeShadow))
+	base := "http://" + srv.Addrs()[0].String()
+	sent := 0
+	paths := func(dir string) int {
+		for i := range 30 {
+			sent++
+			getHost(t, base, "shop.example", fmt.Sprintf("/%s/%c%c.png", dir, 'a'+i%26, 'a'+i/26), "")
+		}
+		n := 0
+		waitFor(t, func() bool {
+			s, ok := srv.Scoring().Engine.Store().GetAt(scoring.Key{Kind: scoring.KeyIP, Val: "127.0.0.1"}, time.Now())
+			n = s.DistinctPaths
+			return ok && s.ShortRequests >= sent
+		})
+		return n
+	}
+	if n := paths("pictures"); n != 0 {
+		t.Errorf("30 pictures count as %d paths", n)
+	}
+	if n := paths("users"); n != 30 {
+		t.Errorf("30 users under the names of pictures count as %d paths", n)
+	}
+}

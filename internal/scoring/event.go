@@ -136,6 +136,21 @@ func (ev *Event) basicRefused() bool {
 	return ev.Status == 401 && ev.basic != 0 && !ev.passwordField && !signIn.MatchString(ev.Path)
 }
 
+// SetAnswerType tells what the application answered with. If it is a document or
+// data, what was asked for is no asset, whatever the end of its name: some
+// applications ignore it, and others answer with their start page to
+// everything. Call it after SetStatus.
+func (ev *Event) SetAnswerType(contentType string) {
+	if !ev.IsAsset || ev.Status < 200 || ev.Status >= 300 {
+		return
+	}
+	switch mt := MediaType(contentType); {
+	case mt == "text/html", mt == "application/xhtml+xml", mt == "text/xml", mt == "application/xml", mt == "text/csv",
+		mt == "application/json" && !strings.HasSuffix(ev.Path, ".map"), strings.HasSuffix(mt, "+json"):
+		ev.IsAsset = false
+	}
+}
+
 // loaded reports an asset that is there. A page loads hundreds of scripts and
 // pictures at once, and that is no sign of anything.
 func (ev *Event) loaded() bool {
@@ -1116,9 +1131,9 @@ func payload(normPath, params, rawQuery string, body []byte, basic uint64, passw
 		words, rest := tokens(text)
 		name := ""
 		for _, w := range words {
-			t := w.text
-			if !(password || codes) || !isSecret(name, codes) {
-				t = normToken(name, w)
+			t := normToken(name, w)
+			if (password || codes) && isSecret(name, codes) {
+				t = w.text
 			}
 			name = w.text
 			add(prefix, t, 1)
