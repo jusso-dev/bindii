@@ -114,8 +114,6 @@ jobs:
     # operator starts them, and the tests of the packages that differ there.
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    # Until it is known to be reliable, it reports only.
-    continue-on-error: true
     timeout-minutes: 40
     strategy:
       fail-fast: false
@@ -136,7 +134,7 @@ jobs:
         run: go test -count=1 -v ./test/smoke
       - name: Packages
         if: always()
-        run: go test -count=1 ./internal/admin ./internal/atomicfile ./internal/config ./internal/decision ./internal/deception ./internal/feeds ./internal/identity ./internal/lifecycle ./internal/observe ./internal/rollout ./internal/scenario ./internal/scoring ./internal/secretfile ./pkg/...
+        run: go test -count=1 ./internal/admin ./internal/atomicfile ./internal/config ./internal/decision ./internal/deception ./internal/feeds ./internal/identity ./internal/lifecycle ./internal/logging ./internal/observe ./internal/rollout ./internal/scenario ./internal/scoring ./internal/secretfile ./pkg/...
 
   harness:
     # Short adversarial harness run (ci profile, about two minutes)
