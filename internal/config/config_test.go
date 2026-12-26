@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/fsnotify/fsnotify"
 )
 
 func writeFile(t *testing.T, dir, name, body string) string {
@@ -398,6 +400,64 @@ func TestReloadAtomicRename(t *testing.T) {
 		}
 	case <-time.After(time.Minute):
 		t.Fatal("rename not picked up")
+	}
+}
+
+// Some changes come without an event in the directory of the file, and there
+// may be no events at all.
+func TestReloadWithoutEvents(t *testing.T) {
+	oldD, oldR, oldW := DebounceInterval, RecheckInterval, watchDir
+	DebounceInterval, RecheckInterval = 20*time.Millisecond, 50*time.Millisecond
+	t.Cleanup(func() { DebounceInterval, RecheckInterval, watchDir = oldD, oldR, oldW })
+	for name, c := range map[string]struct {
+		link   func(old, new string) error
+		events bool
+	}{
+		"linked file":        {os.Symlink, true},
+		"file mounted alone": {os.Link, true}, // the same file under another directory
+		"no watcher":         {os.Link, false},
+	} {
+		if watchDir = oldW; !c.events {
+			watchDir = func(string) (*fsnotify.Watcher, error) { return nil, errors.New("too many open files") }
+		}
+		file := writeFile(t, t.TempDir(), "settings.yaml", "mode: shadow\n")
+		path := filepath.Join(t.TempDir(), "bindii.yaml")
+		if err := c.link(file, path); err != nil {
+			t.Skip(err)
+		}
+		r, err := NewReloadable(path, nil, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ch, unsub := r.Subscribe()
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- Watch(ctx, r) }()
+		for _, step := range []struct {
+			content string
+			want    string
+		}{{"mode: enforce\n", ModeEnforce}, {"mode: nonsense\n", ""}, {"mode: canary\n", ModeCanary}} {
+			if err := os.WriteFile(file, []byte(step.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if step.want == "" {
+				time.Sleep(200 * time.Millisecond) // refused, and the last good one stays
+				continue
+			}
+			select {
+			case s := <-ch:
+				if s.Config().Mode != step.want {
+					t.Errorf("%s: got %q, want %q", name, s.Config().Mode, step.want)
+				}
+			case <-time.After(time.Minute):
+				t.Errorf("%s: the change to %q is not picked up", name, step.want)
+			}
+		}
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		unsub()
 	}
 }
 

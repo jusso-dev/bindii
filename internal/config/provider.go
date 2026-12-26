@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -177,29 +178,36 @@ func (r *Reloadable) publish(s *Snapshot) {
 // DebounceInterval is how long Watch waits for file events to settle.
 var DebounceInterval = 500 * time.Millisecond
 
+// RecheckInterval is how often Watch looks into the file itself.
+var RecheckInterval = 10 * time.Second
+
 // Watch watches the configuration file and reloads after changes settle.
 // It watches the parent directory so atomic renames (editors, Kubernetes
-// ConfigMaps) are seen. It returns when ctx is cancelled.
+// ConfigMaps) are seen. Some changes come without an event: on a network file
+// system, or in a file that is mounted into a container by itself. So it also
+// looks into the file now and then. It returns when ctx is cancelled.
 func Watch(ctx context.Context, r *Reloadable) error {
 	if r.path == "" {
 		<-ctx.Done()
 		return nil
 	}
-	w, err := fsnotify.NewWatcher()
-	if err != nil {
-		return fmt.Errorf("create watcher: %w", err)
-	}
-	defer func() { _ = w.Close() }()
-
 	abs, err := filepath.Abs(r.path)
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(abs)
-	if err := w.Add(dir); err != nil {
-		return fmt.Errorf("watch %s: %w", dir, err)
-	}
 	target := filepath.Base(abs)
+	var events chan fsnotify.Event // nil, which never delivers, without a watcher
+	var failures chan error
+	if w, err := watchDir(filepath.Dir(abs)); err != nil {
+		// A host may have no inotify instances left, for example.
+		r.logger().Warn("no file events for the configuration; looking for changes now and then instead", "every", RecheckInterval.String(), "error", err.Error())
+	} else {
+		defer func() { _ = w.Close() }()
+		events, failures = w.Events, w.Errors
+	}
+	seen := contentHash(abs)
+	recheck := time.NewTicker(RecheckInterval)
+	defer recheck.Stop()
 
 	var timer *time.Timer
 	var fire <-chan time.Time
@@ -223,7 +231,7 @@ func Watch(ctx context.Context, r *Reloadable) error {
 				timer.Stop()
 			}
 			return nil
-		case ev, ok := <-w.Events:
+		case ev, ok := <-events:
 			if !ok {
 				return errors.New("watcher closed")
 			}
@@ -234,7 +242,7 @@ func Watch(ctx context.Context, r *Reloadable) error {
 				continue
 			}
 			settle()
-		case err, ok := <-w.Errors:
+		case err, ok := <-failures:
 			if !ok {
 				return errors.New("watcher closed")
 			}
@@ -244,9 +252,38 @@ func Watch(ctx context.Context, r *Reloadable) error {
 			if errors.Is(err, fsnotify.ErrEventOverflow) && r.differs() {
 				settle() // the change of this file may be among the lost events
 			}
+		case <-recheck.C:
+			// Compared with what was last loaded, or refused: an invalid file
+			// is reported once.
+			if now := contentHash(abs); now != "" && now != seen && fire == nil {
+				settle()
+			}
 		case <-fire:
 			fire = nil
+			seen = contentHash(abs)
 			_ = r.Reload()
 		}
 	}
+}
+
+var watchDir = func(dir string) (*fsnotify.Watcher, error) {
+	w, err := fsnotify.NewWatcher()
+	if err != nil {
+		return nil, fmt.Errorf("create watcher: %w", err)
+	}
+	if err := w.Add(dir); err != nil {
+		_ = w.Close()
+		return nil, fmt.Errorf("watch %s: %w", dir, err)
+	}
+	return w, nil
+}
+
+// contentHash returns a hash of a file, or "" if it cannot be read.
+func contentHash(path string) string {
+	b, _, err := readConfigFile(path)
+	if err != nil {
+		return ""
+	}
+	h := sha256.Sum256(b)
+	return string(h[:])
 }
