@@ -17,6 +17,11 @@ type modelStep struct {
 	kind        string
 	count       int
 	window, gap time.Duration
+	// bucket, for a step counted in buckets, is the width of one. Events less
+	// than that before the one that continues the run count with it, if an
+	// event of the step before them continues one (see followsRun): a bucket
+	// does not know the order of its events.
+	bucket time.Duration
 }
 
 type modelEvent struct {
@@ -30,6 +35,32 @@ func sequencePossible(steps []modelStep, window time.Duration, ev []modelEvent) 
 	// ends[k] lists the starts of what step i can complete at event k.
 	ends := make([][]time.Duration, len(ev))
 	for i, s := range steps {
+		// cont[a] lists the starts of the runs that event a can continue as
+		// the first event of step i.
+		cont := make([][]time.Duration, len(ev))
+		for a := range ev {
+			if ev[a].kind != s.kind {
+				continue
+			}
+			if i == 0 {
+				cont[a] = []time.Duration{ev[a].at}
+				continue
+			}
+			for c := a - 1; c >= 0; c-- { // where the step before completed
+				if len(ends[c]) == 0 {
+					continue
+				}
+				last := ev[c].at // its last event before a
+				for j := c; j < a; j++ {
+					if ev[j].kind == steps[i-1].kind {
+						last = ev[j].at
+					}
+				}
+				if s.gap <= 0 || ev[a].at-last <= s.gap {
+					cont[a] = append(cont[a], ends[c]...)
+				}
+			}
+		}
 		next := make([][]time.Duration, len(ev))
 		for k, e := range ev {
 			if e.kind != s.kind {
@@ -46,22 +77,10 @@ func sequencePossible(steps []modelStep, window time.Duration, ev []modelEvent) 
 				if n++; n < s.count {
 					continue
 				}
-				if i == 0 {
-					next[k] = append(next[k], ev[f].at)
-					continue
-				}
-				for c := f - 1; c >= 0; c-- { // where the step before completed
-					if len(ends[c]) == 0 {
-						continue
-					}
-					last := ev[c].at // its last event before f
-					for j := c; j < f; j++ {
-						if ev[j].kind == steps[i-1].kind {
-							last = ev[j].at
-						}
-					}
-					if s.gap <= 0 || ev[f].at-last <= s.gap {
-						next[k] = append(next[k], ends[c]...)
+				next[k] = append(next[k], cont[f]...)
+				if s.bucket > 0 && i > 0 && followsRun(ev, cont, f, s.window) {
+					for a := f + 1; a <= k && ev[a].at-ev[f].at < s.bucket; a++ {
+						next[k] = append(next[k], cont[a]...)
 					}
 				}
 			}
@@ -72,6 +91,17 @@ func sequencePossible(steps []modelStep, window time.Duration, ev []modelEvent) 
 		ends = next
 	}
 	return len(ends[len(ev)-1]) > 0
+}
+
+// followsRun reports whether an earlier event of the step, within its
+// window, continues a run, as one must for a bucket to count event f at all.
+func followsRun(ev []modelEvent, cont [][]time.Duration, f int, window time.Duration) bool {
+	for g := f - 1; g >= 0 && (window <= 0 || ev[f].at-ev[g].at <= window); g-- {
+		if len(cont[g]) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // scaled gives every step's window n/32 of its length, and one to steps that
@@ -135,8 +165,14 @@ func TestSequencesAgainstExhaustiveSearch(t *testing.T) {
 			if buckets {
 				must = sequencePossible(scaled(steps, window, 31), window*31/32, seen)
 				// The events of a bucket count from its latest start, so the
-				// whole may have begun earlier than the engine takes it to.
-				may = sequencePossible(scaled(steps, window, 33), 0, seen)
+				// whole may have begun earlier than the engine takes it to,
+				// and a step may count events of its first bucket that came
+				// before the one that continued the run (seed 1401771).
+				loose, within := scaled(steps, window, 33), scaled(steps, window, 32)
+				for i := range loose {
+					loose[i].bucket = within[i].window / ringBuckets
+				}
+				may = sequencePossible(loose, 0, seen)
 			}
 			if must && !got || got && !may {
 				t.Fatalf("seed %d (buckets: %v): fired %v, must %v, may %v\n%s\n%v", seed, buckets, got, must, may, y.String(), seen)
