@@ -25,8 +25,10 @@ type modelEvent struct {
 }
 
 // sequencePossible searches exhaustively for a way in which events end, with
-// the last one, a sequence as docs/scenarios.md describes it.
-func sequencePossible(steps []modelStep, window time.Duration, ev []modelEvent) bool {
+// the last one, a sequence as docs/scenarios.md describes it. If buckets, a step
+// may also count the events of its kind that share a bucket with the one that it
+// begins with, although the step before had not completed yet.
+func sequencePossible(steps []modelStep, window time.Duration, ev []modelEvent, buckets bool) bool {
 	// ends[k] lists the starts of what step i can complete at event k.
 	ends := make([][]time.Duration, len(ev))
 	for i, s := range steps {
@@ -43,7 +45,14 @@ func sequencePossible(steps []modelStep, window time.Duration, ev []modelEvent) 
 				if s.window > 0 && e.at-ev[f].at > s.window {
 					break
 				}
-				if n++; n < s.count {
+				n++
+				shared := 0
+				for c := f - 1; buckets && s.window > 0 && c >= 0 && ev[f].at-ev[c].at < bucketOf(s); c-- {
+					if ev[c].kind == s.kind {
+						shared++
+					}
+				}
+				if n+shared < s.count {
 					continue
 				}
 				if i == 0 {
@@ -73,6 +82,9 @@ func sequencePossible(steps []modelStep, window time.Duration, ev []modelEvent) 
 	}
 	return len(ends[len(ev)-1]) > 0
 }
+
+// bucketOf is the width of the buckets of a step: see seqRing.
+func bucketOf(s modelStep) time.Duration { return max(s.window/ringBuckets, 1) }
 
 // scaled gives every step's window n/32 of its length, and one to steps that
 // only have the sequence's.
@@ -130,13 +142,13 @@ func TestSequencesAgainstExhaustiveSearch(t *testing.T) {
 			at += time.Duration(r.IntN(6000)) * time.Millisecond
 			seen = append(seen, modelEvent{kind: string(rune('a' + r.IntN(4))), at: at})
 			got := len(run(e, ev("192.0.2.1", at, "/"+seen[len(seen)-1].kind, 200))) > 0
-			must := sequencePossible(steps, window, seen)
+			must := sequencePossible(steps, window, seen, false)
 			may := must
 			if buckets {
-				must = sequencePossible(scaled(steps, window, 31), window*31/32, seen)
+				must = sequencePossible(scaled(steps, window, 31), window*31/32, seen, false)
 				// The events of a bucket count from its latest start, so the
 				// whole may have begun earlier than the engine takes it to.
-				may = sequencePossible(scaled(steps, window, 33), 0, seen)
+				may = sequencePossible(scaled(steps, window, 33), 0, seen, true)
 			}
 			if must && !got || got && !may {
 				t.Fatalf("seed %d (buckets: %v): fired %v, must %v, may %v\n%s\n%v", seed, buckets, got, must, may, y.String(), seen)
