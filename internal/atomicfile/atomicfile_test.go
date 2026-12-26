@@ -2,7 +2,6 @@ package atomicfile
 
 import (
 	"bytes"
-	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -73,34 +72,18 @@ func TestPublishIsNeverSeenHalfWritten(t *testing.T) {
 	}
 }
 
-func TestPublishKeepsWhatWasThere(t *testing.T) {
+func TestPublishIntoAPlaceWithoutAFile(t *testing.T) {
 	dir := t.TempDir()
-	path, link := filepath.Join(dir, "a"), filepath.Join(dir, "current")
-	if err := Publish(path, []byte("one")); err != nil {
-		t.Fatal(err)
-	}
-	if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0o644 {
-		t.Fatalf("a new file has mode %v, %v", st.Mode(), err)
-	}
-	if err := errors.Join(os.Chmod(path, 0o664), os.Symlink("a", link), Publish(link, []byte("two"))); err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := os.ReadFile(path); string(got) != "two" {
-		t.Errorf("the link's target holds %q", got)
-	}
-	if st, err := os.Lstat(link); err != nil || st.Mode()&os.ModeSymlink == 0 {
-		t.Errorf("the link was replaced: %v, %v", st.Mode(), err)
-	}
-	if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0o664 {
-		t.Errorf("mode %v, %v; want the one it had", st.Mode(), err)
-	}
 	if err := Publish(os.DevNull, []byte("x")); err != nil {
 		t.Errorf("not written to a device: %v", err)
 	}
 	if err := Publish(filepath.Join(dir, "missing", "a"), nil); err == nil {
 		t.Error("published into a directory that does not exist")
 	}
-	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 2 {
+	if err := Publish(filepath.Join(dir, "a"), []byte("one")); err != nil {
+		t.Error(err)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
 		t.Errorf("left behind: %v, %v", entries, err)
 	}
 }

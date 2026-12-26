@@ -22,29 +22,39 @@ func Write(path string, b []byte) error {
 	return finish(f, path, b)
 }
 
-// Publish replaces path with b for everyone to read. Whoever reads it
-// meanwhile, a web server for example, gets the old content or the new. What
-// cannot be replaced (a pipe, a file in a directory without write access) is
-// written to.
+// Publish writes b to path as os.WriteFile does, for others to read. If there
+// is a file already, whoever reads it meanwhile, a web server for example, gets
+// the old content or the new, and it keeps its owner, group and mode. Where that
+// is not possible the file is written in place.
 func Publish(path string, b []byte) error {
-	mode := os.FileMode(0o644)
-	if st, err := os.Stat(path); err == nil {
-		if !st.Mode().IsRegular() {
-			return os.WriteFile(path, b, mode) // #nosec G304 G306 -- the caller's public file
-		}
-		mode = st.Mode().Perm()
+	inPlace := func() error { return os.WriteFile(path, b, 0o644) } // #nosec G304 G306 -- the caller's public file
+	st, err := os.Stat(path)
+	if err != nil || !st.Mode().IsRegular() {
+		return inPlace() // nothing to replace, or a pipe
 	}
-	if target, err := filepath.EvalSymlinks(path); err == nil {
-		path = target
-	}
-	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	// Whoever may not write the file may not replace it either.
+	f, err := os.OpenFile(path, os.O_WRONLY, 0) // #nosec G304 -- the caller's public file
 	if err != nil {
-		return os.WriteFile(path, b, mode) // #nosec G304 G306 -- the caller's public file
+		return err
 	}
-	if err := os.Chmod(f.Name(), mode); err != nil {
-		return errors.Join(err, f.Close(), os.Remove(f.Name()))
+	_ = f.Close()
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return inPlace()
 	}
-	return finish(f, path, b)
+	f, err = os.CreateTemp(filepath.Dir(target), "."+filepath.Base(target)+".*")
+	if err != nil {
+		return inPlace()
+	}
+	if err := errors.Join(sameOwner(f, st), os.Chmod(f.Name(), st.Mode().Perm())); err != nil {
+		_ = f.Close()
+		_ = os.Remove(f.Name())
+		return inPlace()
+	}
+	if err := finish(f, target, b); err != nil {
+		return inPlace() // the old file is still there
+	}
+	return nil
 }
 
 // finish writes b to the temporary file f and moves it to path.
