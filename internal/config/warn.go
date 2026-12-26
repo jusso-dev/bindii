@@ -20,6 +20,12 @@ func warnings(c *Config) (out []string) {
 			out = append(out, `allowlist.paths has "/": a path that ends in / covers everything below it, here the whole site, and nothing is ever held up`)
 		}
 	}
+	if c.Logging.MaxSizeMB > 0 && c.Logging.File == "" {
+		out = append(out, "logging.max_size_mb does nothing without logging.file: whatever collects stderr has to limit it")
+	}
+	if d := c.Observability.DecisionsLog; d.Enabled && d.MaxSizeMB > 0 && (d.File == "" || d.File == "stderr") {
+		out = append(out, "observability.decisions_log.max_size_mb does nothing without a file: whatever collects stderr has to limit it")
+	}
 	return out
 }
 

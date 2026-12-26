@@ -103,7 +103,9 @@ func NewObservabilityService(cfg *config.Config, s *Server, o ObservabilityOptio
 
 	// Decision log.
 	if oc.DecisionsLog.Enabled {
-		do := observe.DecisionLogOptions{Format: oc.DecisionsLog.Format, File: oc.DecisionsLog.File, Buffer: oc.DecisionsLog.Buffer, Version: o.Version}
+		do := observe.DecisionLogOptions{Format: oc.DecisionsLog.Format, File: oc.DecisionsLog.File, Buffer: oc.DecisionsLog.Buffer, Version: o.Version,
+			MaxSize: int64(oc.DecisionsLog.MaxSizeMB) << 20, MaxFiles: oc.DecisionsLog.MaxFiles,
+			OnError: func(msg string, err error) { ob.log.Error(msg, "error", err.Error()) }}
 		if o.DecisionLogStderr != nil {
 			do.Stderr = o.DecisionLogStderr
 		}
@@ -114,7 +116,6 @@ func NewObservabilityService(cfg *config.Config, s *Server, o ObservabilityOptio
 		if err != nil {
 			return nil, fmt.Errorf("decision log: %w", err)
 		}
-		dl.OnError = func(msg string, err error) { ob.log.Error(msg, "error", err.Error()) }
 		ob.dlog = dl
 	}
 

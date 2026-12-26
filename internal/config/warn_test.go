@@ -7,10 +7,13 @@ import (
 
 func TestWarnings(t *testing.T) {
 	for settings, want := range map[string]string{
-		"server: {trusted_proxies: [\"10.0.0.0/8\", \"0.0.0.0/0\"]}": "server.trusted_proxies has 0.0.0.0/0",
-		"server: {trusted_proxies: [\"::/0\"]}":                      "server.trusted_proxies has ::/0",
-		"allowlist: {cidrs: [\"0.0.0.0/0\"]}":                        "allowlist.cidrs has 0.0.0.0/0",
-		"allowlist: {paths: [/]}":                                    "allowlist.paths has \"/\"",
+		"server: {trusted_proxies: [\"10.0.0.0/8\", \"0.0.0.0/0\"]}":      "server.trusted_proxies has 0.0.0.0/0",
+		"server: {trusted_proxies: [\"::/0\"]}":                           "server.trusted_proxies has ::/0",
+		"allowlist: {cidrs: [\"0.0.0.0/0\"]}":                             "allowlist.cidrs has 0.0.0.0/0",
+		"logging: {max_size_mb: 5}":                                       "logging.max_size_mb does nothing",
+		"observability: {decisions_log: {enabled: true, max_size_mb: 5}}": "observability.decisions_log.max_size_mb does nothing",
+		"logging: {max_size_mb: 5, file: /x/y}":                           "",
+		"allowlist: {paths: [/]}":                                         "allowlist.paths has \"/\"",
 		"server: {trusted_proxies: [\"10.0.0.0/8\"]}\nallowlist: {paths: [/status/], cidrs: [\"203.0.113.9\"]}": "",
 	} {
 		snap, err := Load(writeFile(t, t.TempDir(), "c.yaml", settings), nil, map[string]string{"upstream.url": "http://app:80"})

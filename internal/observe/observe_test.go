@@ -605,6 +605,56 @@ func TestDecisionLogAfterATornRecord(t *testing.T) {
 	}
 }
 
+// Whoever is blocked decides how many records there are. Full files hold whole
+// records, the oldest go, and nothing in between is missing.
+func TestDecisionLogStaysWithinItsSize(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "decisions.log")
+	const limit = 200 << 10
+	l, err := NewDecisionLog(DecisionLogOptions{Format: "json", File: path, Buffer: 100_000, MaxSize: limit, MaxFiles: 2,
+		OnError: func(msg string, err error) { t.Error(msg, err) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const n = 5000
+	for i := range n {
+		e := sampleEvent()
+		e.Status = i
+		l.Log(e)
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	next := -1
+	for _, name := range []string{path + ".2", path + ".1", path} {
+		b, err := os.ReadFile(name) // #nosec G304 -- test file
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(b) > limit || name != path && len(b) < limit/2 {
+			t.Errorf("%s has %d bytes", name, len(b))
+		}
+		for line := range bytes.Lines(b) {
+			var r struct {
+				Status int `json:"status"`
+			}
+			if err := json.Unmarshal(line, &r); err != nil {
+				t.Fatalf("%s: %v in %q", name, err, line)
+			}
+			if next >= 0 && r.Status != next {
+				t.Fatalf("%s: record %d after %d", name, r.Status, next-1)
+			}
+			next = r.Status + 1
+		}
+	}
+	if next != n {
+		t.Errorf("the last record is %d", next-1)
+	}
+	if es, _ := os.ReadDir(dir); len(es) != 3 {
+		t.Errorf("%d files", len(es))
+	}
+}
+
 func TestTracingTailSampling(t *testing.T) {
 	exp := tracetest.NewInMemoryExporter()
 	tr, err := NewTracing(context.Background(), TracingOptions{SampleRatio: 0, SpanExporter: exp, Version: "test"})

@@ -59,7 +59,8 @@ func runServe(ctx context.Context, g *globalOptions, info BuildInfo) error {
 	level := new(slog.LevelVar)
 	lv, _ := logging.ParseLevel(cfg.Logging.Level)
 	level.Set(lv)
-	logger, closer, err := logging.SetupWithLevel(logging.Options{Format: cfg.Logging.Format, File: cfg.Logging.File}, level)
+	logger, closer, err := logging.SetupWithLevel(logging.Options{Format: cfg.Logging.Format, File: cfg.Logging.File,
+		MaxSize: int64(cfg.Logging.MaxSizeMB) << 20, MaxFiles: cfg.Logging.MaxFiles}, level)
 	if err != nil {
 		return &ExitError{Code: ExitFailure, Err: err}
 	}

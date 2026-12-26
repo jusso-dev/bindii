@@ -21,6 +21,8 @@ logging:
   level: info                      # debug | info | warn | error
   format: auto                     # json | text | auto
   file: ""                         # empty means stderr
+  max_size_mb: 0                   # begin a new file at this size (0: never)
+  max_files: 10                    # full files to keep, as file.1, file.2 and so on
 state:
   data_dir: "./data"
   max_memory_mb: 256
@@ -114,6 +116,8 @@ observability:                     # see docs/observability.md
     enabled: false
     format: ecs                    # json | ecs | cef
     file: stderr                   # reopened on SIGHUP
+    max_size_mb: 0                 # set it for a file: attackers decide how fast it grows
+    max_files: 10
   alerts:
     webhooks: []                   # name, url or url_file, format (generic|slack|teams), min_severity
 privacy:

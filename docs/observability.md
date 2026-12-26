@@ -18,6 +18,8 @@ observability:
     enabled: false
     format: json                   # json | ecs | cef
     file: stderr                   # or a path; reopened on SIGHUP
+    max_size_mb: 0                 # begin a new file at this size (0: never)
+    max_files: 10                  # full files to keep, as file.1, file.2 and so on
     buffer: 10000                  # records queued; overflow is dropped and counted
     syslog:
       enabled: false
@@ -128,7 +130,11 @@ With `decisions_log.enabled`, every detection and every decision is written to a
 - A detection is a request with an enforcing intended action or a decoy hit.
 - A decision is one created in the decision store.
 
-Writing is asynchronous: requests only enqueue a record. When the buffer is full, records are dropped and counted (`bindii_decision_log_dropped_total`), so a slow disk or collector never slows traffic. The file and syslog have separate queues, so a slow syslog collector does not hold up the file. After `logrotate`, send `SIGHUP` (`systemctl reload bindii`) and the file is reopened. A failed reopen is logged and counted in `bindii_decision_log_write_errors_total`, and records go on into the old file.
+Writing is asynchronous: requests only enqueue a record. When the buffer is full, records are dropped and counted (`bindii_decision_log_dropped_total`), so a slow disk or collector never slows traffic. The file and syslog have separate queues, so a slow syslog collector does not hold up the file.
+
+**Limit the size of a file.** Every request that is held writes a record of up to a few kilobytes, so somebody who goes on after a block decides how fast the file grows. When the disk is full, new decisions are not saved either. With `max_size_mb: 100`, Bindii begins a new file at 100 MB and keeps `max_files` full ones besides, so ten make at most 1.1 GB. `logging.file` has the same two settings. Neither has a limit unless you set one, because the oldest records are deleted then: ship them elsewhere first if you have to keep them.
+
+A daily `logrotate` works as well, but can come too late. Afterwards, send `SIGHUP` (`systemctl reload bindii`) and the file is reopened. A failed reopen is logged and counted in `bindii_decision_log_write_errors_total`, and records go on into the old file.
 
 Decision records come from the decision store and cover every decision, whoever made it: scenarios, scoring, decoys, feeds, and the Decision and Admin APIs. Matches of `action: log` scenarios create no decision, so they are written as detection records (`outcome: scenario_match`), with the client's address, ASN, JA4 and path.
 

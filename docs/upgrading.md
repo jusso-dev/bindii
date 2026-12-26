@@ -41,6 +41,7 @@ If you raised thresholds or switched scenarios off because of false positives, i
 | `server.shutdown_delay` | Goes on serving for a moment after `SIGTERM`, until the load balancer in front has noticed |
 | `server.idle_timeout` | Has to be longer than that of a load balancer in front |
 | `scenarios.overrides.<name>.decision.others` | See above |
+| `observability.decisions_log.max_size_mb`, `logging.max_size_mb` | Limits a log file. Set it if you write to one, because attackers decide how fast it grows ([Observability](observability.md#siem-decision-logs)) |
 
 Your own scenarios can use `burst`, `cleared_by`, `spread` and `decision.others`, and new fields such as `evt.Rejected`, `evt.PayloadSimilar`, `evt.OftenRejected`, `evt.Outage` and `evt.Guess` ([Scenarios](scenarios.md)). A scenario that counts errors with `evt.Status >= 400` works as before; with `evt.Rejected` it leaves alone what says nothing about the client.
 

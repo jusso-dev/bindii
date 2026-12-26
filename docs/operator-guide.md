@@ -80,6 +80,7 @@ docker exec bindii bindii status
 - The default configuration in the image is in shadow mode with the admin listener on loopback inside the container. Mount your own at `/etc/bindii/bindii.yaml` or set `BINDII_` variables.
 - When it is stopped, Bindii takes up to 15 seconds to finish requests and as long again to save its state. Docker kills a container after 10 unless `--stop-timeout` (in Compose, `stop_grace_period`) allows more.
 - Mount a volume at `/var/lib/bindii`; without one, decisions and the admin token are lost with the container.
+- Docker keeps what a container writes to stderr without any limit. `--log-opt max-size=50m --log-opt max-file=5` sets one for its default log driver, as the Compose example does.
 
 The Compose quickstart in [deploy/compose](../deploy/compose/README.md) walks through a full shadow, canary and enforce cycle.
 
@@ -257,7 +258,7 @@ The releases have `bindii`, `bindii-bouncer-http` and `bindii-bouncer-cloud` for
 - **The CLI** talks to `server.admin_listen` with the token in the state directory, because there is no admin socket.
 - **Permissions:** Bindii does not check who may read its files. Restrict the folders to the account that it runs as.
 - **Service:** `bindii serve` is a console program. Start it with a service wrapper or the Task Scheduler. Changes of the configuration are noticed as usual; there is no `SIGHUP`.
-- **Logs:** Windows does not let anybody rename a file that is open, so the decision log cannot be rotated while Bindii runs. Send it to syslog or OTLP instead, or rotate it at a restart.
+- **Logs:** Windows does not let anybody rename a file that is open, so other programs cannot rotate the logs while Bindii runs. Let Bindii do it with `max_size_mb` ([observability.md](observability.md#siem-decision-logs)).
 
 ## Upgrades and backups
 

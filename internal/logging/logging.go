@@ -19,6 +19,9 @@ type Options struct {
 	Level  string // debug | info | warn | error
 	Format string // json | text | auto; auto (or empty) picks text for terminals, else json
 	File   string // empty means stderr
+	// MaxSize and MaxFiles limit the file, see FileOptions.
+	MaxSize  int64
+	MaxFiles int
 }
 
 // Setup builds a logger from opts. The returned closer releases any opened
@@ -38,8 +41,10 @@ func SetupWithLevel(opts Options, level slog.Leveler) (*slog.Logger, io.Closer, 
 	var closer io.Closer = nopCloser{}
 	isTTY := isTerminal(os.Stderr)
 	if opts.File != "" {
-		f := &logFile{path: opts.File}
-		if err := f.Reopen(); err != nil {
+		f, err := OpenFile(opts.File, FileOptions{Mode: 0o600, MaxSize: opts.MaxSize, MaxFiles: opts.MaxFiles, OnError: func(err error) {
+			_, _ = fmt.Fprintln(os.Stderr, "cannot begin a new log file, still writing to the old one:", err)
+		}})
+		if err != nil {
 			return nil, nil, err
 		}
 		w, closer, isTTY = f, f, false
@@ -59,57 +64,6 @@ type Reopener interface {
 	// Reopen opens the file at the configured path again, after rotation has
 	// renamed the one in use. If that fails, the old one stays in use.
 	Reopen() error
-}
-
-type logFile struct {
-	path string
-	mu   sync.Mutex
-	f    *os.File
-}
-
-// EndsMidLine reports whether a file of lines ends within one: a full disk or
-// a crash cut it short. What is appended next must begin with a newline, or it
-// becomes part of the torn line, and both are lost.
-func EndsMidLine(path string) bool {
-	f, err := os.Open(path) // #nosec G304 -- operator supplied path
-	if err != nil {
-		return false
-	}
-	defer func() { _ = f.Close() }()
-	st, err := f.Stat()
-	if err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
-		return false
-	}
-	var last [1]byte
-	_, err = f.ReadAt(last[:], st.Size()-1)
-	return err == nil && last[0] != '\n'
-}
-
-func (l *logFile) Reopen() error {
-	f, err := os.OpenFile(l.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600) // #nosec G304 -- operator supplied path
-	if err != nil {
-		return fmt.Errorf("open log file: %w", err)
-	}
-	l.mu.Lock()
-	old := l.f
-	l.f = f
-	l.mu.Unlock()
-	if old != nil {
-		_ = old.Close()
-	}
-	return nil
-}
-
-func (l *logFile) Write(b []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.f.Write(b)
-}
-
-func (l *logFile) Close() error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.f.Close()
 }
 
 // New returns a logger writing to w in the given format.

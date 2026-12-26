@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"strconv"
@@ -77,6 +78,12 @@ func Validate(c *Config) Errors {
 	case "json", "text", "auto":
 	default:
 		add("logging.format", "must be one of json, text, auto (got %q)", c.Logging.Format)
+	}
+	d := c.Observability.DecisionsLog
+	validateLogFile("logging", c.Logging.MaxSizeMB, c.Logging.MaxFiles, add)
+	validateLogFile("observability.decisions_log", d.MaxSizeMB, d.MaxFiles, add)
+	if f := c.Logging.File; f != "" && d.Enabled && filepath.Clean(f) == filepath.Clean(d.File) && (c.Logging.MaxSizeMB > 0 || d.MaxSizeMB > 0) {
+		add("observability.decisions_log.file", "must be another file than logging.file if one of them has max_size_mb")
 	}
 
 	validateProxy(c, add)
@@ -274,6 +281,15 @@ func ValidHostPattern(h string) bool {
 		}
 	}
 	return true
+}
+
+func validateLogFile(key string, maxSizeMB, maxFiles int, add func(path, format string, args ...any)) {
+	if maxSizeMB < 0 || maxSizeMB > 1_000_000 {
+		add(key+".max_size_mb", "must be between 0 (no limit) and 1000000")
+	}
+	if maxSizeMB > 0 && (maxFiles < 1 || maxFiles > 1000) {
+		add(key+".max_files", "must be between 1 and 1000")
+	}
 }
 
 func validateProxy(c *Config, add func(path, format string, args ...any)) {

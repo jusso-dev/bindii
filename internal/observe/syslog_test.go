@@ -94,12 +94,11 @@ func TestDecisionLogFailedReopen(t *testing.T) {
 	}
 	dir := filepath.Join(t.TempDir(), "log")
 	file := filepath.Join(dir, "decisions.log")
-	l, err := NewDecisionLog(DecisionLogOptions{Format: "json", File: file})
+	failed := make(chan string, 1)
+	l, err := NewDecisionLog(DecisionLogOptions{Format: "json", File: file, OnError: func(msg string, _ error) { failed <- msg }})
 	if err != nil {
 		t.Fatal(err)
 	}
-	failed := make(chan string, 1)
-	l.OnError = func(msg string, _ error) { failed <- msg }
 	rotated := filepath.Join(dir, "decisions.log.1")
 	if err := os.Rename(file, rotated); err != nil {
 		t.Fatal(err)

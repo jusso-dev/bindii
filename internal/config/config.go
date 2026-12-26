@@ -89,6 +89,10 @@ type DecisionsLog struct {
 	// File is the log file ("" or "stderr" for standard error). It is
 	// reopened on SIGHUP for log rotation.
 	File string `yaml:"file"`
+	// MaxSizeMB is the size at which Bindii begins a new file (0: never), and
+	// MaxFiles how many full ones it keeps, as file.1, file.2 and so on.
+	MaxSizeMB int `yaml:"max_size_mb"`
+	MaxFiles  int `yaml:"max_files"`
 	// Buffer is how many records may wait for the writer; when it is full
 	// records are dropped and counted rather than slowing requests.
 	Buffer int          `yaml:"buffer"`
@@ -611,6 +615,9 @@ type Logging struct {
 	Level  string `yaml:"level"`
 	Format string `yaml:"format"`
 	File   string `yaml:"file"`
+	// See DecisionsLog.
+	MaxSizeMB int `yaml:"max_size_mb"`
+	MaxFiles  int `yaml:"max_files"`
 }
 
 // State configures local state storage.
@@ -640,7 +647,7 @@ func Defaults() Config {
 		Observability: Observability{
 			Metrics:      MetricsConfig{Enabled: true},
 			Tracing:      Tracing{Exporter: "otlp", Endpoint: "127.0.0.1:4317", SampleRatio: 0.01},
-			DecisionsLog: DecisionsLog{Format: "json", File: "stderr", Buffer: 10000, Syslog: SyslogConfig{Network: "tcp"}},
+			DecisionsLog: DecisionsLog{Format: "json", File: "stderr", MaxFiles: 10, Buffer: 10000, Syslog: SyslogConfig{Network: "tcp"}},
 			Alerts: Alerts{Webhooks: []Webhook{}, AllowedHosts: []string{}, PrivateHosts: []string{}, RepeatInterval: Duration(15 * 60e9),
 				Rules: AlertRules{
 					CampaignDetected:    CampaignRule{Enabled: true, Window: Duration(10 * 60e9), MinDistinctClients: 20, MinDecisions: 50},
@@ -656,8 +663,9 @@ func Defaults() Config {
 		},
 		Mode: ModeShadow,
 		Logging: Logging{
-			Level:  "info",
-			Format: "auto",
+			Level:    "info",
+			Format:   "auto",
+			MaxFiles: 10,
 		},
 		State: State{
 			DataDir:     "/var/lib/bindii",

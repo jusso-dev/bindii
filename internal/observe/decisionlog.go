@@ -15,10 +15,8 @@ import (
 	"io"
 	"net"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 	"unicode"
@@ -387,14 +385,12 @@ type DecisionLog struct {
 	written atomic.Uint64
 	errors  atomic.Uint64
 
-	mu      sync.Mutex
-	path    string // "" for stderr
-	out     io.WriteCloser
+	file    *logging.File // nil for stderr
+	out     io.Writer
 	syslog  *syslogSink
 	sysCh   chan []byte
 	sysDone chan struct{}
-	// OnError reports writer problems (reopen failures) to the operator.
-	OnError func(msg string, err error)
+	onError func(msg string, err error)
 	reopen  chan struct{}
 	done    chan struct{}
 	stopped chan struct{}
@@ -402,13 +398,18 @@ type DecisionLog struct {
 
 // DecisionLogOptions configure the log.
 type DecisionLogOptions struct {
-	Format  string
-	File    string // "" or "stderr" for standard error
-	Buffer  int
-	Version string
-	Syslog  *SyslogOptions
+	Format string
+	File   string // "" or "stderr" for standard error
+	// MaxSize and MaxFiles limit the file, see logging.FileOptions.
+	MaxSize  int64
+	MaxFiles int
+	Buffer   int
+	Version  string
+	Syslog   *SyslogOptions
 	// Stderr overrides standard error (tests).
 	Stderr io.Writer
+	// OnError reports to the operator that no new file could be begun.
+	OnError func(msg string, err error)
 }
 
 // NewDecisionLog opens the log and starts its writer.
@@ -417,13 +418,23 @@ func NewDecisionLog(o DecisionLogOptions) (*DecisionLog, error) {
 		o.Buffer = 10000
 	}
 	l := &DecisionLog{version: o.Version, ch: make(chan []byte, o.Buffer), reopen: make(chan struct{}, 1),
-		done: make(chan struct{}), stopped: make(chan struct{})}
+		done: make(chan struct{}), stopped: make(chan struct{}), out: o.Stderr, onError: o.OnError}
+	if l.onError == nil {
+		l.onError = func(string, error) {}
+	}
 	l.format.Store(o.Format)
 	if o.File != "" && o.File != "stderr" {
-		l.path = o.File
-	}
-	if err := l.open(o.Stderr); err != nil {
-		return nil, err
+		// Readable for the group, for log shippers.
+		f, err := logging.OpenFile(o.File, logging.FileOptions{Mode: 0o640, MaxSize: o.MaxSize, MaxFiles: o.MaxFiles, OnError: func(err error) {
+			l.errors.Add(1)
+			l.onError("no new decision log can be begun; still writing to the old file", err)
+		}})
+		if err != nil {
+			return nil, err
+		}
+		l.file, l.out = f, f
+	} else if l.out == nil {
+		l.out = os.Stderr
 	}
 	if o.Syslog != nil {
 		// Syslog has its own queue and goroutine: a slow or unreachable
@@ -445,29 +456,6 @@ func NewDecisionLog(o DecisionLogOptions) (*DecisionLog, error) {
 	}
 	go l.run()
 	return l, nil
-}
-
-type nopWriteCloser struct{ io.Writer }
-
-func (nopWriteCloser) Close() error { return nil }
-
-func (l *DecisionLog) open(stderr io.Writer) error {
-	if l.path == "" {
-		if stderr == nil {
-			stderr = os.Stderr
-		}
-		l.out = nopWriteCloser{stderr}
-		return nil
-	}
-	if err := os.MkdirAll(filepath.Dir(l.path), 0o750); err != nil {
-		return err
-	}
-	f, err := os.OpenFile(l.path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o640) // #nosec G304 G302 -- operator configured log file, group-readable for log shippers
-	if err != nil {
-		return err
-	}
-	l.out = f
-	return nil
 }
 
 // SetFormat changes the format (hot reload).
@@ -520,22 +508,25 @@ func (l *DecisionLog) Stats() (written, dropped, errs uint64) {
 func (l *DecisionLog) run() {
 	defer close(l.stopped)
 	bw := bufio.NewWriterSize(l.out, 64<<10)
-	flush := time.NewTicker(time.Second)
-	defer flush.Stop()
-	torn := true // the file may end within a record: after a crash, or a write that failed
-	write := func(line []byte) {
-		if torn && l.path != "" && logging.EndsMidLine(l.path) {
-			_ = bw.WriteByte('\n')
-		}
-		torn = false
-		_, err1 := bw.Write(line)
-		err2 := bw.WriteByte('\n')
-		if err1 != nil || err2 != nil {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	flush := func() {
+		if bw.Flush() != nil {
 			l.errors.Add(1)
 			// bufio errors are sticky: start a fresh buffer so one failed
 			// write does not discard every later record.
 			bw.Reset(l.out)
-			torn = true
+		}
+	}
+	write := func(line []byte) {
+		if bw.Available() <= len(line) {
+			flush() // what goes to the file at once has to be whole records
+		}
+		_, err1 := bw.Write(line)
+		err2 := bw.WriteByte('\n')
+		if err1 != nil || err2 != nil {
+			l.errors.Add(1)
+			bw.Reset(l.out)
 		} else {
 			l.written.Add(1)
 		}
@@ -551,29 +542,16 @@ func (l *DecisionLog) run() {
 		select {
 		case line := <-l.ch:
 			write(line)
-		case <-flush.C:
-			if bw.Flush() != nil {
-				l.errors.Add(1)
-				bw.Reset(l.out)
-				torn = true
-			}
+		case <-tick.C:
+			flush()
 		case <-l.reopen:
-			_ = bw.Flush()
-			l.mu.Lock()
-			if l.path != "" {
-				old := l.out
-				if err := l.open(nil); err != nil {
+			flush()
+			if l.file != nil {
+				if err := l.file.Reopen(); err != nil {
 					l.errors.Add(1)
-					if l.OnError != nil {
-						l.OnError("decision log could not be reopened; still writing to the old file", err)
-					}
-				} else {
-					_ = old.Close()
+					l.onError("decision log could not be reopened; still writing to the old file", err)
 				}
 			}
-			bw = bufio.NewWriterSize(l.out, 64<<10)
-			torn = true
-			l.mu.Unlock()
 		case <-l.done:
 		drain:
 			for {
@@ -584,10 +562,10 @@ func (l *DecisionLog) run() {
 					break drain
 				}
 			}
-			_ = bw.Flush()
-			l.mu.Lock()
-			_ = l.out.Close()
-			l.mu.Unlock()
+			flush()
+			if l.file != nil {
+				_ = l.file.Close()
+			}
 			if l.sysCh != nil {
 				close(l.sysCh)
 				<-l.sysDone

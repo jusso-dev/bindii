@@ -73,6 +73,7 @@ YAML anchors and aliases work. Merge keys (`<<:`) are not supported by the stric
 | `logging.level` | `info` | `debug`, `info`, `warn`, `error`. Reloadable |
 | `logging.format` | `auto` | `json`, `text`, or `auto` (text when stderr is a terminal, otherwise JSON) |
 | `logging.file` | empty | Empty means stderr |
+| `logging.max_size_mb`, `logging.max_files` | `0`, `10` | At this size a new file is begun, and so many full ones are kept, as `file.1` (the most recent), `file.2` and so on. `0` means no limit |
 | `state.data_dir` | `/var/lib/bindii` | |
 | `state.max_memory_mb` | `256` | 32 to 65536 |
 
