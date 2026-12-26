@@ -257,3 +257,17 @@ func TestSearchGuess(t *testing.T) {
 		}
 	}
 }
+
+// Thousands of fields for a password cost no more than anything else that long.
+func TestSearchGuessCostIsBounded(t *testing.T) {
+	body := []byte(strings.Repeat("a=1&", 6000) + "pwd=x&" + strings.Repeat("pass=1&b=2&", 3500))
+	ev := &Event{Method: "POST", ContentType: asForm}
+	ev.SetText("/login", "", body)
+	ev.SetStatus(401)
+	if n := testing.AllocsPerRun(5, func() {
+		again := *ev
+		again.SearchGuess("", body, false)
+	}); n > 200 {
+		t.Errorf("%.0f allocations for %d bytes", n, len(body))
+	}
+}

@@ -1,6 +1,7 @@
 package scoring
 
 import (
+	"bytes"
 	"hash/maphash"
 	"net/url"
 	"regexp"
@@ -103,8 +104,14 @@ type credentialReader struct {
 	codes bool // whether a code is one that somebody has to know
 	last  string
 	kind  fieldKind
+	// known are the kinds of the latest names: somebody may send thousands.
+	known [4]struct {
+		name string
+		kind fieldKind
+	}
+	names int
 	// Values of several words are put together again.
-	secrets, passwords, users, others []string
+	secrets, passwords, users, others [][]byte
 	digits                            bool // on a card: there are three
 }
 
@@ -129,14 +136,14 @@ func (r *credentialReader) add(name, value string) (secret bool) {
 	}
 	more := name == r.last // a long text is one value with many words
 	if !more {
-		r.last, r.kind = name, kindOf(name, r.codes)
+		r.last, r.kind = name, r.kindOf(name)
 	}
-	put := func(to *[]string) {
+	put := func(to *[][]byte) {
 		if n := len(*to); n > 0 && (more || n >= maxSecrets) {
-			(*to)[n-1] += "\x00" + value
+			(*to)[n-1] = append(append((*to)[n-1], 0), value...)
 			return
 		}
-		*to = append(*to, value)
+		*to = append(*to, []byte(value))
 	}
 	switch r.kind {
 	case fieldPassword:
@@ -159,6 +166,18 @@ func (r *credentialReader) add(name, value string) (secret bool) {
 	return r.kind == fieldPassword || r.kind == fieldCode
 }
 
+func (r *credentialReader) kindOf(name string) fieldKind {
+	for _, k := range r.known {
+		if k.name == name {
+			return k.kind
+		}
+	}
+	k := &r.known[r.names%len(r.known)]
+	r.names++
+	k.name, k.kind = name, kindOf(name, r.codes)
+	return k.kind
+}
+
 func (r *credentialReader) credentials() (c credentials) {
 	secret, letters := joinValues(r.secrets)
 	if least := minSecret; letters < least && (!r.digits || letters < least-1) {
@@ -168,15 +187,16 @@ func (r *credentialReader) credentials() (c credentials) {
 	if len(users) == 0 {
 		users = r.others
 	}
-	c.all = max(maphash.String(basicSeed, secret+"\x02"+strings.Join(users, "\x01")), 1)
+	c.all = max(maphash.String(basicSeed, secret+"\x02"+string(bytes.Join(users, []byte{1}))), 1)
 	password, letters := joinValues(r.passwords)
 	if letters < minSecret {
 		return c
 	}
 	c.password = hash32(password)
 	n := 0
-	for _, u := range users {
-		if u = userName(u); u == "" {
+	for _, user := range users {
+		u := userName(string(user))
+		if u == "" {
 			continue
 		}
 		h := hash32(u)
@@ -201,17 +221,17 @@ func (r *credentialReader) credentials() (c credentials) {
 
 // joinValues returns different values as one, and how many letters they have.
 // Who chooses a password has to write it twice.
-func joinValues(values []string) (all string, letters int) {
+func joinValues(values [][]byte) (all string, letters int) {
 	var b strings.Builder
 	for i, v := range values {
-		if slices.Contains(values[:i], v) {
+		if slices.ContainsFunc(values[:i], func(w []byte) bool { return bytes.Equal(v, w) }) {
 			continue
 		}
 		if b.Len() > 0 {
 			_ = b.WriteByte(1)
 		}
-		_, _ = b.WriteString(v)
-		letters += len(v) - strings.Count(v, "\x00")
+		_, _ = b.Write(v)
+		letters += len(v) - bytes.Count(v, []byte{0})
 	}
 	return b.String(), letters
 }
