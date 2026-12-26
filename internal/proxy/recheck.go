@@ -16,6 +16,10 @@ const (
 	recheckEvery = 10 * time.Minute
 	// recheckRetry is when it is tried again after the upstream was down.
 	recheckRetry = time.Minute
+	// catchAllChecks is how many checks in a row have to find that the
+	// upstream answers any path, before the decoy goes. It did not when the
+	// decoy was set up, and does during maintenance, for example.
+	catchAllChecks = 60
 	// maxHeld bounds the hits remembered for a decoy until it is checked.
 	maxHeld = 10000
 	// decoyScenario is the scenario of every decision for a decoy hit.
@@ -67,7 +71,7 @@ func (d *DeceptionService) recheckDecoy(dc *deception.Decoy, w *decoyWatch) {
 	d.probeMu.Lock()
 	wait := d.recheckEvery - time.Since(w.checked)
 	d.probeMu.Unlock()
-	for {
+	for found := 0; ; {
 		select {
 		case <-d.ctx.Done():
 			return
@@ -85,7 +89,14 @@ func (d *DeceptionService) recheckDecoy(dc *deception.Decoy, w *decoyWatch) {
 			d.probeMu.Unlock()
 			return
 		}
-		if !isServed && !clear[k] {
+		if isServed {
+			found++
+		} else {
+			found = 0
+		}
+		// One answer is not enough to give the decoy up, and to let those go
+		// who hit it.
+		if !isServed && !clear[k] || isServed && (found < 2 || reason == deception.ReasonCatchAll && found < catchAllChecks) {
 			d.probeMu.Unlock()
 			wait = retry
 			continue

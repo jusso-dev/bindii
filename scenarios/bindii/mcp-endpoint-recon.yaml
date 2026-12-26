@@ -9,7 +9,7 @@ groupby: evt.Client.IP
 # begin another. A probe for /mcp alone meets the decoy that is there if the
 # site has no such server.
 distinct: evt.Path
-cleared_by: "evt.Status < 300 && evt.Method != 'OPTIONS'"
+cleared_by: "evt.Status in 200..299 && evt.Method != 'OPTIONS'"
 window: 10m
 threshold: 2
 labels:

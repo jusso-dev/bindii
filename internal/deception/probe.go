@@ -25,18 +25,21 @@ type ProbeResult struct {
 	Errors int
 }
 
+// ReasonCatchAll is the reason in Served if the upstream answers any path.
+const ReasonCatchAll = "upstream answers unknown paths (catch-all), so decoys cannot be told apart from real routes"
+
 // verdict for one probe.
 type verdict int
 
 const (
 	verdictClear   verdict = iota // 404 / 410
 	verdictServed                 // the route exists
-	verdictUnknown                // transport error, timeout or 5xx
+	verdictUnknown                // transport error, timeout, 5xx, or a limit on requests
 )
 
 func classify(status int) verdict {
 	switch {
-	case status == 0 || status >= 500:
+	case status == 0 || status >= 500 || status == http.StatusTooManyRequests || status == http.StatusRequestTimeout:
 		return verdictUnknown
 	case status == http.StatusNotFound || status == http.StatusGone:
 		return verdictClear
@@ -64,8 +67,8 @@ const probeWorkers = 8
 //   - 404 or 410 everywhere: clear. So is 501, if a random path gets it too
 //     for that method: simple servers do not know POST at all.
 //   - 2xx, 401, 403, 405 or a redirect: served (the route exists).
-//   - Transport errors, timeouts and other 5xx: inconclusive; the decoy stays
-//     pending and is retried.
+//   - Transport errors, timeouts, other 5xx, 408 and 429: inconclusive; the
+//     decoy stays pending and is retried.
 //
 // A random path is probed first as a baseline. An upstream that answers
 // that random path with anything other than 404/410 (a catch-all router
@@ -109,7 +112,7 @@ func ProbeUpstream(ctx context.Context, upstream string, decoys []*Decoy, client
 		return res
 	case verdictServed:
 		for _, d := range decoys {
-			res.Served[d.Key()] = "upstream answers unknown paths (catch-all), so decoys cannot be told apart from real routes"
+			res.Served[d.Key()] = ReasonCatchAll
 		}
 		log.Warn("upstream answers unknown paths; all decoys disabled for it", "component", "deception", "upstream", base.Host)
 		return res

@@ -99,7 +99,7 @@ func (ev *Event) SetStatus(status int) {
 }
 
 func (ev *Event) basicRefused() bool {
-	return ev.Status == 401 && ev.basic != 0 && !ev.passwordField
+	return ev.Status == 401 && ev.basic != 0 && !ev.passwordField && !signIn.MatchString(ev.Path)
 }
 
 // Together reports whether the request came before an earlier one, of which the
@@ -112,12 +112,12 @@ func (ev *Event) Together(at time.Time, took, limit time.Duration) bool {
 }
 
 // passwordFields are parts of the names that fields for a password have, in
-// several languages. codeFields are names of fields for a code, which are parts
-// of other words too.
+// several languages. codeFields are names of fields for a code or a password
+// that are parts of other words too.
 var (
 	passwordFields = []string{"passw", "passcode", "passphrase", "pwd", "mot_de_passe", "motdepasse", "kennwort", "contrase", "senha",
 		"wachtwoord", "haslo", "heslo", "parola", "salasana", "losenord", "lozinka"}
-	codeFields = []string{"pin", "otp"}
+	codeFields = []string{"pin", "otp", "pass"}
 )
 
 // maxSignInText is how much of a request is searched for such a field. Forms
@@ -166,12 +166,18 @@ func isFieldName(text string, from, to int, code bool) bool {
 			return false
 		}
 	}
-	if start > 0 && text[start-1] == '<' || strings.HasSuffix(text[:start], `name="`) { // XML, or a multipart form
+	tag := start
+	if tag > 0 && text[tag-1] == ':' { // a namespace: <wsse:Password>
+		for tag--; tag > 0 && inName(text[tag-1]) && start-tag < longest; {
+			tag--
+		}
+	}
+	if tag > 0 && text[tag-1] == '<' || strings.HasSuffix(text[:start], `name="`) { // XML, or a multipart form
 		return true
 	}
 	rest := text[end:min(len(text), end+16)]
 	for {
-		trimmed := strings.TrimLeft(rest, "\\\"'] ")
+		trimmed := strings.TrimLeft(rest, "\\\"'] \t\r\n")
 		trimmed = strings.TrimPrefix(strings.TrimPrefix(trimmed, "%22"), "%5d")
 		if trimmed == rest {
 			break
@@ -360,7 +366,7 @@ func placeholder(seg string) string {
 	switch {
 	case isUUID(stem):
 		return "{uuid}." + ext
-	case len(stem) >= 16 && isHexRun(stem):
+	case len(stem) >= 16 && isHexRun(stem) && !isInt(stem): // numbers in a row are to be seen
 		return "{hex}." + ext
 	case isBase64(stem) && isRandom(stem):
 		return "{b64}." + ext

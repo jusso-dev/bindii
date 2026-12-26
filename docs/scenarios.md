@@ -89,12 +89,12 @@ type: counter
 filter: "evt.Status in [401, 403, 404]"
 groupby: evt.Client.IP
 distinct: evt.Path
-cleared_by: "evt.Status < 300 && evt.Method != 'OPTIONS'"   # signed in, or created the file it had asked for
+cleared_by: "evt.Status in 200..299 && evt.Method != 'OPTIONS'"   # signed in, or created the file it had asked for
 window: 1m
 threshold: 30
 ```
 
-It cannot be used with `spread` or `decision.others`, which keep count of who took part.
+Only an answer of the application clears a value, and only for the host that was asked. `cleared_by` cannot be used with `spread` or `decision.others`, which keep count of who took part.
 
 `groupby`, `distinct` and `spread` take a plain event field such as `evt.Client.IP`, `evt.Client.CorrelationKey`, `evt.SessionKey`, `evt.Path` or `evt.PayloadSig`, so group keys stay bounded. `groupby` defaults to `evt.Client.IP`.
 

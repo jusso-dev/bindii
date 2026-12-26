@@ -149,6 +149,23 @@ reentry_guard: 5m
 	}
 }
 
+// Requests that come together weigh less, and add up all the same: whoever
+// sends all it has at once is held for it, not only noticed.
+func TestBatchesAreAPart(t *testing.T) {
+	e := engineWith(t, mustParse(t, strings.Replace(othersYAML, "window: 1m", "distinct: evt.Path\nburst: 1s\nwindow: 1m", 1)))
+	got := ""
+	for i := range 40 {
+		x := ev("192.0.2.1", time.Duration(i)*time.Millisecond, fmt.Sprintf("/word-%c%c", 'a'+i/26, 'a'+i%26), 400)
+		x.Client.CorrelationKey, x.Took = "same", 500*time.Millisecond
+		for _, m := range e.Process(x, 0) {
+			got += fmt.Sprint(i, m.From)
+		}
+	}
+	if got != "30 [192.0.2.1]" {
+		t.Errorf("matches: %s", got)
+	}
+}
+
 // What a client repeats adds nothing, so it is no part either.
 func TestRepeatsAreNoPart(t *testing.T) {
 	y := strings.Replace(othersYAML, "window: 1m", "distinct: evt.Path\nwindow: 1m", 1)

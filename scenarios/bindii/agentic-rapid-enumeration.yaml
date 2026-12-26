@@ -9,7 +9,7 @@ distinct: evt.Path
 # A path that works after all was no guess: a client that signs in when it is
 # asked to (git, apt), or that looks whether a file is there before it creates
 # it (container images, WebDAV, S3).
-cleared_by: "evt.Status < 300 && evt.Method != 'OPTIONS'"
+cleared_by: "evt.Status in 200..299 && evt.Method != 'OPTIONS'"
 # A page whose session has expired asks for everything at once all the same.
 burst: 1s
 window: 1m

@@ -32,7 +32,7 @@ func TestMachineClientsMatchNothing(t *testing.T) {
 	for what, c := range map[string]struct {
 		gap     time.Duration
 		matches bool
-		send    func(i int) string // method, path, status and content type of requests, separated by commas
+		send    func(i int) string // method, path, status and content type (or another host) of requests, separated by commas
 	}{
 		"docker push": {40 * time.Millisecond, false, func(i int) string {
 			blob, upload := "/v2/team/app/blobs/sha256:"+sum(i), "/v2/team/app/blobs/uploads/"+sum(i)[:32]
@@ -78,7 +78,12 @@ func TestMachineClientsMatchNothing(t *testing.T) {
 		"enumeration":              {100 * time.Millisecond, true, func(i int) string { return "GET /" + slug(i) + " 404" }},
 		"padded enumeration":       {100 * time.Millisecond, true, func(i int) string { return "GET / 200, GET /" + slug(i) + " 404" }},
 		"enumeration, preflighted": {100 * time.Millisecond, true, func(i int) string { return "GET /" + slug(i) + " 404, OPTIONS /" + slug(i) + " 204" }},
-		"enumeration, redirected":  {100 * time.Millisecond, true, func(i int) string { return "GET /" + slug(i) + " 404, GET //" + slug(i) + " 301" }},
+		"enumeration, cancelled":   {100 * time.Millisecond, true, func(i int) string { return "GET /" + slug(i) + " 404, GET /" + slug(i) + " 0" }},
+		"enumeration at one of two hosts": {100 * time.Millisecond, true, func(i int) string {
+			return "GET /" + slug(i) + " 404, GET /" + slug(i) + " 200 app.example.org"
+		}},
+		"long numbers in a row":   {100 * time.Millisecond, true, func(i int) string { return fmt.Sprintf("GET /invoices/%016d.pdf 404", 2026000000001000+i) }},
+		"enumeration, redirected": {100 * time.Millisecond, true, func(i int) string { return "GET /" + slug(i) + " 404, GET //" + slug(i) + " 301" }},
 	} {
 		e := bundled(t)
 		s := scoring.NewEngine(scoring.DefaultSettings(), scoring.Options{SessionSalt: []byte("test")})
@@ -91,7 +96,10 @@ func TestMachineClientsMatchNothing(t *testing.T) {
 				path, query, _ := strings.Cut(f[1], "?")
 				status, _ := strconv.Atoi(f[2])
 				n++
-				x := scoring.Event{Time: at, Took: c.gap / 3, Method: f[0], ContentType: f[3]}
+				x := scoring.Event{Time: at, Took: c.gap / 3, Method: f[0], ContentType: f[3], Host: "example.org"}
+				if strings.HasPrefix(f[3], "app.") {
+					x.Host, x.ContentType = f[3], ""
+				}
 				if strings.HasPrefix(what, "page") || strings.HasPrefix(what, "chat") {
 					x.Took = 120 * time.Millisecond // so they send many at once
 				}

@@ -73,3 +73,59 @@ func TestDecoyGivesWayToANewPage(t *testing.T) {
 		t.Error("a client that hit another decoy was let go")
 	}
 }
+
+// An application that limits requests by the address they come from, which is
+// Bindii's for all of them, answers 429 for a while. That is no page
+// where a decoy is, and neither is a redirect of everything during maintenance.
+func TestPassingAnswersDoNotSwitchADecoyOff(t *testing.T) {
+	t.Run("429", func(t *testing.T) { t.Parallel(); passingAnswer(t, http.StatusTooManyRequests) })
+	t.Run("302", func(t *testing.T) { t.Parallel(); passingAnswer(t, http.StatusFound) })
+}
+
+func passingAnswer(t *testing.T, status int) {
+	var limited atomic.Int64 // until when
+	var n atomic.Int64
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if time.Now().UnixNano() < limited.Load() {
+			w.WriteHeader(status)
+			return
+		}
+		if r.URL.Path == "/" {
+			if n.Add(1) == 100 { // a hundred requests in the window
+				limited.Store(time.Now().Add(time.Second).UnixNano())
+			}
+			_, _ = io.WriteString(w, "app")
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer up.Close()
+	cfg := deceptionConfig(t, up.URL, config.ModeEnforce)
+	cfg.Deception.ExcludeIfUpstreamServes = true
+	cfg.Scoring.Enabled = false
+	srv, _ := startServer(t, cfg)
+	d := srv.Deception()
+	d.probeMu.Lock()
+	d.recheckEvery = 50 * time.Millisecond // ten minutes have passed since the start
+	d.probeMu.Unlock()
+	base := "http://" + srv.Addrs()[0].String()
+	waitFor(t, func() bool {
+		d.probeMu.Lock()
+		defer d.probeMu.Unlock()
+		return len(d.clear) == len(d.decoyCfg)
+	})
+	time.Sleep(60 * time.Millisecond)
+	for range 100 {
+		getAs(t, base, "/", "203.0.113.60", nil)
+	}
+	if code, body := getAs(t, base, "/.env", "203.0.113.61", nil); code != 200 {
+		t.Fatalf("no decoy to begin with: %d %q", code, body)
+	}
+	time.Sleep(2500 * time.Millisecond) // the application answers as before again
+	if code, body := getAs(t, base, "/.env", "203.0.113.62", nil); !strings.Contains(body, "AWS_ACCESS_KEY_ID") {
+		t.Errorf("the decoy at /.env is gone for good: %d %.60q", code, body)
+	}
+	if _, held := srv.Deception().Decisions().Lookup(clientFor("203.0.113.61"), "", time.Now(), decision.Skip{}); !held {
+		t.Error("the attacker who hit it was let go")
+	}
+}

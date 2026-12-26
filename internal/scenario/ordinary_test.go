@@ -146,6 +146,10 @@ func TestPasswordGuessingMatches(t *testing.T) {
 			x.SetBasicAuth("backup", "expired")
 			x.SetText("/dav/calendar", "", nil)
 		}, false},
+		"form to log in behind basic authentication": {func(x *scoring.Event, i int) {
+			x.SetBasicAuth("x", "x")
+			x.SetText("/api/login", "", []byte(`{"user":"admin","secret":"`+word(i)+`"}`))
+		}, true},
 		"new data with the same basic credentials": {func(x *scoring.Event, i int) {
 			x.SetBasicAuth("shipper", "expired")
 			x.SetText(fmt.Sprintf("/push/%c", 'a'+i%26), "", []byte(`{"line":"`+word(i)+" "+word(i*3+1)+`"}`))

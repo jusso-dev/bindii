@@ -226,6 +226,7 @@ type scenState struct {
 type hit struct {
 	at     time.Time
 	h      uint64
+	host   uint64 // a hash of the host asked, for Def.ClearedBy
 	weight int
 }
 
@@ -259,7 +260,7 @@ type group struct {
 type source struct {
 	net       netip.Prefix // its addresses: an IPv6 host may use another each time
 	addr      netip.Addr   // the latest of them
-	n         int          // the events that counted, within the horizon of one another
+	n         int          // the weight of the events that counted, within the horizon of one another
 	at, fired int64        // when the last of them was, and when it was last in a match
 }
 
@@ -297,11 +298,11 @@ func (s *Scenario) horizon() time.Duration {
 }
 
 // took records that an event from an address counted.
-func (g *group) took(s *Scenario, a netip.Addr, now time.Time) {
+func (g *group) took(s *Scenario, a netip.Addr, now time.Time, weight int) {
 	if s.Others() == "" || !a.IsValid() {
 		return
 	}
-	x := source{net: identity.HostNet(a), addr: a.Unmap(), n: 1, at: now.UnixNano()}
+	x := source{net: identity.HostNet(a), addr: a.Unmap(), n: weight, at: now.UnixNano()}
 	if i := g.source(x.net); i >= 0 {
 		if y := g.from[i]; x.at-y.at <= int64(s.horizon()) {
 			x.n += y.n
@@ -353,7 +354,7 @@ func (g *group) goesOn(s *Scenario, a netip.Addr, now time.Time) bool {
 		return false
 	}
 	i := g.source(identity.HostNet(a))
-	return i >= 0 && g.from[i].at == now.UnixNano() && g.from[i].n >= s.minPart() &&
+	return i >= 0 && g.from[i].at == now.UnixNano() && g.from[i].n >= s.minPart()*weightFull &&
 		g.from[i].fired <= now.Add(-time.Duration(s.ReentryGuard)).UnixNano()
 }
 
@@ -367,7 +368,7 @@ func (g *group) sources(s *Scenario, now time.Time) (took, from []netip.Addr, un
 			continue
 		}
 		took = append(took, x.addr)
-		if x.n >= s.minPart() {
+		if x.n >= s.minPart()*weightFull {
 			from = append(from, x.addr)
 			unguarded = unguarded || x.fired <= guard
 		}
@@ -506,7 +507,7 @@ func (st *scenState) process(s *Scenario, ev *scoring.Event, in input) (Match, b
 		gr.lastSeen = now
 		complete, counted := gr.sequence(s, in, now)
 		if counted {
-			gr.took(s, ev.Client.IP, now)
+			gr.took(s, ev.Client.IP, now, weightFull)
 		}
 		if complete {
 			return st.fire(s, gr, ev, groupVal, now)
@@ -514,12 +515,14 @@ func (st *scenState) process(s *Scenario, ev *scoring.Event, in input) (Match, b
 		return Match{}, false
 	}
 
-	if s.cleared != nil {
-		// A value that comes to match does not count any longer.
+	if s.cleared != nil && ev.Status != 0 && !ev.ByBindii {
+		// A value that comes to match does not count any longer. It takes an
+		// answer of the application, not a request that the client gave up,
+		// and one for the same host: another may answer everything.
 		if el, ok := st.m[groupVal]; ok {
 			if hits := &el.Value.(*group).hits; len(*hits) > 0 {
 				if ok, err := s.cleared.match(in); err == nil && ok {
-					if i := indexHash(*hits, maphash.String(st.seed, s.distinct(in.evt))); i >= 0 {
+					if i := indexHash(*hits, maphash.String(st.seed, s.distinct(in.evt))); i >= 0 && (*hits)[i].host == maphash.String(st.seed, ev.Host) {
 						if ring := el.Value.(*group).ring; ring != nil {
 							ring.remove((*hits)[i].at, (*hits)[i].weight)
 						}
@@ -539,7 +542,7 @@ func (st *scenState) process(s *Scenario, ev *scoring.Event, in input) (Match, b
 	g := st.get(groupVal, now)
 	g.lastSeen = now
 	if s.Type == TypeTrigger {
-		g.took(s, ev.Client.IP, now)
+		g.took(s, ev.Client.IP, now, weightFull)
 		return st.fire(s, g, ev, groupVal, now)
 	}
 	var dh uint64
@@ -570,9 +573,7 @@ func (st *scenState) process(s *Scenario, ev *scoring.Event, in input) (Match, b
 			g.hits = appendCapped(g.hits, hit{at: now, h: dh}, limit)
 			weight = g.weigh(s, ev)
 		}
-		if weight == weightFull {
-			g.took(s, ev.Client.IP, now)
-		}
+		g.took(s, ev.Client.IP, now, weight)
 		g.level += float64(weight) / weightFull
 		if g.level > float64(s.Capacity) && (s.MinDistinct == 0 || len(g.hits) >= s.MinDistinct) {
 			fired = true
@@ -584,12 +585,13 @@ func (st *scenState) process(s *Scenario, ev *scoring.Event, in input) (Match, b
 		if s.distinct != nil {
 			g.hits = expire(g.hits, now.Add(-time.Duration(s.Window)))
 			x := hit{at: now, h: dh, weight: weightFull}
+			if s.cleared != nil {
+				x.host = maphash.String(st.seed, ev.Host)
+			}
 			fresh := !containsHash(g.hits, dh)
 			if fresh {
 				x.weight = g.weigh(s, ev)
-			}
-			if fresh && x.weight == weightFull {
-				g.took(s, ev.Client.IP, now)
+				g.took(s, ev.Client.IP, now, x.weight)
 			}
 			if s.Burst > 0 {
 				count = g.weightWithin(s, x) / weightFull
@@ -610,7 +612,7 @@ func (st *scenState) process(s *Scenario, ev *scoring.Event, in input) (Match, b
 			if g.ring == nil {
 				g.ring = newCounterRing(time.Duration(s.Window))
 			}
-			g.took(s, ev.Client.IP, now)
+			g.took(s, ev.Client.IP, now, weightFull)
 			g.ring.add(now, 1)
 			count = g.ring.most(now)
 		}
