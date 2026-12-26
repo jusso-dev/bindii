@@ -394,6 +394,9 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request, next http.Handler
 	// The writer is allocated per request, not pooled, because frameworks
 	// (and handlers) may keep a reference to it after serve returns.
 	rw := &respWriter{w: w}
+	if leavesForGood(r, rc.Client) {
+		rw.client = r.Context()
+	}
 	rc.writer = rw
 
 	// Observers see every request, also when the handler panics: the reverse
@@ -409,7 +412,7 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request, next http.Handler
 		if !completed && !rw.wroteHeader && !rw.hijacked {
 			status = http.StatusInternalServerError
 		}
-		if rc.abandoned {
+		if rc.abandoned || rc.FromApp && rw.nobodySaw() {
 			status = 0
 		}
 		rc.resp = ResponseMeta{Status: status, Bytes: rw.bytes, Duration: e.now().Sub(start)}
@@ -474,6 +477,14 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request, next http.Handler
 	}
 
 	completed = true
+}
+
+// leavesForGood reports that once the context of r is cancelled, no response
+// can reach its client. That is so in HTTP/2, and behind a trusted proxy.
+// Otherwise the client may only have stopped sending: it can still read what
+// the application answers, which must then be recorded.
+func leavesForGood(r *http.Request, c identity.Client) bool {
+	return r.ProtoMajor >= 2 || c.IPSource == identity.SourceXForwardedFor || c.IPSource == identity.SourceForwarded
 }
 
 var errBadTarget = errors.New("request target has no path")

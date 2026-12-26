@@ -74,7 +74,7 @@ type Action struct {
 // ResponseMeta describes the response sent to the client.
 type ResponseMeta struct {
 	// Status is 0 when there was none: the client went away before the
-	// upstream answered.
+	// application answered.
 	Status   int
 	Bytes    int64
 	Duration time.Duration

@@ -2,6 +2,8 @@ package proxy
 
 import (
 	"bufio"
+	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -16,6 +18,28 @@ type respWriter struct {
 	bytes       int64
 	wroteHeader bool
 	hijacked    bool
+	// client, if set, ends when the client is gone for good, and unseen
+	// reports that it was when the response began.
+	client context.Context
+	unseen bool
+}
+
+// begin notes that the response begins, with this status unless one is set.
+func (rw *respWriter) begin(status int) {
+	rw.unseen = rw.clientGone()
+	rw.wroteHeader = true
+	if rw.status == 0 {
+		rw.status = status
+	}
+}
+
+func (rw *respWriter) clientGone() bool {
+	return rw.client != nil && errors.Is(rw.client.Err(), context.Canceled)
+}
+
+// nobodySaw reports that the client was gone before there was a response.
+func (rw *respWriter) nobodySaw() bool {
+	return rw.unseen || !rw.wroteHeader && !rw.hijacked && rw.clientGone()
 }
 
 // Header implements http.ResponseWriter.
@@ -24,8 +48,8 @@ func (rw *respWriter) Header() http.Header { return rw.w.Header() }
 // WriteHeader implements http.ResponseWriter.
 func (rw *respWriter) WriteHeader(code int) {
 	if !rw.wroteHeader && code >= 200 {
-		rw.status = code
-		rw.wroteHeader = true
+		rw.status = 0 // it may be that of an informational response
+		rw.begin(code)
 	} else if !rw.wroteHeader && code == http.StatusSwitchingProtocols {
 		rw.status = code
 	}
@@ -35,10 +59,7 @@ func (rw *respWriter) WriteHeader(code int) {
 // Write implements http.ResponseWriter.
 func (rw *respWriter) Write(b []byte) (int, error) {
 	if !rw.wroteHeader {
-		rw.wroteHeader = true
-		if rw.status == 0 {
-			rw.status = http.StatusOK
-		}
+		rw.begin(http.StatusOK)
 	}
 	n, err := rw.w.Write(b)
 	rw.bytes += int64(n)
@@ -48,10 +69,7 @@ func (rw *respWriter) Write(b []byte) (int, error) {
 // Flush implements http.Flusher.
 func (rw *respWriter) Flush() {
 	if !rw.wroteHeader {
-		rw.wroteHeader = true
-		if rw.status == 0 {
-			rw.status = http.StatusOK
-		}
+		rw.begin(http.StatusOK)
 	}
 	_ = http.NewResponseController(rw.w).Flush()
 }
@@ -59,10 +77,7 @@ func (rw *respWriter) Flush() {
 // FlushError lets http.ResponseController report flush errors.
 func (rw *respWriter) FlushError() error {
 	if !rw.wroteHeader {
-		rw.wroteHeader = true
-		if rw.status == 0 {
-			rw.status = http.StatusOK
-		}
+		rw.begin(http.StatusOK)
 	}
 	return http.NewResponseController(rw.w).Flush()
 }
@@ -82,10 +97,7 @@ func (rw *respWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 // ReadFrom implements io.ReaderFrom so sendfile and splice still apply.
 func (rw *respWriter) ReadFrom(src io.Reader) (int64, error) {
 	if !rw.wroteHeader {
-		rw.wroteHeader = true
-		if rw.status == 0 {
-			rw.status = http.StatusOK
-		}
+		rw.begin(http.StatusOK)
 	}
 	var n int64
 	var err error

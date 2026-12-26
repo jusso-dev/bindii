@@ -65,7 +65,7 @@ Filters are compiled at load time with [expr](https://github.com/expr-lang/expr)
 | `evt.Time`, `evt.TimeMs` | int | Unix seconds and milliseconds |
 | `evt.Method`, `evt.Host`, `evt.Path`, `evt.RawPath` | string | `Path` is normalised: decoded, cleaned and with ids replaced (`/users/{int}`), so `/%2eenv` and `/x/../.env` are both `/.env`. `RawPath` is as sent |
 | `evt.QueryKeys` | []string | Sorted parameter names |
-| `evt.Status`, `evt.RespBytes`, `evt.PayloadSig` | int | `evt.Status` is 0 when the client went away before the upstream answered |
+| `evt.Status`, `evt.RespBytes`, `evt.PayloadSig` | int | `evt.Status` is 0 when the client went away before the application answered |
 | `evt.PayloadChanged` | bool | Payload differs materially from the group's previous event. Needs `groupby` on IP, correlation key, session key, prefix or JA4 (enforced at load) |
 | `evt.SessionKey`, `evt.ContentType` | string | |
 | `evt.MatchedRule` | string | Rule id from an upstream WAF or application when one is exposed; empty unless an integration sets it |
