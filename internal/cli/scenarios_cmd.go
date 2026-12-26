@@ -213,6 +213,7 @@ type replayEvent struct {
 	ContentType    string    `json:"content_type"`
 	Status         int       `json:"status"`
 	Decoy          bool      `json:"decoy"`
+	ByBindii       bool      `json:"by_bindii"`
 	Score          float64   `json:"score"`
 }
 
@@ -231,7 +232,7 @@ func (r *replayEvent) toEvent() (scoring.Event, error) {
 		r.Method = "GET"
 	}
 	ev := scoring.Event{
-		Time: r.Time, Client: c, Method: r.Method, Host: r.Host, Status: r.Status, SessionKey: r.SessionKey, Decoy: r.Decoy,
+		Time: r.Time, Client: c, Method: r.Method, Host: r.Host, Status: r.Status, SessionKey: r.SessionKey, Decoy: r.Decoy, ByBindii: r.ByBindii,
 		ContentType: scoring.MediaType(r.ContentType), BrowserLike: scoring.IsBrowserLike(r.UserAgent),
 	}
 	ev.SetText(r.Path, r.Query, []byte(r.Body))
@@ -245,7 +246,8 @@ func newScenariosTestCmd(g *globalOptions) *cobra.Command {
 		Short: "Replay recorded events through a scenario and print matches",
 		Long: `Replay recorded events through one scenario (by name, or "all") and print its matches.
 Events are JSON lines with fields: time, ip, correlation_key, common_key, ja4, user_agent,
-session_key, method, host, path, query, body, content_type, status, decoy, score.
+session_key, method, host, path, query, body, content_type, status, decoy, score, and
+by_bindii for a request that Bindii answered itself.
 Use --file to test a scenario file that is not installed.`,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -322,8 +324,9 @@ Use --file to test a scenario file that is not installed.`,
 func replay(r io.Reader, eng *scenario.Engine, emit func(m scenario.Match, line int)) (int, int, error) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64<<10), 1<<20)
-	n, matches := 0, 0
+	n, matches, at := 0, 0, 0
 	for sc.Scan() {
+		at++
 		line := strings.TrimSpace(sc.Text())
 		if line == "" {
 			continue
@@ -331,15 +334,15 @@ func replay(r io.Reader, eng *scenario.Engine, emit func(m scenario.Match, line 
 		n++
 		var re replayEvent
 		if err := json.Unmarshal([]byte(line), &re); err != nil {
-			return n, matches, fmt.Errorf("line %d: %w", n, err)
+			return n, matches, fmt.Errorf("line %d: %w", at, err)
 		}
 		ev, err := re.toEvent()
 		if err != nil {
-			return n, matches, fmt.Errorf("line %d: %w", n, err)
+			return n, matches, fmt.Errorf("line %d: %w", at, err)
 		}
 		for _, m := range eng.Process(&ev, re.Score) {
 			matches++
-			emit(m, n)
+			emit(m, at)
 		}
 	}
 	if err := sc.Err(); err != nil {

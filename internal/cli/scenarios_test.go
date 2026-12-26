@@ -96,3 +96,22 @@ func TestScenariosTestWithFile(t *testing.T) {
 		t.Fatal("missing scenario accepted")
 	}
 }
+
+// A recording may have empty lines, and requests that Bindii answered.
+func TestReplayLinesAndAnswersOfBindii(t *testing.T) {
+	dir := t.TempDir()
+	sc, evs := filepath.Join(dir, "s.yaml"), filepath.Join(dir, "e.jsonl")
+	_ = os.WriteFile(sc, []byte("name: t/rejected\ntype: trigger\nversion: 1\nfilter: 'evt.Rejected'\ndecision: {action: log}\n"), 0o600)
+	_ = os.WriteFile(evs, []byte(`{"time":"2026-12-21T00:00:00Z","ip":"192.0.2.1","path":"/a","status":403,"by_bindii":true}
+
+{"time":"2026-12-21T00:00:01Z","ip":"192.0.2.2","path":"/b","status":403}
+`), 0o600)
+	code, out, errOut := run("scenarios", "test", "--file", sc, "all", evs)
+	if code != 0 || !strings.Contains(out, "line 3: t/rejected -> log ip=192.0.2.2") || !strings.Contains(out, "2 event(s), 1 match(es)") {
+		t.Errorf("%d %q %q", code, out, errOut)
+	}
+	_ = os.WriteFile(evs, []byte("\n\n{broken\n"), 0o600)
+	if code, _, errOut := run("scenarios", "test", "--file", sc, "all", evs); code != ExitValidation || !strings.Contains(errOut, "line 3:") {
+		t.Errorf("broken line: %d %q", code, errOut)
+	}
+}
