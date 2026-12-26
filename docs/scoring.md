@@ -55,13 +55,15 @@ Each detector is a pure function of the key's summary and the current event, ret
 
 | Detector | Weight | Signal |
 | --- | --- | --- |
-| `probe_mutate_retry` | 25 | A 4xx/5xx followed within 10 s by a request to the same endpoint with a materially different payload signature, counted over a decaying one-minute window |
+| `probe_mutate_retry` | 25 | A rejected request followed within 10 s by a request to the same endpoint with a materially different payload signature, counted over a decaying one-minute window |
 | `payload_mutation` | 20 | Many distinct payloads per endpoint relative to request count, combined with volume |
-| `error_feedback` | 20 | A high error share combined with changes in encoding, method or content type between failures |
+| `error_feedback` | 20 | A high error share combined with changes in encoding, method or content type after rejected requests |
 | `enumeration` | 20 | Many distinct normalised paths or query keys, sequential id walks (`/orders/1000`, `/orders/1001`, ...) and bursts of distinct 404s |
 | `machine_cadence` | 15 | Median inter-arrival under 150 ms with low variation, or a sustained high rate; for browser-like clients, many page loads with no asset requests |
 | `decoy_hit` | 60 | Requests to decoy routes (issue #6) |
 | `cross_ip` | 0.5 (share) | A correlation key seen from several IPs lends half of its own score, scaled by how many IPs, to each request using it, unless the key is `common` |
+
+A request counts as rejected if the application turned it down for what it asked: with a 4xx or 5xx, but not with a 401 (except on paths where people sign in), 408, 429, or 502 and above, and not if Bindii answered. A page whose session has expired, or that asks for its data during an outage or while it is challenged, has nothing to learn from the answers. Scenarios see the same as `evt.Rejected`.
 
 A single behaviour saturates at its own weight. Reaching the default challenge threshold (40) takes either a decoy hit or a combination of behaviours, such as a fuzzing loop (retry, mutation and error feedback together). Single-pattern detections are the job of declarative scenarios (issue #5).
 

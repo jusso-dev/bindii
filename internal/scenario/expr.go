@@ -67,6 +67,7 @@ type Evt struct {
 	MatchedRule    string
 	IDValue        int // last numeric path segment (object id), 0 when none
 	Decoy          bool
+	Rejected       bool   // see scoring.Event.Rejected
 	Encoding       string // comma-separated encoding indicators
 	ContentType    string
 	IsAsset        bool
@@ -339,7 +340,7 @@ func FromEvent(ev *scoring.Event, score float64, payloadChanged bool) Evt {
 	e := Evt{
 		Time: ev.Time.Unix(), TimeMs: ev.Time.UnixMilli(), Method: tr(ev.Method), Host: tr(ev.Host), Path: tr(ev.Path), RawPath: tr(ev.RawPath),
 		QueryKeys: ev.QueryKeys, Status: ev.Status, RespBytes: int(ev.RespBytes), PayloadSig: int(ev.PayloadSig),
-		PayloadChanged: payloadChanged, SessionKey: ev.SessionKey, MatchedRule: ev.MatchedRule, Decoy: ev.Decoy,
+		PayloadChanged: payloadChanged, SessionKey: ev.SessionKey, MatchedRule: ev.MatchedRule, Decoy: ev.Decoy, Rejected: ev.Rejected(),
 		IDValue:  int(ev.IDValue),
 		Encoding: ev.Encoding.String(), ContentType: ev.ContentType, IsAsset: ev.IsAsset, BrowserLike: ev.BrowserLike,
 		Score: score,

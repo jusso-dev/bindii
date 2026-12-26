@@ -2,9 +2,8 @@ name: bindii/agentic-proxy-rotation
 description: The same non-common client fingerprint seen from many IP addresses, each with requests of its own that fail (the IP rotation companion to the behaviour scenarios above). Visitors who share a fingerprint and run into the same few errors do not count.
 type: counter
 version: 2
-# See agentic-probe-mutate-retry about 401, 408, 429 and 502. During an outage
-# every page answers 500, so there it takes a changed payload.
-filter: "!evt.Client.CommonKey && evt.Client.CorrelationKey != '' && evt.Status >= 400 && evt.Status < 502 && !(evt.Status in [408, 429]) && (evt.Status != 401 || evt.Path matches '(?i)(log-?in|sign-?in|auth|session|token|passw)') && (evt.Status < 500 || evt.PayloadChanged)"
+# During an outage every page may answer 500, so there it takes a changed payload.
+filter: "!evt.Client.CommonKey && evt.Client.CorrelationKey != '' && evt.Rejected && (evt.Status < 500 || evt.PayloadChanged)"
 groupby: evt.Client.CorrelationKey
 distinct: evt.PayloadSig
 spread: evt.Client.IP

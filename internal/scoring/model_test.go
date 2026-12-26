@@ -150,11 +150,15 @@ func (w *plainWindow) check(s *Summary, now int64) string {
 			bad = append(bad, fmt.Sprintf("%s = %v, want %v", name, got, want))
 		}
 	}
+	// What the application rejects, of the statuses and paths used here.
+	rejected := func(ev *Event) bool {
+		return !ev.ByBindii && (ev.Status == 404 || ev.Status == 500 || ev.Status == 401 && ev.Path == "/login")
+	}
 	decayed("RetryLoops", s.RetryLoops, func(prev, cur *Event, gap time.Duration) bool {
-		return prev.Status >= 400 && gap <= 10*time.Second && endpoint(prev) == endpoint(cur) && SignaturesDiffer(prev.PayloadSig, cur.PayloadSig)
+		return rejected(prev) && gap <= 10*time.Second && endpoint(prev) == endpoint(cur) && SignaturesDiffer(prev.PayloadSig, cur.PayloadSig)
 	})
 	decayed("EncodingShifts", s.EncodingShifts, func(prev, cur *Event, gap time.Duration) bool {
-		return prev.Status >= 400 && gap <= 10*time.Second &&
+		return rejected(prev) && gap <= 10*time.Second &&
 			(prev.Encoding != cur.Encoding || prev.Method != cur.Method || prev.ContentType != cur.ContentType)
 	})
 	decayed("SeqWalk", s.SeqWalk, func(prev, cur *Event, _ time.Duration) bool {
@@ -224,7 +228,7 @@ func TestStoreAgainstModel(t *testing.T) {
 					t.Fatalf("seed %d, operation %d: swept %d keys, want %d", seed, op, got, removed)
 				}
 			}
-			ev := Event{Time: now, Method: pick("GET", "GET", "POST"), Path: pick("/a", "/b", "/c", "/d/{int}", "/e", "/f"),
+			ev := Event{Time: now, Method: pick("GET", "GET", "POST"), Path: pick("/a", "/b", "/c", "/d/{int}", "/e", "/login"), ByBindii: r.IntN(10) == 0,
 				Status: []int{0, 200, 200, 302, 401, 404, 404, 500, 503}[r.IntN(9)], Decoy: r.IntN(20) == 0, ContentType: pick("text/plain", "application/json"),
 				Encoding: EncodingFlags(r.IntN(3)), PayloadSig: []uint64{0, 1, 0xff, 0xffff}[r.IntN(4)], PayloadHash: r.Uint64N(12) * 0x9e3779b97f4a7c15,
 				IDValue: r.Int64N(4), SessionKey: pick("", "s1", "s2", "s3", "s4", "s5", "s6", "s7"), SessionEstablished: r.IntN(2) == 0,

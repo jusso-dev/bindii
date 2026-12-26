@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jusso-dev/bindii/internal/config"
+	"github.com/jusso-dev/bindii/internal/scoring"
 )
 
 // These tests do with the default detections, enforced, what people and
@@ -150,15 +151,47 @@ func TestAnswersThatDoNotJudgeThePayload(t *testing.T) {
 				}
 				_, _ = io.WriteString(w, "welcome back")
 			})
-			for range 2 {
+			rec := &scoreRecorder{}
+			v.srv.Engine().AddObserver(rec)
+			for range 8 {
 				for _, q := range graphQL {
 					if _, err := v.send("203.0.113.3", firefox, http.MethodPost, "/graphql", q, 5*time.Second); err != nil {
 						t.Fatal(err)
 					}
 				}
+				time.Sleep(100 * time.Millisecond) // the page is loaded again
 			}
 			v.check("203.0.113.3", firefox, "/", "welcome back")
+			if peak := rec.peak(); peak > 20 {
+				t.Errorf("behaviour score %.1f", peak)
+			}
 		})
+	}
+}
+
+// Bindii's own answers are no errors of the client either. The page of a
+// client that is to be challenged goes on asking for its data, and gets a
+// 403 each time. That must not turn into a tarpit, or a person never gets to
+// see the challenge.
+func TestChallengedPageIsNotProbing(t *testing.T) {
+	v := newVisitors(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "app") })
+	rec := &scoreRecorder{}
+	v.srv.Engine().AddObserver(rec)
+	v.srv.Deception().Decisions().Put(DecisionRecord{Key: scoring.Key{Kind: scoring.KeyIP, Val: "203.0.113.5"},
+		Action: ActionChallenge, Reason: "test", Origin: "feed", Expires: time.Now().Add(time.Hour)})
+	for range 4 {
+		for _, q := range graphQL {
+			if b, err := v.send("203.0.113.5", firefox, http.MethodPost, "/graphql", q, 5*time.Second); err != nil || b == "app" {
+				t.Fatalf("not challenged: %q, %v", b, err)
+			}
+		}
+	}
+	time.Sleep(300 * time.Millisecond)
+	if st := v.srv.scen.Engine.Stats(); st.Matches > 0 {
+		t.Errorf("scenarios matched: %v", st.MatchesByScenario)
+	}
+	if peak := rec.peak(); peak > 20 {
+		t.Errorf("behaviour score %.1f", peak)
 	}
 }
 

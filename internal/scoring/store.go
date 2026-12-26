@@ -86,6 +86,7 @@ type recent struct {
 	id       int64
 	asset    bool
 	html     bool
+	rejected bool // see Event.Rejected
 }
 
 // Distinct counts distinct items: exactly up to exactSetMax, then with a
@@ -416,7 +417,7 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed) {
 	cur := recent{
 		at: now, pathHash: ph, sig: ev.PayloadSig, status: uint16(min(ev.Status, 999)), enc: ev.Encoding,
 		method: methodCode(ev.Method), ctHash: uint32(maphash.String(seed, ev.ContentType)),
-		id: ev.IDValue, asset: ev.IsAsset, html: ev.AcceptsHTML,
+		id: ev.IDValue, asset: ev.IsAsset, html: ev.AcceptsHTML, rejected: ev.Rejected(),
 	}
 	if w.recentN > 0 {
 		prev := w.recent[(w.recentN-1)%recentRing]
@@ -424,14 +425,14 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed) {
 		if gap < 0 {
 			gap = -gap // late event: still a near-simultaneous transition
 		}
-		// Probe-mutate-retry: previous attempt failed and the next targets
+		// Probe-mutate-retry: previous attempt was rejected and the next targets
 		// the same endpoint with a materially different payload, quickly.
-		if prev.status >= 400 && prev.pathHash == cur.pathHash && gap <= retryGap && SignaturesDiffer(prev.sig, cur.sig) {
+		if prev.rejected && prev.pathHash == cur.pathHash && gap <= retryGap && SignaturesDiffer(prev.sig, cur.sig) {
 			w.retryLoops++
 		}
 		// Error-feedback chasing: after a failure the client changes how
 		// it encodes or structures the payload.
-		if prev.status >= 400 && gap <= retryGap {
+		if prev.rejected && gap <= retryGap {
 			if prev.enc != cur.enc || prev.method != cur.method || (prev.ctHash != cur.ctHash && cur.ctHash != 0) {
 				w.encodingShifts++
 			}

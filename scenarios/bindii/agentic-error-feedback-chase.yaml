@@ -2,8 +2,7 @@ name: bindii/agentic-error-feedback-chase
 description: Many client errors within a minute, each followed by a structurally different payload (the client is reading the error and changing the payload).
 type: counter
 version: 2
-# See agentic-probe-mutate-retry about 401, 408 and 429.
-filter: "evt.Status >= 400 && evt.Status < 500 && !(evt.Status in [404, 408, 429]) && (evt.Status != 401 || evt.Path matches '(?i)(log-?in|sign-?in|auth|session|token|passw)') && evt.PayloadChanged"
+filter: "evt.Rejected && evt.Status < 500 && evt.Status != 404 && evt.PayloadChanged"
 groupby: evt.Client.CorrelationKey
 distinct: evt.PayloadSig
 window: 1m

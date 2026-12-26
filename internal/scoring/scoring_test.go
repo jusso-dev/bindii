@@ -637,7 +637,7 @@ func TestSessionChurnCannotFakeSharedIP(t *testing.T) {
 	var last Result
 	for i := 0; i < 60; i++ {
 		c := client("203.0.113.90", "churner")
-		ev := req(c, "POST", "/api/search", "", fuzzPayloads[i%len(fuzzPayloads)]+fmt.Sprint(i), 401)
+		ev := req(c, "POST", "/api/search", "", fuzzPayloads[i%len(fuzzPayloads)]+fmt.Sprint(i), 400)
 		ev.SessionKey = fmt.Sprintf("random-%d", i)
 		last = s.step(ev, 300*time.Millisecond)
 	}

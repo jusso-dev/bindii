@@ -9,7 +9,7 @@ name: bindii/agentic-probe-mutate-retry   # namespace/name
 description: Client repeatedly retries the same endpoint with mutated payloads after error responses.
 type: leaky            # trigger | leaky | counter | sequence
 version: 1
-filter: "evt.Status >= 400 && evt.Status != 404 && evt.PayloadChanged"
+filter: "evt.Rejected && evt.Status != 404 && evt.PayloadChanged"
 groupby: evt.Client.CorrelationKey
 distinct: evt.PayloadSig
 capacity: 8            # leaky: bucket size
@@ -84,6 +84,7 @@ Filters are compiled at load time with [expr](https://github.com/expr-lang/expr)
 | `evt.MatchedRule` | string | Rule id from an upstream WAF or application when one is exposed; empty unless an integration sets it |
 | `evt.IDValue` | int | Last numeric path segment (the object id in `/orders/1042`), 0 when none. Useful for id walks; the behavioural engine's `enumeration` detector also scores sequential walks |
 | `evt.Encoding` | string | Comma-separated encoding indicators (`percent`, `double`, `unicode`, `case_toggle`, `comment`, `traversal`, `null_byte`, `html_entity`, `base64`) |
+| `evt.Rejected` | bool | The application turned the request down for what it asked, so a client can learn from the answer: a status from 400, but not 401 except on paths where people sign in (the session has expired, whatever is asked for), not 408 or 429, not 502 and above (a gateway answers because the application is down), and no answer of Bindii itself, such as a challenge |
 | `evt.Decoy`, `evt.IsAsset`, `evt.BrowserLike` | bool | |
 | `evt.Score` | float | Behaviour score from the scoring engine |
 | `evt.Client.IP`, `.JA4`, `.H2Fingerprint`, `.HeaderFP`, `.UserAgent`, `.ASNOrg`, `.Country`, `.Prefix`, `.CorrelationKey` | string | |
@@ -174,7 +175,7 @@ Several open-source projects describe themselves as autonomous or agent-driven p
 
 By their own descriptions these projects drive conventional scanners and HTTP tools from an agent loop: the agent issues a request, reads the result (status code, error body, tool output), decides on the next step and repeats. Over HTTP that loop produces the patterns the ruleset looks for: bursts of failures on one endpoint with a changed payload each time, encoding variants of a similar payload, many distinct paths or object ids in a short time, probes for secrets and for MCP or LLM endpoints, and the same client fingerprint from several addresses. The scenarios target those observable behaviours rather than any one tool, so they also catch scripted attackers who are not using an LLM. No claim is made about the internals of any project beyond its public description.
 
-Three of them ask whether a client learns from the errors it gets: `agentic-probe-mutate-retry`, `agentic-error-feedback-chase` and `agentic-proxy-rotation`. They count only answers that say something about the request. A 401 says that the session has expired, whatever a page asks for, so it counts only on paths where people sign in. 408 and 429 do not count, nor do 502 and above, which a gateway sends when the application is down. During an outage in which every page answers 500, visitors with the same browser are not taken for one rotating client either.
+Three of them ask whether a client learns from the errors it gets: `agentic-probe-mutate-retry`, `agentic-error-feedback-chase` and `agentic-proxy-rotation`. They count only answers that say something about the request (`evt.Rejected`). During an outage in which every page answers 500, visitors with the same browser are not taken for one rotating client either.
 
 | Scenario | Type | Catches | Expected false positives | Tuning |
 | --- | --- | --- | --- | --- |

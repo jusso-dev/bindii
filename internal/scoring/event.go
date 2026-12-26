@@ -7,6 +7,7 @@ import (
 	"math/bits"
 	"net/url"
 	"path"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -84,6 +85,24 @@ func (ev *Event) SetText(rawPath, rawQuery string, body []byte) {
 		// The sample cuts parameters short; read the start in full too.
 		ev.Encoding |= EncodingIndicators("", rawQuery, nil)
 	}
+}
+
+// signIn matches the paths where a 401 judges what was sent.
+var signIn = regexp.MustCompile(`(?i)(log-?in|sign-?in|auth|session|token|passw)`)
+
+// Rejected reports that the application turned the request down for what it
+// asked, so that a client can learn from the answer. It cannot when its
+// session has expired (401, except where people sign in), when it was too
+// slow or too fast (408, 429), when a gateway answers because the
+// application is down (from 502), or when Bindii answered.
+func (ev *Event) Rejected() bool {
+	switch {
+	case ev.ByBindii || ev.Status < 400 || ev.Status >= 502 || ev.Status == 408 || ev.Status == 429:
+		return false
+	case ev.Status == 401:
+		return signIn.MatchString(ev.Path)
+	}
+	return true
 }
 
 // RequestPath returns the escaped path of u for inspection, at most
