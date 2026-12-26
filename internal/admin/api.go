@@ -358,6 +358,13 @@ type AddDecision struct {
 	EnforceInShadow bool           `json:"enforce_in_shadow"`
 }
 
+// AddedDecision is the answer to AddDecision.
+type AddedDecision struct {
+	decision.Decision
+	// Warning says why the decision is lost if Bindii stops, if it is.
+	Warning string `json:"warning,omitempty"`
+}
+
 func (a *API) addDecision(w http.ResponseWriter, r *http.Request) (map[string]any, error) {
 	var req AddDecision
 	dec := json.NewDecoder(io.LimitReader(r.Body, 16<<10))
@@ -383,7 +390,11 @@ func (a *API) addDecision(w http.ResponseWriter, r *http.Request) (map[string]an
 		return change, fail(w, status, err.Error())
 	}
 	change["id"] = d.ID
-	writeJSON(w, http.StatusCreated, d)
+	added := AddedDecision{Decision: d}
+	if why, bad := strings.CutPrefix(a.o.Backend.Status(r.Context()).Health["decisions"], "degraded: "); bad {
+		added.Warning = why
+	}
+	writeJSON(w, http.StatusCreated, added)
 	return change, nil
 }
 

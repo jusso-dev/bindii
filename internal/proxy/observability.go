@@ -744,6 +744,12 @@ func (o *ObservabilityService) EvaluateRules() {
 	if err := o.s.dbErr; err != nil {
 		o.alerts.Update(observe.Condition{Rule: "decision_database_unavailable", Firing: true, Severity: "critical",
 			Summary: "Bindii runs without its decision database, so stored decisions are not enforced: " + observe.Sanitise(err.Error(), 256)})
+	} else if o.s.db != nil {
+		c := observe.Condition{Rule: "decision_database_unavailable", Severity: "high"}
+		if err := o.s.db.Failing(); err != nil {
+			c.Firing, c.Summary = true, "Decisions are not being saved, and new ones are lost if Bindii stops: "+observe.Sanitise(err.Error(), 256)
+		}
+		o.alerts.Update(c)
 	}
 	if r.CircuitBreakerOpen {
 		st := o.s.engine.Stats()

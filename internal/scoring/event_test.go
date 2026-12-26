@@ -5,6 +5,7 @@ import (
 	"math/rand/v2"
 	"net/url"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -193,6 +194,9 @@ func inspectText(query string, body []byte) {
 // Inspection cost must not grow with the size of the request, or a client
 // could push it past the budget at will.
 func TestInspectionCostIsBounded(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the clock is too coarse")
+	}
 	best := func(q string, b []byte) time.Duration {
 		m := time.Hour
 		for i := 0; i < 20; i++ {

@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -195,5 +196,36 @@ func TestRepairedStateRestoresTheLiveVersion(t *testing.T) {
 	}
 	if !blocked() {
 		t.Error("the state is repaired, but the live version 1.0.0 enforces nothing while 1.0.1 is staged")
+	}
+}
+
+// A full disk is an alert as long as it lasts.
+func TestDecisionsThatAreNotSavedAlert(t *testing.T) {
+	up := httptest.NewServer(http.NotFoundHandler())
+	defer up.Close()
+	srv, _ := startServer(t, deceptionConfig(t, up.URL, config.ModeEnforce))
+	firing := func() bool {
+		srv.obs.EvaluateRules()
+		return slices.ContainsFunc(srv.obs.alerts.Active(), func(s string) bool { return strings.Contains(s, "decision_database_unavailable") })
+	}
+	health := func() string { return NewAdminBackend(srv, "").Status(t.Context()).Health["decisions"] }
+	if firing() || health() != "ok" {
+		t.Fatalf("from the start: %s", health())
+	}
+	if _, err := srv.db.SQL().ExecContext(t.Context(), "PRAGMA query_only = ON"); err != nil {
+		t.Fatal(err)
+	}
+	addManual(t, srv.Deception().DecisionStore(), "203.0.113.60", "block", false)
+	waitFor(t, func() bool { return strings.Contains(health(), "not being saved") })
+	if !firing() {
+		t.Error("no alert")
+	}
+	if _, err := srv.db.SQL().ExecContext(t.Context(), "PRAGMA query_only = OFF"); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(15 * time.Second); firing() && time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+	}
+	if firing() || health() != "ok" {
+		t.Errorf("the alert stays: %s", health())
 	}
 }

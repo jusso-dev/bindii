@@ -384,9 +384,12 @@ func newDecisionsAddCmd(g *globalOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			var d decision.Decision
+			var d admin.AddedDecision
 			if err := c.do(cmd.Context(), http.MethodPost, "/admin/v1/decisions", req, &d); err != nil {
 				return err
+			}
+			if d.Warning != "" {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "warning: the decision applies, but it is lost if Bindii stops now: %s\n", safe(d.Warning))
 			}
 			if g.wantJSON(false) {
 				return writeJSON(cmd.OutOrStdout(), d)

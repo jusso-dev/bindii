@@ -1241,6 +1241,9 @@ func TestPromotionWaitsUntilItCanBeSaved(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if runtime.GOOS == "windows" {
+		t.Skip("modes keep nobody from writing")
+	}
 	dir := filepath.Join(u.store.Root, "community")
 	if err := os.Chmod(dir, 0o500); err != nil { // #nosec G302 -- a directory
 		t.Fatal(err)

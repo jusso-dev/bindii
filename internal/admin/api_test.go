@@ -26,6 +26,7 @@ const token = "bda_0123456789abcdef0123456789abcdef"
 
 // fakeBackend implements Backend over a real decision store.
 type fakeBackend struct {
+	saving  string // health of the decisions
 	store   *decision.Store
 	resumed bool
 	events  chan Event
@@ -37,7 +38,7 @@ func newFake() *fakeBackend {
 }
 
 func (f *fakeBackend) Status(context.Context) Status {
-	return Status{Version: "1.2.3", Mode: "shadow", Uptime: "1h", Health: map[string]string{"proxy": "ok"}}
+	return Status{Version: "1.2.3", Mode: "shadow", Uptime: "1h", Health: map[string]string{"proxy": "ok", "decisions": f.saving}}
 }
 func (f *fakeBackend) Decisions() *decision.Store      { return f.store }
 func (f *fakeBackend) Passed(d decision.Decision) bool { return d.Value == "192.0.2.77" }
@@ -525,6 +526,19 @@ func TestDashboardSessionExpires(t *testing.T) {
 	_ = ts
 	if validSession(token, fmt.Sprint(now.Add(12*time.Hour).Unix())+"."+mac, now.Add(13*time.Hour)) {
 		t.Fatal("re-dated session accepted")
+	}
+}
+
+// Whoever adds a decision that will not survive a restart is told.
+func TestAddedDecisionThatIsNotSaved(t *testing.T) {
+	_, b, mux, _ := setup(t, false)
+	for health, want := range map[string]string{"ok": "", "": "", "degraded: decisions are not being saved: disk is full": "decisions are not being saved: disk is full"} {
+		b.saving = health
+		w := do(t, mux, http.MethodPost, "/admin/v1/decisions", token, strings.NewReader(`{"scope":"ip","value":"203.0.113.7","action":"block","duration":"1h"}`))
+		var got AddedDecision
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusCreated || got.Value != "203.0.113.7" || got.Warning != want {
+			t.Errorf("%q: %d %s", health, w.Code, w.Body)
+		}
 	}
 }
 

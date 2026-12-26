@@ -685,3 +685,84 @@ func TestMatchReturnsOutrankedAlwaysDecision(t *testing.T) {
 		t.Fatalf("equal strength: %+v %+v", best, always)
 	}
 }
+
+// A disk that is full when Bindii starts keeps nothing from being read. What is
+// decided meanwhile is saved once there is space, whether or not more follows.
+func TestStartWithADiskThatIsFull(t *testing.T) {
+	dir, ctx, now := t.TempDir(), context.Background(), time.Now()
+	db, err := OpenDB(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.NextBoot(); err != nil {
+		t.Fatal(err)
+	}
+	s := NewStore(Options{Persister: db})
+	if _, err := s.Add(ctx, dec(ScopeIP, "192.0.2.1", "block", "manual", time.Hour, now)); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	open := func(writable string) (*DB, *Store) {
+		t.Helper()
+		db, err := OpenDB(dir, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.SQL().ExecContext(ctx, "PRAGMA query_only = "+writable); err != nil {
+			t.Fatal(err)
+		}
+		decs, next, err := db.Load(now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		boot, err := db.NextBoot()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return db, NewStore(Options{Persister: db, Initial: decs, NextID: next, Boot: boot})
+	}
+	db, s = open("ON")
+	if s.Len() != 1 || db.Failing() == nil {
+		t.Fatalf("%d decisions, failing: %v", s.Len(), db.Failing())
+	}
+	full := s.Cursor()
+	if full >= 1<<53 || full <= 0 {
+		t.Errorf("cursor %d", full)
+	}
+	if _, err := s.Add(ctx, dec(ScopeIP, "192.0.2.2", "block", "manual", time.Hour, now)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SQL().ExecContext(ctx, "PRAGMA query_only = OFF"); err != nil { // there is space again
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(15 * time.Second); db.Failing() != nil && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+	}
+	if err := db.Failing(); err != nil {
+		t.Errorf("still failing: %v", err)
+	}
+	if err := db.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	db, s = open("OFF")
+	if s.Len() != 2 {
+		t.Errorf("%d decisions after another start, want 2", s.Len())
+	}
+	if _, err := s.Changes(full, Filter{}, 0); !errors.Is(err, ErrCursorExpired) {
+		t.Errorf("a bouncer that was there when the disk was full goes on: %v", err)
+	}
+	// And without anything to save, it is noticed as well.
+	_ = db.Close(ctx)
+	db, _ = open("ON")
+	defer func() { _ = db.Close(ctx) }()
+	if _, err := db.SQL().ExecContext(ctx, "PRAGMA query_only = OFF"); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(15 * time.Second); db.Failing() != nil && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+	}
+	if err := db.Failing(); err != nil {
+		t.Errorf("still failing without a change: %v", err)
+	}
+}

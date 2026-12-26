@@ -135,7 +135,7 @@ Key and secret files are never read: only their paths appear. Review the bundle 
 | --- | --- | --- |
 | GET | `/admin/v1/status` | Version, uptime, mode, component health, 24 hour counters, decision counts, feeds, tarpit, rollback. The counters are by action, with `decoy` for requests that a decoy answered. `inspection` is there while requests are not inspected: `bypassed` if they pass, `refused` if they get a 503 (`inspection.fail_mode`) |
 | GET | `/admin/v1/decisions` | List decisions (`scope`, `origin`, `action`, `include_expired`, `limit`, 100 by default). `more` is true if the limit has left some out. `passed` has the IDs of those that challenge an address where someone has passed |
-| POST | `/admin/v1/decisions` | Add a manual decision (`scope`, `value`, `action`, `duration`, `reason`, `enforce_in_shadow`) |
+| POST | `/admin/v1/decisions` | Add a manual decision (`scope`, `value`, `action`, `duration`, `reason`, `enforce_in_shadow`). The answer has a `warning` if decisions cannot be saved at the moment, for example because the disk is full |
 | DELETE | `/admin/v1/decisions/{id}` | Delete one decision |
 | DELETE | `/admin/v1/decisions?scope=&value=` | Delete every decision for a scope and value |
 | GET | `/admin/v1/inspect/{ip or key}` | Decisions, effective decision, recent removals, allowlist verdict, behaviour and recent events for a client |

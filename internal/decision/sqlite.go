@@ -132,9 +132,35 @@ func OpenDB(dataDir string, log *slog.Logger) (*DB, error) {
 // SQL returns the underlying handle (bouncer keys and audit share it).
 func (d *DB) SQL() *sql.DB { return d.db }
 
+// cannotWrite reports whether err means that the database can be read all the
+// same: the disk is full, or it may not or cannot be written to.
+func cannotWrite(err error) bool {
+	var e *sqlite.Error
+	if !errors.As(err, &e) {
+		return false
+	}
+	switch e.Code() & 0xff {
+	case 8, 10, 13: // SQLITE_READONLY, SQLITE_IOERR, SQLITE_FULL
+		return true
+	}
+	return false
+}
+
 // NextBoot increments and returns the boot counter. It is written
-// synchronously, before any cursor of this boot is handed out.
+// synchronously, before any cursor of this boot is handed out. If it cannot be
+// written, the decisions are worth more than the counter: the number is one at
+// random then, beyond those that are counted, so that no bouncer goes on from it
+// after the next start.
 func (d *DB) NextBoot() (int64, error) {
+	b, err := d.countBoot()
+	if !cannotWrite(err) {
+		return b, err
+	}
+	d.fails(err)
+	return 1<<(maxBootBits-1) + mrand.Int64N(1<<(maxBootBits-1)), nil // #nosec G404 -- avoids collisions, not guessing
+}
+
+func (d *DB) countBoot() (int64, error) {
 	ctx := context.Background()
 	// The boot counter must survive power loss (a reused boot number
 	// could let a stale cursor pass), so this one write is fully synced.
@@ -266,10 +292,31 @@ func (d *DB) Failing() error {
 	return nil
 }
 
+// fails notes that something could not be written, and sees to another try after a
+// pause, even if nothing else changes.
+func (d *DB) fails(err error) {
+	d.failed.Add(1)
+	d.failing.Store(&err)
+	d.log.Error("persisting decisions failed; changes are kept in memory and retried", "error", err.Error())
+	time.AfterFunc(retryAfter, d.kick)
+}
+
+// retryAfter is how long to wait after a failed write.
+const retryAfter = 5 * time.Second
+
 func (d *DB) flush() error {
 	d.mu.Lock()
 	if len(d.pending) == 0 {
 		d.mu.Unlock()
+		if d.Failing() == nil {
+			return nil
+		}
+		// See whether it can be written to again.
+		if _, err := d.db.ExecContext(context.Background(), `INSERT INTO meta (k, v) VALUES ('written', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v`, time.Now().Unix()); err != nil {
+			d.fails(err)
+			return nil // nothing is lost
+		}
+		d.failing.Store(nil)
 		return nil
 	}
 	batch := d.pending
@@ -277,9 +324,7 @@ func (d *DB) flush() error {
 	d.mu.Unlock()
 	err := d.write(batch)
 	if err != nil {
-		d.failed.Add(1)
-		d.failing.Store(&err)
-		d.log.Error("persisting decisions failed; changes are kept in memory and retried", "error", err.Error())
+		d.fails(err)
 		// Requeue what has not been superseded since.
 		d.mu.Lock()
 		for id, x := range batch {
@@ -288,8 +333,6 @@ func (d *DB) flush() error {
 			}
 		}
 		d.mu.Unlock()
-		// Retry after a pause even if nothing else changes.
-		time.AfterFunc(5*time.Second, d.kick)
 		return err
 	}
 	d.failing.Store(nil)

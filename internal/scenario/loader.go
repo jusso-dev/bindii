@@ -442,6 +442,9 @@ func listFiles(src Source) (out []string, errs []pathErr, ok bool) {
 // there by that name.
 func into(path, real string) string {
 	if runtime.GOOS == "windows" {
+		if st, err := os.Lstat(path); err == nil && st.Mode()&fs.ModeSymlink == 0 {
+			return path // no link
+		}
 		return real
 	}
 	return path + string(filepath.Separator) + "."
