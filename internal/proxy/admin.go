@@ -551,6 +551,9 @@ func (a *activity) observe(rc *RequestContext) {
 	if !rc.Intended.Kind.Enforcing() && !decoy {
 		return // the common case: no lock taken
 	}
+	if rc.Applied.Reason == reasonPassed {
+		return // nothing would have stopped it
+	}
 	a.mu.Lock()
 	b := a.bucket(now)
 	action := rc.Intended.Kind.String()

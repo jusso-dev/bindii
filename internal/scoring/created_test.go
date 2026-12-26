@@ -37,3 +37,22 @@ func TestSavingASettingHidesNoEnumeration(t *testing.T) {
 		}
 	}
 }
+
+// A program that uploads a big file in numbered parts creates each of them,
+// also if the application refuses some at first.
+func TestNumberedPartsAreNoEnumeration(t *testing.T) {
+	s := newSim(t)
+	c := client("198.51.100.77", "sync")
+	peak := 0.0
+	for i := range 600 {
+		body, status := fmt.Sprintf("%s %s %s", letters(i*7+1), letters(i*13+5), letters(i*31+9)), 201
+		if i%33 == 20 {
+			status = 409
+		}
+		r := s.step(req(c, "PUT", fmt.Sprintf("/dav/uploads/ann/7f3b2c9d8e1a4f60/%d", i+1), "", body, status), time.Duration(30+(i*37)%130)*time.Millisecond)
+		peak = max(peak, r.Score)
+	}
+	if peak > 25 {
+		t.Errorf("score %.1f", peak)
+	}
+}

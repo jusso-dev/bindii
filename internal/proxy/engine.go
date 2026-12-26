@@ -349,6 +349,9 @@ func (e *Engine) newRequestID() string {
 	return string(out)
 }
 
+// reasonPassed is why a request that is challenged goes through.
+const reasonPassed = "challenge_passed"
+
 func (e *Engine) serve(w http.ResponseWriter, r *http.Request, next http.Handler) {
 	s := e.settings.Load()
 	start := e.now()
@@ -470,7 +473,7 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request, next http.Handler
 		case gated.Kind == ActionChallenge && !gated.Shadow && ch != nil && (*ch).Passed(r, rc):
 			// A solved challenge lets the client through; the decision is
 			// still recorded.
-			rc.Applied = Action{Kind: ActionLog, Reason: "challenge_passed", Scenario: gated.Scenario}
+			rc.Applied = Action{Kind: ActionLog, Reason: reasonPassed, Scenario: gated.Scenario}
 			rc.FromApp = true
 			next.ServeHTTP(rw, r)
 		case gated.Kind.Enforcing() && !gated.Shadow:

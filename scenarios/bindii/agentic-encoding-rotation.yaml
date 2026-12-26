@@ -2,11 +2,7 @@ name: bindii/agentic-encoding-rotation
 description: Client cycles through ways to write similar payloads that ordinary requests hardly ever have (double encoding, needless unicode escapes, case toggling, SQL comments, HTML entities), alone and combined.
 type: counter
 version: 3
-# Source code, templates and articles about them have all of this in them. They
-# are long, or files that are put somewhere, and the application takes them.
-# What it refuses counts however long it is, and so does what is in the URL,
-# where no document would be.
-filter: "evt.Evasion != '' && (evt.Rejected || evt.EvasionInURL || evt.BodyBytes < 2048 && evt.Method != 'PUT')"
+filter: "evt.Evasion != ''"
 groupby: evt.Client.CorrelationKey
 distinct: evt.Evasion
 window: 2m

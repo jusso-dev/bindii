@@ -51,7 +51,7 @@ type Event struct {
 	QueryKeys   []string // sorted query parameter names, at most MaxQueryKeys
 	Status      int
 	RespBytes   int64
-	BodyBytes   int    // of the body, as far as it was inspected
+	bodyBytes   int    // of the body, as far as it was inspected
 	PayloadSig  uint64 // simhash of normalised path, query and body prefix
 	PayloadHash uint64 // exact hash of the same normalised inputs, for distinct counting
 	SessionKey  string // salted hash of the session cookie or Authorization header, never raw
@@ -200,7 +200,7 @@ func inName(c byte) bool {
 // path, the raw query and the inspected body prefix. Its cost is bounded
 // whatever their size.
 func (ev *Event) SetText(rawPath, rawQuery string, body []byte) {
-	ev.BodyBytes = len(body)
+	ev.bodyBytes = len(body)
 	ev.Path, ev.IDValue = NormalisePath(rawPath)
 	ev.RawPath = rawPath[:min(len(rawPath), MaxRawPath)]
 	ev.IsAsset = IsAssetPath(ev.Path)
@@ -314,6 +314,21 @@ const (
 	EncHTMLEntity                           // &#x..; or &lt;
 	EncBase64Blob                           // long base64-like values
 )
+
+// maxSnippet is the size from which a body is taken for a document.
+const maxSnippet = 2 << 10
+
+// Evasion returns the tricks in a request that may hide a payload. Source code,
+// templates and articles about them have all of them, too. They are long, or
+// files that are put somewhere, and the application takes them. So in a body
+// like that tricks do not count, unless the application refuses it. In the URL,
+// where no document would be, they always do.
+func (ev *Event) Evasion() EncodingFlags {
+	if ev.Rejected() || ev.bodyBytes < maxSnippet && ev.Method != "PUT" {
+		return ev.Encoding.Evasion()
+	}
+	return ev.EncodingInURL.Evasion()
+}
 
 // Evasion returns the flags for tricks: ways to write a payload that
 // ordinary requests hardly ever have, unlike percent escapes and base64.

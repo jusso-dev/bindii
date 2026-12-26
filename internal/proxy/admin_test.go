@@ -234,6 +234,32 @@ func TestDecoyHitsAreCounted(t *testing.T) {
 	}
 }
 
+// A visitor who has passed the challenge goes on with the score that they were
+// challenged for. None of that would have been stopped.
+func TestPassedVisitorsAreNoDetections(t *testing.T) {
+	srv, _ := passServer(t, "203.0.113.200", func(*config.Config) {})
+	srv.Engine().AddStage(StageFunc{N: "score", F: func(context.Context, *RequestContext) (Action, error) {
+		return Action{Kind: ActionChallenge, Reason: "enumeration", Scenario: "bindii/behaviour-score"}, nil
+	}})
+	b := NewAdminBackend(srv, "")
+	w := dialWire(t, srv.Addrs()[0].String())
+	_, page := w.send("GET /", chromeH1, "")
+	_, _ = w.send("POST "+challengePath, chromeH1, solution(t, page))
+	for range 20 {
+		if resp, body := w.send("GET /", chromeH1, ""); body != "app" {
+			t.Fatalf("not passed: %d", resp.StatusCode)
+		}
+	}
+	waitFor(t, func() bool { return b.Status(t.Context()).Window.Requests >= 21 })
+	st := b.Status(t.Context()).Window
+	if st.Enforced["challenge"] != 1 || len(st.WouldAction) > 0 {
+		t.Errorf("enforced %v, would %v", st.Enforced, st.WouldAction)
+	}
+	if top := b.Top(time.Hour).Clients; len(top) != 1 || top[0].Count != 1 {
+		t.Errorf("most detected clients: %v", top)
+	}
+}
+
 // What the dashboard has to say first: whether requests are inspected, and
 // whether a challenged client has turned out to be a browser.
 func TestStatusOfInspectionAndPasses(t *testing.T) {

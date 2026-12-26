@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -129,7 +130,7 @@ func (w *plainWindow) check(s *Summary, now int64) string {
 		if ev.Method != "PUT" || ev.Status != 200 || ev.ByBindii {
 			return nil
 		}
-		return one(ev.Path)
+		return one(ev.RawPath)
 	})
 	established := func(f func(*Event) string) func(*Event) []string {
 		return func(ev *Event) []string {
@@ -274,6 +275,7 @@ func TestStoreAgainstModel(t *testing.T) {
 				Encoding: EncodingFlags(r.IntN(3)), PayloadSig: []uint64{0, 1, 0xff, 0xffff}[r.IntN(4)], PayloadHash: r.Uint64N(12) * 0x9e3779b97f4a7c15,
 				IDValue: r.Int64N(4), SessionKey: pick("", "s1", "s2", "s3", "s4", "s5", "s6", "s7"), SessionEstablished: r.IntN(2) == 0,
 				Client: identity.Client{IP: netip.AddrFrom4([4]byte{192, 0, 2, byte(r.IntN(5))}), UserAgent: pick("", "ua1", "ua2", "ua3")}}
+			ev.RawPath = strings.Replace(ev.Path, "{int}", strconv.Itoa(r.IntN(40)), 1)
 			for range r.IntN(3) {
 				ev.QueryKeys = append(ev.QueryKeys, fmt.Sprint("q", r.IntN(50)))
 			}

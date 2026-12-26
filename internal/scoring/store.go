@@ -435,7 +435,7 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, several bool) 
 		}
 	}
 	if ev.Created() {
-		w.made.add(maphash.String(seed, ev.Path), gen)
+		w.made.add(maphash.String(seed, ev.RawPath), gen) // the parts of an upload are numbered
 	}
 	if ev.Status == 404 {
 		w.notFound.add(ph, gen)
