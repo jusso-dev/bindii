@@ -74,10 +74,10 @@ const now = new Date("2026-12-26T17:00:00+11:00").getTime(), hour = 3600e3, iso 
 const status = (o) => ({ mode: "enforce", started_at: iso(now - 90 * hour), window: { since: iso(now - 24 * hour), requests: 1394, enforced: {}, would_action: {} }, rollback: {}, health: {}, ...o });
 const say = (what, o, lead, below) => { ctx.st = status(o); ctx.now = now; const [a, b] = run("summary(st, now)"); check(what, a, lead); check(what + ", below", b, below); };
 const w = (requests, enforced, would_action) => ({ window: { since: iso(now - 24 * hour), requests, enforced, would_action } });
-say("enforcing", w(1394, { tarpit: 34, challenge: 3, log: 9 }, {}), "Enforcing: 37 of 1,394 requests stopped in the last 24 hours", "34 sent to the tarpit, 3 challenged");
+say("enforcing", w(1394, { tarpit: 34, challenge: 3, log: 9, decoy: 2 }, {}), "Enforcing: 39 of 1,394 requests stopped in the last 24 hours", "34 sent to the tarpit, 3 challenged, 2 answered by decoys");
 say("enforcing, some exempt", w(1, { block: 1 }, { block: 2 }), "Enforcing: 1 of 1 request stopped in the last 24 hours", "1 blocked. 2 more would have been stopped");
 say("shadow", { mode: "shadow", ...w(12, {}, { tarpit: 2, log: 5 }) }, "Shadow mode: 2 of 12 requests would have been stopped in the last 24 hours", "2 sent to the tarpit");
-say("shadow, with a decision that is always enforced", { mode: "shadow", ...w(12, { block: 9 }, { tarpit: 2 }) }, "Shadow mode: 2 of 12 requests would have been stopped in the last 24 hours", "2 sent to the tarpit. 9 stopped by decisions that are always enforced");
+say("shadow, with a decision that is always enforced", { mode: "shadow", ...w(12, { block: 9, decoy: 4 }, { tarpit: 2 }) }, "Shadow mode: 2 of 12 requests would have been stopped in the last 24 hours", "2 sent to the tarpit. 4 answered by decoys. 9 stopped by decisions that are always enforced");
 say("inspection fails open", { inspection: "bypassed", ...w(12, { block: 9 }, {}) }, "Requests pass without inspection", "9 of 12 requests stopped in the last 24 hours");
 say("inspection fails closed", { inspection: "refused", ...w(12, {}, {}) }, "Bindii refuses all requests", "0 of 12 requests stopped in the last 24 hours");
 say("canary", { mode: "canary", rollback: { canary_percent: 5 }, ...w(12, {}, { tarpit: 2 }) }, "Canary with 5% of clients: 0 of 12 requests stopped in the last 24 hours", "2 would have been stopped");

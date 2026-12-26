@@ -192,6 +192,48 @@ func TestActivityReplayAfterLastEventID(t *testing.T) {
 	}
 }
 
+// Whoever touches a decoy is the surest attacker there is, and was in none of
+// the counts, nor among the clients or detections of the dashboard.
+func TestDecoyHitsAreCounted(t *testing.T) {
+	for _, served := range []bool{true, false} {
+		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) }))
+		defer up.Close()
+		cfg := deceptionConfig(t, up.URL, config.ModeShadow)
+		cfg.Deception.ShadowServeDecoys = served
+		srv, _ := startServer(t, cfg)
+		b := NewAdminBackend(srv, "")
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go b.Run(ctx)
+		events, unsub := b.Subscribe(0)
+		defer unsub()
+		getAs(t, "http://"+srv.Addrs()[0].String(), "/.env", "203.0.113.90", nil)
+		waitFor(t, func() bool { return b.Status(ctx).Window.Requests > 0 })
+		w := b.Status(ctx).Window
+		if w.Enforced["decoy"] > 0 != served || w.WouldAction["decoy"] > 0 == served {
+			t.Errorf("served %t: enforced %v, would %v", served, w.Enforced, w.WouldAction)
+		}
+		top := b.Top(time.Hour)
+		if len(top.Clients) != 1 || top.Clients[0].Key != "203.0.113.90" || len(top.Scenarios) != 1 || top.Scenarios[0].Key != "bindii/decoy-hit" {
+			t.Errorf("served %t: clients %v, scenarios %v", served, top.Clients, top.Scenarios)
+		}
+		for {
+			select {
+			case ev := <-events:
+				if ev.Kind != "detection" {
+					continue
+				}
+				if ev.Client != "203.0.113.90" || ev.Action != "decoy" || ev.Path != "/.env" {
+					t.Errorf("detection %+v", ev)
+				}
+			case <-time.After(5 * time.Second):
+				t.Errorf("served %t: no detection", served)
+			}
+			break
+		}
+	}
+}
+
 // What the dashboard has to say first: whether requests are inspected, and
 // whether a challenged client has turned out to be a browser.
 func TestStatusOfInspectionAndPasses(t *testing.T) {

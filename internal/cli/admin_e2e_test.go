@@ -93,7 +93,7 @@ func TestCLIAgainstDaemon(t *testing.T) {
 
 	// status: table and JSON
 	code, out, errOut := run("--config", cfg, "status")
-	if code != 0 || !strings.Contains(out, "Bindii test") || !strings.Contains(out, "mode shadow") || !strings.Contains(out, "Rollback: inactive") {
+	if code != 0 || !strings.HasPrefix(out, "Shadow mode: ") || !strings.Contains(out, "Bindii test, up ") || strings.Contains(out, "attention") {
 		t.Fatalf("status: %d %q %q", code, out, errOut)
 	}
 	code, out, _ = run("--config", cfg, "-o", "json", "status")
@@ -160,7 +160,7 @@ func TestCLIAgainstDaemon(t *testing.T) {
 	}
 
 	// TCP fallback with the token when there is no socket.
-	if code, out, errOut = run("--config", cfg, "--admin-url", "http://"+adminAddr, "status"); code != 0 || !strings.Contains(out, "mode shadow") {
+	if code, out, errOut = run("--config", cfg, "--admin-url", "http://"+adminAddr, "status"); code != 0 || !strings.Contains(out, "Shadow mode") {
 		t.Fatalf("tcp status: %d %q %q", code, out, errOut)
 	}
 	resp, err := http.Get("http://" + adminAddr + "/admin/v1/status") // #nosec G107 -- loopback test
@@ -179,7 +179,7 @@ func TestCLIAgainstDaemon(t *testing.T) {
 	staleCfg := filepath.Join(filepath.Dir(sock), "stale.yaml")
 	raw2, _ := os.ReadFile(cfg)
 	_ = os.WriteFile(staleCfg, []byte(strings.Replace(string(raw2), sock, stale, 1)), 0o600)
-	if code, out, errOut = run("--config", staleCfg, "status"); code != 0 || !strings.Contains(out, "mode shadow") {
+	if code, out, errOut = run("--config", staleCfg, "status"); code != 0 || !strings.Contains(out, "Shadow mode") {
 		t.Fatalf("stale socket did not fall back to TCP: %d %q %q", code, out, errOut)
 	}
 

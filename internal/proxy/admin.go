@@ -547,13 +547,17 @@ func (a *activity) observe(rc *RequestContext) {
 		now = a.now()
 	}
 	a.countRequest(now)
-	if !rc.Intended.Kind.Enforcing() {
+	decoy := rc.Intended.Kind == ActionDecoy
+	if !rc.Intended.Kind.Enforcing() && !decoy {
 		return // the common case: no lock taken
 	}
 	a.mu.Lock()
 	b := a.bucket(now)
 	action := rc.Intended.Kind.String()
 	enforced := rc.Applied.Kind.Enforcing() && !rc.Applied.Shadow
+	if decoy { // served in shadow mode, too, unless that is switched off
+		enforced = !rc.FromApp
+	}
 	if enforced {
 		b.enforced = incr(b.enforced, action)
 	} else {

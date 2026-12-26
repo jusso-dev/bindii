@@ -189,20 +189,23 @@ func renderTUI(st *tuiState, width, height int, now time.Time) string {
 	}
 	var sw strings.Builder
 	writeStatus(&sw, st.status, now)
-	for _, l := range strings.Split(strings.TrimRight(sw.String(), "\n"), "\n") {
+	status := strings.Split(strings.TrimRight(sw.String(), "\n"), "\n")
+	for _, l := range status {
 		line("%s", l)
 	}
-	line("")
-	line("Top clients (1h)")
-	for i, c := range st.top.Clients {
-		if i >= 5 {
-			break
+	used := len(status) + 4
+	if clients := st.top.Clients[:min(len(st.top.Clients), 5)]; len(clients) > 0 {
+		line("")
+		line("Most detected clients in the last hour")
+		for _, c := range clients {
+			line("  %-40s %s", safe(c.Key), humanInt(c.Count))
 		}
-		line("  %-40s %s", safe(c.Key), humanInt(c.Count))
+		used += len(clients) + 2
 	}
-	line("")
-	line("Recent")
-	used := 12 + min(len(st.top.Clients), 5)
+	if len(st.recent) > 0 {
+		line("")
+		line("Recent")
+	}
 	for i, e := range st.recent {
 		if height > 0 && i >= height-used {
 			break

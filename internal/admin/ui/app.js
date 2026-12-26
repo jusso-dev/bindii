@@ -12,8 +12,8 @@ const DAY = 86400;
 // How many rows a table shows before "Show all".
 const FIRST = { decisions: 8, recent: 10, clients: 6, scenarios: 6 };
 
-const ACTIONS = { block: "Block", tarpit: "Tarpit", challenge: "Challenge", log: "Log only" };
-const STOPPED = { block: "blocked", tarpit: "sent to the tarpit", challenge: "challenged" };
+const ACTIONS = { block: "Block", tarpit: "Tarpit", challenge: "Challenge", log: "Log only", decoy: "Decoy" };
+const STOPPED = { block: "blocked", tarpit: "sent to the tarpit", challenge: "challenged", decoy: "answered by decoys" };
 const COMPONENTS = { decisions: "Decisions", scenarios: "Scenarios", scoring: "Scoring", collab: "Signal sharing" };
 // Why a detection was not enforced, where the page does not say so already.
 const EXEMPT = { canary_excluded: "outside the canary share", allowlisted: "allowlisted", gate_error: "not enforced", canary_reuse: "used a secret from a decoy" };
@@ -70,8 +70,11 @@ function summary(st, now) {
   }
   const mode = { shadow: "Shadow mode", canary: "Canary with " + (rb.canary_percent || 0) + "% of clients" }[st.mode] || "Enforcing";
   if (!w.requests) return [mode + ": no requests " + (period.startsWith("since") ? "yet" : period), ""];
-  if (st.mode === "shadow") return [mode + ": " + num(would) + " of " + requests + " would have been stopped " + period,
-    [breakdown(w.would_action), did ? num(did) + " stopped by decisions that are always enforced" : ""].filter(Boolean).join(". ")];
+  if (st.mode === "shadow") {
+    const decoys = (w.enforced || {}).decoy || 0, always = did - decoys; // decoys are served in shadow mode, too
+    return [mode + ": " + num(would) + " of " + requests + " would have been stopped " + period,
+      [breakdown(w.would_action), breakdown({ decoy: decoys }), always ? num(always) + " stopped by decisions that are always enforced" : ""].filter(Boolean).join(". ")];
+  }
   const rest = would ? num(would) + (did ? " more" : "") + " would have been stopped" : "";
   return [mode + ": " + num(did) + " of " + requests + " stopped " + period, [breakdown(w.enforced), rest].filter(Boolean).join(". ")];
 }

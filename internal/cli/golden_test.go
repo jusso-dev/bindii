@@ -5,6 +5,7 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -48,6 +49,58 @@ func TestStatusGolden(t *testing.T) {
 	golden(t, "status.golden", b.Bytes())
 	if bytes.Contains(b.Bytes(), []byte("\x1b")) {
 		t.Fatal("escape sequence reached the terminal")
+	}
+}
+
+// The same cases as for the dashboard, in ui_test.go of package admin.
+func TestSummary(t *testing.T) {
+	now := time.Date(2026, 12, 26, 17, 0, 0, 0, time.UTC)
+	type counts = map[string]uint64
+	for name, c := range map[string]struct {
+		st          admin.Status
+		lead, below string
+	}{
+		"enforcing": {admin.Status{Mode: "enforce", Window: admin.WindowCounts{Requests: 1394, Enforced: counts{"tarpit": 34, "challenge": 3, "log": 9, "decoy": 2}}},
+			"Enforcing: 39 of 1,394 requests stopped in the last 24 hours", "34 sent to the tarpit, 3 challenged, 2 answered by decoys"},
+		"enforcing, some exempt": {admin.Status{Mode: "enforce", Window: admin.WindowCounts{Requests: 1, Enforced: counts{"block": 1}, WouldAction: counts{"block": 2}}},
+			"Enforcing: 1 of 1 request stopped in the last 24 hours", "1 blocked. 2 more would have been stopped"},
+		"shadow": {admin.Status{Mode: "shadow", Window: admin.WindowCounts{Requests: 12, WouldAction: counts{"tarpit": 2, "log": 5}, Enforced: counts{"block": 9, "decoy": 4}}},
+			"Shadow mode: 2 of 12 requests would have been stopped in the last 24 hours", "2 sent to the tarpit. 4 answered by decoys. 9 stopped by decisions that are always enforced"},
+		"canary": {admin.Status{Mode: "canary", Rollback: admin.RollbackStatus{CanaryPercent: 5}, Window: admin.WindowCounts{Requests: 12, WouldAction: counts{"tarpit": 2}}},
+			"Canary with 5% of clients: 0 of 12 requests stopped in the last 24 hours", "2 would have been stopped"},
+		"just started":         {admin.Status{Mode: "shadow", StartedAt: now.Add(-time.Hour)}, "Shadow mode: no requests yet", ""},
+		"quiet":                {admin.Status{Mode: "enforce"}, "Enforcing: no requests in the last 24 hours", ""},
+		"started an hour ago":  {admin.Status{Mode: "enforce", StartedAt: now.Add(-time.Hour), Window: admin.WindowCounts{Requests: 7}}, "Enforcing: 0 of 7 requests stopped since 16:00", ""},
+		"rolled back":          {admin.Status{Mode: "enforce", Rollback: admin.RollbackStatus{ForcedShadow: true}, Window: admin.WindowCounts{Requests: 394, Enforced: counts{"block": 37}, WouldAction: counts{"block": 12}}}, "Enforcement is off", "37 of 394 requests stopped in the last 24 hours. 12 more would have been stopped"},
+		"inspection suspended": {admin.Status{Mode: "enforce", Inspection: admin.InspectionBypassed, Window: admin.WindowCounts{Requests: 12, Enforced: counts{"block": 9}}}, "Requests pass without inspection", "9 of 12 requests stopped in the last 24 hours"},
+		"inspection fails":     {admin.Status{Mode: "enforce", Inspection: admin.InspectionRefused}, "Bindii refuses all requests", "0 of 0 requests stopped in the last 24 hours"},
+	} {
+		if lead, below := summary(c.st, now); lead != c.lead || below != c.below {
+			t.Errorf("%s: %q, %q", name, lead, below)
+		}
+	}
+	got := attention(admin.Status{Inspection: admin.InspectionBypassed, Rollback: admin.RollbackStatus{ForcedShadow: true, TrippedAt: now, Reason: "12.4% would be stopped"},
+		Health: map[string]string{"proxy": "degraded: x", "feeds": "degraded: y", "decisions": "degraded: disk is full", "scoring": "ok"}, Feeds: []admin.FeedStatus{{Source: "a", LastError: "refused"}, {Source: "b"}}})
+	if want := []string{"Bindii stopped enforcing at 2026-12-26T17:00:00Z: 12.4% would be stopped. To enforce again: bindii rollout resume",
+		"Inspection failed too often and is suspended. Bindii tries it again after a while; the log has the errors", "Decisions: disk is full", "The feed a cannot be updated: refused"}; !slices.Equal(got, want) {
+		t.Errorf("%q", got)
+	}
+}
+
+func TestDecisionColumns(t *testing.T) {
+	d := decision.Decision{Origin: decision.OriginManual, Scenario: "manual", Reason: "credential stuffing", Shadow: true}
+	if s, n := scenarioOf(d), note(d); s != "-" || n != "credential stuffing, shadow" {
+		t.Errorf("by hand: %q, %q", s, n)
+	}
+	d = decision.Decision{Origin: decision.OriginScenario, Scenario: "bindii/decoy-hit", Reason: "decoy"}
+	if s, n := scenarioOf(d), note(d); s != "bindii/decoy-hit" || n != "-" {
+		t.Errorf("by a scenario: %q, %q", s, n)
+	}
+	for in, want := range map[time.Duration]string{89*time.Minute + 59*time.Second: "1h30m", 6*time.Hour - time.Second: "6h", 95*time.Hour + 50*time.Minute: "95h50m", 10 * time.Minute: "10m",
+		119 * time.Second: "1m59s", 41 * time.Second: "41s"} {
+		if got := roughly(in); got != want {
+			t.Errorf("%s: %q, want %q", in, got, want)
+		}
 	}
 }
 

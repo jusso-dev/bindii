@@ -133,7 +133,7 @@ Key and secret files are never read: only their paths appear. Review the bundle 
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| GET | `/admin/v1/status` | Version, uptime, mode, component health, 24 hour counters, decision counts, feeds, tarpit, rollback. `inspection` is there while requests are not inspected: `bypassed` if they pass, `refused` if they get a 503 (`inspection.fail_mode`) |
+| GET | `/admin/v1/status` | Version, uptime, mode, component health, 24 hour counters, decision counts, feeds, tarpit, rollback. The counters are by action, with `decoy` for requests that a decoy answered. `inspection` is there while requests are not inspected: `bypassed` if they pass, `refused` if they get a 503 (`inspection.fail_mode`) |
 | GET | `/admin/v1/decisions` | List decisions (`scope`, `origin`, `action`, `include_expired`, `limit`, 100 by default). `more` is true if the limit has left some out. `passed` has the IDs of those that challenge an address where someone has passed |
 | POST | `/admin/v1/decisions` | Add a manual decision (`scope`, `value`, `action`, `duration`, `reason`, `enforce_in_shadow`) |
 | DELETE | `/admin/v1/decisions/{id}` | Delete one decision |
@@ -186,4 +186,4 @@ Every value is rendered as text, never as markup, so a malicious path or user ag
 
 ### In the terminal
 
-`bindii dashboard --tui` shows the same overview, top clients and live events in the terminal. It refreshes every 2 seconds (`--interval`) and works over SSH. Press `q` or Ctrl-C to quit. Unless both input and output are a terminal, it prints one plain frame and exits.
+`bindii dashboard --tui` shows the summary and what needs attention (as `bindii status` does), the most detected clients of the last hour and live events in the terminal. It refreshes every 2 seconds (`--interval`) and works over SSH. Press `q` or Ctrl-C to quit. Unless both input and output are a terminal, it prints one plain frame and exits.

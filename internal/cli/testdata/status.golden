@@ -1,8 +1,11 @@
-Bindii 0.3.0  uptime 3d4h  mode shadow
-Requests (24h): 1,284,331   Would act: tarpit 1,205, block 412   Enforced: 0
+Shadow mode: 1,617 of 1,284,331 requests would have been stopped in the last 24 hours
+412 blocked, 1,205 sent to the tarpit
+
 Active decisions: 87 (scenario 51, decoy 20, feed 14, manual 2)
-Feeds: bindii-community 2026.12.21.1 verified, checked 12m ago
-Feeds: evil - not installed, checked never (last error: bad\u001b[2Jthing)
-Tarpit: 3 active connections
-Rollback: inactive
-Health: feeds: degraded: evil: bad
+In the tarpit now: 3
+Feed bindii-community: version 2026.12.21.1, checked 12m ago
+
+Needs attention:
+  The feed evil cannot be updated: bad\u001b[2Jthing
+
+Bindii 0.3.0, up 3d4h

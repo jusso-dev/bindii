@@ -1,12 +1,14 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -127,51 +129,124 @@ func newStatusCmd(g *globalOptions) *cobra.Command {
 	}
 }
 
+// writeStatus says the same as the dashboard, in the same words: first what
+// Bindii does, then what there is, and trouble only if there is some.
 func writeStatus(w io.Writer, st admin.Status, now time.Time) {
-	_, _ = fmt.Fprintf(w, "Bindii %s  uptime %s  mode %s\n", safe(st.Version), safe(st.Uptime), safe(st.Mode))
-	_, _ = fmt.Fprintf(w, "Requests (24h): %s   Would act: %s   Enforced: %s\n", humanInt(st.Window.Requests),
-		countsLine(st.Window.WouldAction), countsLine(st.Window.Enforced))
+	lead, below := summary(st, now)
+	_, _ = fmt.Fprintln(w, lead)
+	if below != "" {
+		_, _ = fmt.Fprintln(w, below)
+	}
+	_, _ = fmt.Fprintln(w)
 	origins := map[string]uint64{}
 	for k, v := range st.Decisions.ByOrigin {
 		origins[k] = uint64(max(v, 0)) // #nosec G115 -- non-negative count
 	}
-	_, _ = fmt.Fprintf(w, "Active decisions: %d (%s)\n", st.Decisions.Active, countsLine(origins))
-	if len(st.Feeds) == 0 {
-		_, _ = fmt.Fprintln(w, "Feeds: none")
+	if st.Decisions.Active == 0 {
+		_, _ = fmt.Fprintln(w, "No active decisions")
+	} else {
+		_, _ = fmt.Fprintf(w, "Active decisions: %s (%s)\n", humanInt(uint64(st.Decisions.Active)), countsLine(origins)) // #nosec G115 -- a count
+	}
+	if st.Tarpit.Active > 0 {
+		_, _ = fmt.Fprintf(w, "In the tarpit now: %d\n", st.Tarpit.Active)
 	}
 	for _, f := range st.Feeds {
-		state := "verified"
-		if !f.Verified {
-			state = "not installed"
+		if f.LastError == "" {
+			_, _ = fmt.Fprintf(w, "Feed %s: version %s, checked %s\n", safe(f.Source), safe(cmp.Or(f.Version, "none yet")), ago(f.LastCheck, now))
 		}
-		line := fmt.Sprintf("Feeds: %s %s %s, checked %s", safe(f.Source), safe(orDash(f.Version)), state, ago(f.LastCheck, now))
+	}
+	if wrong := attention(st); len(wrong) > 0 {
+		_, _ = fmt.Fprintln(w, "\nNeeds attention:")
+		for _, l := range wrong {
+			_, _ = fmt.Fprintln(w, "  "+safe(l))
+		}
+	}
+	_, _ = fmt.Fprintf(w, "\nBindii %s, up %s\n", safe(st.Version), safe(st.Uptime))
+}
+
+// stopped are the actions that keep a request from the application, and what
+// that is called.
+var stopped = [...][2]string{{"block", "blocked"}, {"tarpit", "sent to the tarpit"}, {"challenge", "challenged"}, {"decoy", "answered by decoys"}}
+
+// summary returns what Bindii does with requests, and a line with more about it
+// (the same as in the dashboard's app.js).
+func summary(st admin.Status, now time.Time) (lead, below string) {
+	count := func(m map[string]uint64) (n uint64, parts string) {
+		var ps []string
+		for _, a := range stopped {
+			if c := m[a[0]]; c > 0 {
+				n += c
+				ps = append(ps, humanInt(c)+" "+a[1])
+			}
+		}
+		return n, strings.Join(ps, ", ")
+	}
+	did, didWhat := count(st.Window.Enforced)
+	would, wouldWhat := count(st.Window.WouldAction)
+	period := "in the last 24 hours"
+	if from := st.StartedAt; !from.IsZero() && now.Sub(from) < 24*time.Hour-10*time.Minute {
+		period = "since " + from.In(now.Location()).Format("15:04")
+	}
+	requests := humanInt(st.Window.Requests) + " requests"
+	if st.Window.Requests == 1 {
+		requests = "1 request"
+	}
+	all := humanInt(did) + " of " + requests + " stopped " + period
+	mode := map[string]string{"shadow": "Shadow mode", "canary": fmt.Sprintf("Canary with %d%% of clients", st.Rollback.CanaryPercent), "enforce": "Enforcing"}[st.Mode]
+	if mode == "" {
+		mode = "Mode " + safe(st.Mode)
+	}
+	more := func(format string, n uint64) string {
+		if n == 0 {
+			return ""
+		}
+		return fmt.Sprintf(format, humanInt(n))
+	}
+	switch {
+	case st.Inspection == admin.InspectionRefused:
+		return "Bindii refuses all requests", all
+	case st.Inspection != "":
+		return "Requests pass without inspection", all
+	case st.Rollback.ForcedShadow:
+		return "Enforcement is off", sentences(all, more("%s more would have been stopped", would))
+	case st.Window.Requests == 0:
+		if strings.HasPrefix(period, "since") {
+			period = "yet"
+		}
+		return mode + ": no requests " + period, ""
+	case st.Mode == "shadow":
+		decoys := st.Window.Enforced["decoy"] // served in shadow mode, too
+		return mode + ": " + humanInt(would) + " of " + requests + " would have been stopped " + period,
+			sentences(wouldWhat, more("%s answered by decoys", decoys), more("%s stopped by decisions that are always enforced", did-decoys))
+	case did == 0:
+		return mode + ": " + all, more("%s would have been stopped", would)
+	}
+	return mode + ": " + all, sentences(didWhat, more("%s more would have been stopped", would))
+}
+
+func sentences(parts ...string) string {
+	return strings.Join(slices.DeleteFunc(parts, func(s string) bool { return s == "" }), ". ")
+}
+
+// attention returns what someone has to look at, the most important first.
+func attention(st admin.Status) (out []string) {
+	if rb := st.Rollback; rb.ForcedShadow {
+		out = append(out, "Bindii stopped enforcing at "+rb.TrippedAt.Format(time.RFC3339)+": "+rb.Reason+". To enforce again: bindii rollout resume")
+	}
+	if st.Inspection != "" {
+		out = append(out, "Inspection failed too often and is suspended. Bindii tries it again after a while; the log has the errors")
+	}
+	for _, c := range [][2]string{{"decisions", "Decisions"}, {"scenarios", "Scenarios"}, {"scoring", "Scoring"}, {"collab", "Signal sharing"}} {
+		if h := st.Health[c[0]]; h != "" && h != "ok" {
+			out = append(out, c[1]+": "+strings.TrimPrefix(h, "degraded: "))
+		}
+	}
+	for _, f := range st.Feeds {
 		if f.LastError != "" {
-			line += " (last error: " + safe(f.LastError) + ")"
-		}
-		_, _ = fmt.Fprintln(w, line)
-	}
-	_, _ = fmt.Fprintf(w, "Tarpit: %d active connections\n", st.Tarpit.Active)
-	if st.Rollback.ForcedShadow {
-		_, _ = fmt.Fprintf(w, "Rollback: ACTIVE since %s: %s (resume with: bindii rollout resume)\n", st.Rollback.TrippedAt.Format(time.RFC3339), safe(st.Rollback.Reason))
-	} else {
-		_, _ = fmt.Fprintln(w, "Rollback: inactive")
-	}
-	keys := make([]string, 0, len(st.Health))
-	for k := range st.Health {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	var bad []string
-	for _, k := range keys {
-		if st.Health[k] != "ok" {
-			bad = append(bad, safe(k)+": "+safe(st.Health[k]))
+			out = append(out, "The feed "+f.Source+" cannot be updated: "+f.LastError)
 		}
 	}
-	if len(bad) == 0 {
-		_, _ = fmt.Fprintln(w, "Health: all components ok")
-	} else {
-		_, _ = fmt.Fprintln(w, "Health: "+strings.Join(bad, "; "))
-	}
+	return out
 }
 
 // --- decisions ---
@@ -216,10 +291,10 @@ func newDecisionsListCmd(g *globalOptions) *cobra.Command {
 			row(w, "ID", "SCOPE", "VALUE", "ACTION", "ORIGIN", "SCENARIO", "EXPIRES", "NOTE")
 			now := time.Now()
 			for _, d := range out.Decisions {
-				row(w, d.ID, d.Scope, d.Value, d.Action, d.Origin, orDash(d.Scenario), "in "+d.ExpiresAt.Sub(now).Round(time.Second).String(), note(d))
+				row(w, d.ID, d.Scope, d.Value, d.Action, d.Origin, scenarioOf(d), "in "+roughly(d.ExpiresAt.Sub(now)), note(d))
 			}
 			for _, r := range out.Expired {
-				row(w, r.ID, r.Scope, r.Value, r.Action, r.Origin, orDash(r.Scenario), r.Cause+" "+ago(r.RemovedAt, now), note(r.Decision))
+				row(w, r.ID, r.Scope, r.Value, r.Action, r.Origin, scenarioOf(r.Decision), r.Cause+" "+ago(r.RemovedAt, now), note(r.Decision))
 			}
 			if err := w.Flush(); err != nil {
 				return err
@@ -238,8 +313,32 @@ func newDecisionsListCmd(g *globalOptions) *cobra.Command {
 	return cmd
 }
 
+// scenarioOf returns the scenario of a decision. One made by hand has none,
+// although its origin is there as well.
+func scenarioOf(d decision.Decision) string {
+	if d.Scenario == d.Origin {
+		return "-"
+	}
+	return orDash(d.Scenario)
+}
+
+// roughly writes a duration without seconds, unless there is little left.
+func roughly(d time.Duration) string {
+	if d < 2*time.Minute {
+		return d.Round(time.Second).String()
+	}
+	s := strings.TrimSuffix(d.Round(time.Minute).String(), "0s")
+	if h, ok := strings.CutSuffix(s, "h0m"); ok {
+		return h + "h"
+	}
+	return s
+}
+
 func note(d decision.Decision) string {
 	var n []string
+	if d.Origin == decision.OriginManual && d.Reason != "" {
+		n = append(n, d.Reason)
+	}
 	if d.Shadow {
 		n = append(n, "shadow")
 	}
@@ -374,11 +473,11 @@ func newDecisionsInspectCmd(g *globalOptions) *cobra.Command {
 			if len(in.Decisions) > 0 {
 				row(t, "ID", "SCOPE", "VALUE", "ACTION", "ORIGIN", "SCENARIO", "EXPIRES", "NOTE")
 				for _, d := range in.Decisions {
-					row(t, d.ID, d.Scope, d.Value, d.Action, d.Origin, orDash(d.Scenario), d.ExpiresAt.Format(time.RFC3339), note(d))
+					row(t, d.ID, d.Scope, d.Value, d.Action, d.Origin, scenarioOf(d), d.ExpiresAt.Format(time.RFC3339), note(d))
 				}
 			}
 			for _, r := range in.Removed {
-				row(t, r.ID, r.Scope, r.Value, r.Action, r.Origin, orDash(r.Scenario), r.Cause+" "+r.RemovedAt.Format(time.RFC3339), "-")
+				row(t, r.ID, r.Scope, r.Value, r.Action, r.Origin, scenarioOf(r.Decision), r.Cause+" "+r.RemovedAt.Format(time.RFC3339), note(r.Decision))
 			}
 			_ = t.Flush()
 			if len(in.Behaviour) > 0 {
