@@ -34,6 +34,7 @@ func TestValidationLimits(t *testing.T) {
 		{path: "server.listen", good: []string{":80", "[::1]:0", "127.0.0.1:65535"}, bad: []string{"80", "a b:80", ":65536", ":-1", ":http"}},
 		{path: "server.shutdown_timeout", good: []string{"1ns"}, bad: []string{"0s", "-1s"}},
 		{path: "server.shutdown_delay", good: []string{"0s", "5m"}, bad: []string{"-1s", "301s"}},
+		{path: "server.idle_timeout", good: []string{"1s", "1h"}, bad: []string{"0s", "999ms", "3601s"}},
 		{path: "server.trusted_proxies", good: []string{"[10.0.0.0/8, \"::1\"]"}, bad: []string{"[10.0.0.0/33]", "[proxy]", "[\"::ffff:0.0.0.0/8\"]"}, at: "server.trusted_proxies[0]"},
 		{path: "server.proxy_protocol", good: []string{"true"}, with: trusted},
 		{path: "server.proxy_protocol", good: []string{"false"}, bad: []string{"true"}},

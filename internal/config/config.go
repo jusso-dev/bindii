@@ -546,7 +546,9 @@ type Server struct {
 	AdminListen     string   `yaml:"admin_listen"`
 	ShutdownTimeout Duration `yaml:"shutdown_timeout"`
 	// ShutdownDelay is how long Bindii goes on after SIGTERM before it drains.
-	ShutdownDelay  Duration `yaml:"shutdown_delay"`
+	ShutdownDelay Duration `yaml:"shutdown_delay"`
+	// IdleTimeout is how long a connection may be without a request.
+	IdleTimeout    Duration `yaml:"idle_timeout"`
 	TrustedProxies []string `yaml:"trusted_proxies"`
 	// ProxyProtocol accepts PROXY protocol v1/v2 headers on the proxy
 	// listeners, only from trusted_proxies.
@@ -628,6 +630,7 @@ func Defaults() Config {
 			Listen:          ":8080",
 			AdminListen:     "127.0.0.1:9876",
 			ShutdownTimeout: Duration(15e9),
+			IdleTimeout:     Duration(120e9),
 			TrustedProxies:  []string{},
 		},
 		Admin: Admin{Socket: defaultAdminSocket(), UI: true},

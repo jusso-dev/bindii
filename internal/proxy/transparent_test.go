@@ -3,6 +3,7 @@ package proxy
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
@@ -287,5 +288,30 @@ func TestNoHintsForHTTP10(t *testing.T) {
 		if n := strings.Count(got, " 103 "); err != nil || n != hints || !strings.Contains(got, " 200 OK\r\n") || !strings.HasSuffix(got, "app") {
 			t.Errorf("%q: %d hints, %q, %v", req, n, got, err)
 		}
+	}
+}
+
+// A load balancer has to be the first to give up a connection. How long it
+// takes depends on the load balancer.
+func TestIdleTimeoutIsConfigured(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "app") }))
+	defer up.Close()
+	if d := config.Defaults().Server.IdleTimeout.D(); d != 2*time.Minute {
+		t.Errorf("%s by default", d)
+	}
+	cfg := scoringConfig(t, up.URL, config.ModeEnforce)
+	cfg.Server.IdleTimeout = config.Duration(time.Second)
+	srv, _ := startServer(t, cfg)
+	w := dialWire(t, srv.Addrs()[0].String())
+	for _, pause := range []time.Duration{0, 300 * time.Millisecond} {
+		time.Sleep(pause)
+		if _, body := w.send("GET /", "", ""); body != "app" {
+			t.Fatalf("after %s: %q", pause, body)
+		}
+	}
+	start := time.Now()
+	_ = w.c.SetReadDeadline(start.Add(20 * time.Second))
+	if _, err := w.r.ReadByte(); !errors.Is(err, io.EOF) || time.Since(start) < 900*time.Millisecond {
+		t.Errorf("after %s: %v", time.Since(start), err)
 	}
 }

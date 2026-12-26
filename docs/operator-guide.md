@@ -177,6 +177,8 @@ Everything else is separate. Each instance sees only the requests it gets, makes
 
 When an instance stops, the load balancer may need a few seconds to notice and send it no more requests. `server.shutdown_delay` lets it go on until then. The Helm chart sets 5 seconds where other pods can take over.
 
+A load balancer that keeps connections open has to give them up before Bindii does, which is after 120 seconds. If yours keeps them longer, raise `server.idle_timeout`: on Google Cloud, to `620s`.
+
 Do not let instances share a `state.data_dir`. The decision database is SQLite, which does not support use by several machines over a network file system.
 
 ## Safe rollout

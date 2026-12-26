@@ -43,6 +43,9 @@ func Validate(c *Config) Errors {
 	if d := c.Server.ShutdownDelay.D(); d < 0 || d > 5*time.Minute {
 		add("server.shutdown_delay", "must be between 0 and 5m")
 	}
+	if d := c.Server.IdleTimeout.D(); d < time.Second || d > time.Hour {
+		add("server.idle_timeout", "must be between 1s and 1h")
+	}
 	for i, p := range c.Server.TrustedProxies {
 		if _, err := ParsePrefixOrAddr(p); err != nil {
 			add(fmt.Sprintf("server.trusted_proxies[%d]", i), "%v", err)

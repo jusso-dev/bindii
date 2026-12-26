@@ -23,11 +23,10 @@ import (
 // timeout would cut off long-lived streams (server-sent events, large
 // downloads, gRPC streaming), and WebSocket connections are hijacked and
 // have their deadlines cleared anyway. Slow readers are bounded by the
-// upstream and idle timeouts instead.
+// upstream and idle timeouts instead. The idle timeout is server.idle_timeout.
 const (
 	readHeaderTimeout = 5 * time.Second
 	readTimeout       = 60 * time.Second
-	idleTimeout       = 120 * time.Second
 	maxHeaderBytes    = 32 << 10
 )
 
@@ -428,7 +427,7 @@ func (s *Server) listen(ctx context.Context, lc *net.ListenConfig, addr string, 
 		ReadHeaderTimeout: readHeaderTimeout,
 		ReadTimeout:       readTimeout,
 		WriteTimeout:      0,
-		IdleTimeout:       idleTimeout,
+		IdleTimeout:       s.built.Server.IdleTimeout.D(),
 		MaxHeaderBytes:    maxHeaderBytes,
 		Protocols:         protos,
 		TLSConfig:         tlsCfg,
