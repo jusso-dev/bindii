@@ -218,6 +218,7 @@ Allowlists skip enforcement and keep the client out of shared signals ([rollout.
 - **Behavioural scoring:** detector weights and the `challenge`, `tarpit` and `block` thresholds are in `scoring` ([scoring.md](scoring.md)). The shared-IP cap keeps mixed-user addresses below block on IP-only evidence.
 - **Deception:** decoys are enabled only where your upstream answers 404 for unknown paths, so a catch-all router disables them. Add decoys that fit your stack ([deception.md](deception.md)).
 - **Package repositories** (a Go, Maven, npm or Python proxy) answer 404 many times a minute, because build tools ask each repository for everything. Allowlist their paths, or the networks that build. No program can solve the challenge that they would get.
+- **Object storage and file shares** (S3, WebDAV) work with the usual clients. Some programs ask for many files that are not there before they copy the first one: `rclone copy` with `--no-traverse` or `--files-from`, and scripts that look for each object. Thirty within a minute match `agentic-rapid-enumeration`. Allowlist the machines that do that, or the paths of the storage, or let rclone list the folders.
 - **Measure changes** with the adversarial harness against your settings ([benchmarks.md](benchmarks.md)).
 
 ## Feed management
