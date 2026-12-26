@@ -81,6 +81,8 @@ type Event struct {
 	key                uint64 // a hash of an API key in the header
 	queryKey           uint64 // the same for the query
 	boundary           string // between the parts of a form
+	unreadable         bool   // a form in an alphabet that is not made of ASCII
+	fullType           string // the content type with its parameters
 	passed             bool   // the password may have been refused all the same, see mayHaveRefused
 	formAgain          bool   // a form was answered with a page, see SetAnswer
 	sentBack           bool   // or by sending the visitor back to it
@@ -112,9 +114,34 @@ func (ev *Event) SetBasicAuth(user, password string) {
 // the payload. Call it before SetText.
 func (ev *Event) SetHeaders(header http.Header) {
 	ev.tricks, ev.key, ev.cameFrom, ev.boundary = HeaderTricks(header), headerKey(header), 0, boundaryOf(header)
+	ev.fullType = header.Get("Content-Type")
+	ev.unreadable = !readable(ev.fullType)
 	if from := header.Get("Referer"); from != "" {
 		if u, err := url.Parse(from[:min(len(from), maxPathText)]); err == nil {
 			ev.cameFrom = page(u)
+		}
+	}
+}
+
+// asciiMade matches names of character sets in which ASCII letters are what they
+// are, or no name at all.
+var asciiMade = regexp.MustCompile(`(?i)utf-?[78]|ascii|8859|latin|125[0-8]$|koi8|euc|jis|932|936|949|950|gb|big5|hz|2022|874|tis|mac|none|default|binary|^\W*$`)
+
+// readable reports whether the text of a body can be read here. Some servers read
+// a form in whatever character set it says, even those of mainframes, in which
+// the names of its fields say nothing to us. No browser sends such a form, so
+// whoever does has something to hide, and all of it may be the password.
+func readable(contentType string) bool {
+	text := lowerASCII(contentType[:min(len(contentType), 256)])
+	for {
+		_, after, found := strings.Cut(text, "charset=")
+		if !found {
+			return true
+		}
+		var name string
+		name, text, _ = strings.Cut(after, ";")
+		if strings.Contains(name, "ebcdic") || !asciiMade.MatchString(strings.Trim(name, " \t\"'")) {
+			return false
 		}
 	}
 }
@@ -374,7 +401,7 @@ func inName(c byte) bool {
 // path, the raw query and the inspected body prefix. Its cost is bounded
 // whatever their size.
 func (ev *Event) SetText(rawPath, rawQuery string, body []byte) {
-	body = Text(body)
+	body = Text(body, ev.fullType)
 	ev.bodyBytes, ev.searched = len(body), false
 	ev.Path, ev.IDValue = NormalisePath(rawPath)
 	ev.RawPath = rawPath[:min(len(rawPath), MaxRawPath)]
@@ -391,6 +418,11 @@ func (ev *Event) SetText(rawPath, rawQuery string, body []byte) {
 	}
 	object := newObjectID(ev.Path, ev.RawPath)
 	ev.PayloadSig, ev.PayloadHash, ev.credentials = payload(ev.Path, pathParams(rawPath), rawQuery, body, ev.basic, ev.ContentType, ev.boundary, &object)
+	if ev.unreadable && ev.isForm() && len(body) > 0 {
+		h := hash32(string(body))
+		ev.credentials = credentials{all: uint64(h), password: h, users: [maxUsers]uint32{1}}
+		ev.passwordField = true
+	}
 	ev.Object = object.sum()
 	ev.numbers = numbers(ev.RawPath, rawQuery, body, ev.ContentType) ^ ev.tricks
 	ev.PayloadHash ^= ev.tricks

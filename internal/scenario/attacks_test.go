@@ -43,12 +43,17 @@ func TestTypicalAttacks(t *testing.T) {
 		"UUIDs, which nobody guesses": {func(i int) request {
 			return get(fmt.Sprintf("/api/invoices/0e3cc6c1-5b0c-4c1b-9d39-%012x", i*7919), "")
 		}, 404, asJSON, 0},
-		"coupons, 422":                   {func(i int) request { return post("/cart/coupon", form, "coupon="+strings.ToUpper(word(i))) }, 422, asJSON, 20},
-		"coupons that count up, 422":     {func(i int) request { return post("/cart/coupon", form, fmt.Sprintf("coupon=SAVE%d", 10+i)) }, 422, asJSON, 60},
-		"coupons, 200":                   {func(i int) request { return post("/cart/coupon", form, "coupon="+strings.ToUpper(word(i))) }, 200, asJSON, 0},
-		"who has an account, 404":        {func(i int) request { return post("/password/forgot", form, "email="+word(i)+"%40example.com") }, 404, asJSON, 60},
-		"passwords, 401":                 {func(i int) request { return post("/api/login", asJSON, `{"user":"cook","password":"`+word(i)+`"}`) }, 401, asJSON, 20},
-		"passwords, the form again":      {func(i int) request { return post("/login", form, "user=cook&password="+word(i)) }, 200, page, 20},
+		"coupons, 422":               {func(i int) request { return post("/cart/coupon", form, "coupon="+strings.ToUpper(word(i))) }, 422, asJSON, 20},
+		"coupons that count up, 422": {func(i int) request { return post("/cart/coupon", form, fmt.Sprintf("coupon=SAVE%d", 10+i)) }, 422, asJSON, 60},
+		"coupons, 200":               {func(i int) request { return post("/cart/coupon", form, "coupon="+strings.ToUpper(word(i))) }, 200, asJSON, 0},
+		"who has an account, 404":    {func(i int) request { return post("/password/forgot", form, "email="+word(i)+"%40example.com") }, 404, asJSON, 60},
+		"passwords, 401":             {func(i int) request { return post("/api/login", asJSON, `{"user":"cook","password":"`+word(i)+`"}`) }, 401, asJSON, 20},
+		"passwords, the form again":  {func(i int) request { return post("/login", form, "user=cook&password="+word(i)) }, 200, page, 20},
+		"passwords, in another alphabet": {func(i int) request {
+			r := post("/login", form, "%A4%A2%85%99=%83%96%96%92&%97%A6%84=%"+fmt.Sprintf("%02X%%%02X", 0x81+i%9, 0x91+i/9%9)) // IBM037
+			r.header = http.Header{"Content-Type": {form + "; charset=ibm037"}}
+			return r
+		}, 200, page, 20},
 		"codes, 401":                     {func(i int) request { return post("/login/otp", form, fmt.Sprintf("code=%06d", i*7919)) }, 401, page, 20},
 		"API keys in the header":         {func(i int) request { return with("X-Api-Key", word(i)+word(i*3+1)) }, 403, asJSON, -70},
 		"API keys in the query":          {func(i int) request { return get("/api/me", "api_key="+word(i)+word(i*3+1)) }, 401, asJSON, -70},

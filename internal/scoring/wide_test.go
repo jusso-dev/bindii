@@ -3,8 +3,10 @@ package scoring
 import (
 	"bytes"
 	"encoding/binary"
+	"strings"
 	"testing"
 	"unicode/utf16"
+	"unicode/utf8"
 )
 
 // wide encodes text in UTF-16 or UTF-32.
@@ -31,7 +33,7 @@ func TestWideText(t *testing.T) {
 		for _, bits := range []int{16, 32} {
 			for _, order := range []binary.AppendByteOrder{binary.LittleEndian, binary.BigEndian} {
 				for _, mark := range []bool{false, true} {
-					if got := string(Text(wide(s, bits, order, mark))); got != s {
+					if got := string(Text(wide(s, bits, order, mark), "application/json")); got != s {
 						t.Errorf("%q in UTF-%d, %v, mark %t: %q", s, bits, order, mark, got)
 					}
 				}
@@ -39,11 +41,11 @@ func TestWideText(t *testing.T) {
 		}
 	}
 	// Half a character at the end, where the body was cut.
-	if got := string(Text(wide("kettle", 16, binary.LittleEndian, false)[:11])); got != "kettl" {
+	if got := string(Text(wide("kettle", 16, binary.LittleEndian, false)[:11], "")); got != "kettl" {
 		t.Errorf("cut: %q", got)
 	}
 	for _, b := range []string{"", "k", "ke", "kettle", "\x00", "k\x00", "\x00\x00\x00\x18ftypheic", "RIFF\x24\x08\x00\x00WAVE", "\x01\x00\x02\x00\x03\x00\x04\x00", "\xff\xfe", "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR", "\xff\xd8\xff\xe0\x00\x10JFIF"} {
-		if got := Text([]byte(b)); len(got) > 0 && !bytes.Equal(got, []byte(b)) {
+		if got := Text([]byte(b), ""); len(got) > 0 && !bytes.Equal(got, []byte(b)) {
 			t.Errorf("%q became %q", b, got)
 		}
 	}
@@ -64,4 +66,47 @@ func TestWideRequests(t *testing.T) {
 	if c := send(`{"q":"kettle and teapot"}`).PayloadID().Change(send(`{"q":"sugar or spoon"}`).PayloadID()); c != Different {
 		t.Errorf("two questions: %v", c)
 	}
+}
+
+// Spring reads JSON in the character set that the content type names, and there
+// are some in which no letter is where it is in ASCII.
+func TestTextOfMainframes(t *testing.T) {
+	kettle := "\xc0\x7f\x97\x7f\x7a\x7f\x92\x85\xa3\xa3\x93\x85\x7d\x7f\xd0" // {"p":"kettle'"}
+	for contentType, want := range map[string]string{
+		"application/json; charset=ibm037": `{"p":"kettle'"}`, "application/json;charset=\"cp500\"": `{"p":"kettle'"}`, "text/xml; charset=ebcdic-cp-us": `{"p":"kettle'"}`,
+		"application/json": kettle, "": kettle, "application/json; charset=utf-8": kettle, "application/json; charset=utf-16": kettle, "application/json; charset=latin1": kettle,
+		asForm + "; charset=ibm037": kettle, // where it is escaped
+	} {
+		if got := string(Text([]byte(kettle), contentType)); got != want {
+			t.Errorf("%s: %q", contentType, got)
+		}
+	}
+	for i, c := range "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" {
+		if n := strings.IndexByte(ebcdic, byte(c)); n < 0x81 || n > 0xf9 { // #nosec G115 -- ASCII
+			t.Errorf("%d: %c is at %x", i, c, n)
+		}
+	}
+	if len(ebcdic) != 256 {
+		t.Errorf("%d characters", len(ebcdic))
+	}
+}
+
+// Strangers choose the bytes and the character set.
+func FuzzText(f *testing.F) {
+	f.Add([]byte(`{"q":"kettle"}`), "application/json; charset=ibm037")
+	f.Add(wide(`{"q":"\U0001fad6"}`, 16, binary.BigEndian, true), "application/json; charset=utf-16")
+	f.Add(wide("<a/>", 32, binary.LittleEndian, false), "text/xml")
+	f.Fuzz(func(t *testing.T, body []byte, contentType string) {
+		before := string(body)
+		out := Text(body, contentType)
+		if string(body) != before {
+			t.Error("the body itself was changed")
+		}
+		if len(out) > 2*len(body)+8 {
+			t.Errorf("%d bytes became %d", len(body), len(out))
+		}
+		if string(out) != before && !utf8.Valid(out) {
+			t.Errorf("%q", out)
+		}
+	})
 }

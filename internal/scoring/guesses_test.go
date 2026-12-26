@@ -497,3 +497,34 @@ func TestTypingChangesNothingElse(t *testing.T) {
 		}
 	}
 }
+
+// Forms in an alphabet that is not made of ASCII cannot be read, and no browser
+// sends one. Whatever changes in it may be the password.
+func TestFormsNobodyCanRead(t *testing.T) {
+	for charset, want := range map[string]bool{
+		"": false, "; charset=UTF-8": false, `; charset="utf-8"`: false, "; charset=utf8mb4": false, "; charset=iso-8859-1": false, "; charset=Windows-1252": false,
+		"; charset=Shift_JIS": false, "; charset=gb18030": false, "; charset=EUC-KR": false, "; charset=big5": false, "; charset=None": false, "; charset=": false,
+		"; charset=IBM037": true, "; charset=cp500": true, "; charset=ebcdic-cp-us": true, ";charset='IBM1047'": true, "; charset=utf-16be": true, "; Charset=UTF-32": true, "; charset=x-IBM1364": true,
+		"; charset=utf-8; charset=cp037": true, "; charset=x-EBCDIC-JapaneseAndJapaneseLatin": true,
+	} {
+		send := func(method, contentType, body string) *Event {
+			ev := req(client("203.0.113.9", "x"), method, "/login", "", "", 200)
+			ev.ContentType = MediaType(contentType)
+			ev.SetHeaders(http.Header{"Content-Type": {contentType}})
+			ev.SetText("/login", "", []byte(body))
+			ev.SetAnswer("text/html", "")
+			return &ev
+		}
+		var g Guesses
+		g.Note(send("POST", asForm+charset, "%A4=%81&%97=%82"))
+		if got := g.Note(send("POST", asForm+charset, "%A4=%81&%97=%83")) == Guess; got != want {
+			t.Errorf("%q: another password: %t", charset, got)
+		}
+		if g.Note(send("POST", asForm+charset, "%A4=%81&%97=%83")) != NoGuess {
+			t.Errorf("%q: the same form again is a guess", charset)
+		}
+		if ev := send("POST", "application/json"+charset, "{}"); ev.Credentials {
+			t.Errorf("%q: JSON has credentials", charset)
+		}
+	}
+}

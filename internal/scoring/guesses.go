@@ -436,7 +436,7 @@ func (ev *Event) SearchGuess(rawQuery string, body []byte, cut bool) {
 		return
 	}
 	ev.searched = true
-	body = Text(body)
+	body = Text(body, ev.fullType)
 	if len(body) > maxSearched {
 		body, cut = body[:maxSearched], true
 	}
