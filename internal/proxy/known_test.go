@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -115,5 +116,43 @@ func TestMissingModelsAreNoRecon(t *testing.T) {
 				t.Errorf("matches: %v", m)
 			}
 		})
+	}
+}
+
+// Many applications in the browser read /config.json when they start. If a
+// deployment forgets the file, everyone who has the page open asks for it in
+// vain, and one such request was enough for six hours in the tarpit, long after
+// the file was back.
+func TestMissingConfigOfAPage(t *testing.T) {
+	var missing atomic.Bool
+	v := newVisitors(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/config.json" && missing.Load() || strings.HasPrefix(r.URL.Path, "/backup") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = io.WriteString(w, "app")
+	})
+	const app = "ShopApp/7.2 (Android 16)" // no browser
+	missing.Store(true)
+	for i := range 3 { // it was never there
+		ip := fmt.Sprintf("203.0.113.%d", i+1)
+		v.check(ip, firefox, "/", "app")
+		_, _ = v.get(ip, firefox, "/config.json", time.Second)
+		time.Sleep(100 * time.Millisecond)
+		v.check(ip, firefox, "/", "app")
+	}
+	missing.Store(false)
+	v.check("203.0.113.8", app, "/config.json", "app")
+	missing.Store(true) // it was
+	_, _ = v.get("203.0.113.9", app, "/config.json", time.Second)
+	time.Sleep(100 * time.Millisecond)
+	v.check("203.0.113.9", app, "/", "app")
+
+	for ip, path := range map[string]string{"198.51.100.1": "/backup.zip", "198.51.100.2": "/.env"} { // nobody but attackers asks for these
+		_, _ = v.get(ip, firefox, path, time.Second)
+		time.Sleep(100 * time.Millisecond)
+		if got, err := v.get(ip, firefox, "/", time.Second); err == nil && got == "app" {
+			t.Errorf("%s: not held", path)
+		}
 	}
 }
