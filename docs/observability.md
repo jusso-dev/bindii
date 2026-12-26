@@ -120,7 +120,7 @@ With `decisions_log.enabled`, every detection and every decision is written to a
 - A detection is a request with an enforcing intended action or a decoy hit.
 - A decision is one created in the decision store.
 
-Writing is asynchronous: requests only enqueue a record. When the buffer is full, records are dropped and counted (`bindii_decision_log_dropped_total`), so a slow disk or collector never slows traffic. The file and syslog have separate queues, so a slow syslog collector does not hold up the file. After `logrotate`, send `SIGHUP` (`systemctl reload bindii`) and the file is reopened. A failed reopen is logged and counted in `bindii_decision_log_write_errors_total`.
+Writing is asynchronous: requests only enqueue a record. When the buffer is full, records are dropped and counted (`bindii_decision_log_dropped_total`), so a slow disk or collector never slows traffic. The file and syslog have separate queues, so a slow syslog collector does not hold up the file. After `logrotate`, send `SIGHUP` (`systemctl reload bindii`) and the file is reopened. A failed reopen is logged and counted in `bindii_decision_log_write_errors_total`, and records go on into the old file.
 
 Decision records come from the decision store and cover every decision, whoever made it: scenarios, scoring, decoys, feeds, and the Decision and Admin APIs. Matches of `action: log` scenarios create no decision, so they are written as detection records (`outcome: scenario_match`), with the client's address, ASN, JA4 and path.
 

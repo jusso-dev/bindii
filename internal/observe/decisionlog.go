@@ -561,13 +561,14 @@ func (l *DecisionLog) run() {
 			_ = bw.Flush()
 			l.mu.Lock()
 			if l.path != "" {
-				_ = l.out.Close()
+				old := l.out
 				if err := l.open(nil); err != nil {
 					l.errors.Add(1)
-					l.out = nopWriteCloser{io.Discard}
 					if l.OnError != nil {
-						l.OnError("decision log could not be reopened; records are discarded until the next reopen", err)
+						l.OnError("decision log could not be reopened; still writing to the old file", err)
 					}
+				} else {
+					_ = old.Close()
 				}
 			}
 			bw = bufio.NewWriterSize(l.out, 64<<10)
@@ -631,6 +632,7 @@ type SyslogOptions struct {
 type syslogSink struct {
 	o       SyslogOptions
 	conn    net.Conn
+	sent    time.Time // when conn was last used
 	next    time.Time
 	backoff time.Duration
 	dropped atomic.Uint64
@@ -684,23 +686,50 @@ func (s *syslogSink) dial() error {
 	return nil
 }
 
+// closed reports whether the collector has closed the connection. Collectors,
+// and load balancers in front of them, do that after a while without records.
+// A write would still succeed then, and the record would be lost unnoticed.
+func (s *syslogSink) closed() bool {
+	if s.o.Network == "udp" {
+		return false
+	}
+	_ = s.conn.SetReadDeadline(time.Now().Add(time.Millisecond))
+	_, err := s.conn.Read(make([]byte, 256)) // a collector says nothing
+	return err != nil && !errors.Is(err, os.ErrDeadlineExceeded)
+}
+
 func (s *syslogSink) send(line []byte) {
+	if s.conn != nil && time.Since(s.sent) > syslogIdle && s.closed() {
+		s.close()
+	}
+	reused := s.conn != nil
+	if s.write(line) || reused && s.write(line) { // on a new connection the second time
+		return
+	}
+	s.dropped.Add(1)
+}
+
+// syslogIdle is how long a connection is used without a look whether it is
+// still open. That takes a millisecond.
+const syslogIdle = 50 * time.Millisecond
+
+// write sends one record, connecting first if need be, and reports whether
+// that worked.
+func (s *syslogSink) write(line []byte) bool {
 	now := time.Now()
 	if s.conn == nil {
 		if now.Before(s.next) {
-			s.dropped.Add(1)
-			return
+			return false
 		}
 		if err := s.dial(); err != nil {
 			s.backoff = min(max(2*s.backoff, time.Second), time.Minute)
 			s.next = now.Add(s.backoff)
-			s.dropped.Add(1)
-			return
+			return false
 		}
 		s.backoff = 0
 	}
 	// <134> = facility local0 (16) * 8 + severity informational (6).
-	msg := fmt.Sprintf("<134>1 %s %s bindii %d decision - %s", now.UTC().Format(time.RFC3339Nano), sdName(s.o.Host), os.Getpid(), line)
+	msg := s.message(now, line)
 	var frame string
 	if s.o.Network == "udp" {
 		frame = msg
@@ -709,10 +738,16 @@ func (s *syslogSink) send(line []byte) {
 	}
 	_ = s.conn.SetWriteDeadline(now.Add(2 * time.Second))
 	if _, err := io.WriteString(s.conn, frame); err != nil {
-		_ = s.conn.Close()
-		s.conn = nil
-		s.dropped.Add(1)
+		s.close()
+		return false
 	}
+	s.sent = now
+	return true
+}
+
+func (s *syslogSink) message(now time.Time, line []byte) string {
+	const stamp = "2006-01-02T15:04:05.000000Z07:00" // RFC 5424 allows no more than microseconds
+	return fmt.Sprintf("<134>1 %s %s bindii %d decision - %s", now.UTC().Format(stamp), sdName(s.o.Host), os.Getpid(), line)
 }
 
 func sdName(h string) string {
@@ -734,5 +769,6 @@ func sdName(h string) string {
 func (s *syslogSink) close() {
 	if s.conn != nil {
 		_ = s.conn.Close()
+		s.conn = nil
 	}
 }
