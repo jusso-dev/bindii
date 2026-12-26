@@ -419,8 +419,8 @@ func (st *scenState) get(key string, now time.Time) *group {
 
 // hitCap bounds the distinct hashes kept per group: enough to reach the
 // distinct threshold or minimum and never more than MaxHitsPerGroup, so
-// memory per scenario is at most max_keys * MaxHitsPerGroup * 24 bytes
-// (about 60 MiB at the default 10,000 keys), and the per-event scan is
+// memory per scenario is at most max_keys * MaxHitsPerGroup * 48 bytes
+// (about 120 MiB at the default 10,000 keys), and the per-event scan is
 // bounded by the same constant.
 func hitCap(s *Scenario) int {
 	n := s.MinDistinct
@@ -431,7 +431,7 @@ func hitCap(s *Scenario) int {
 		n = s.Capacity + 1
 	}
 	if s.spread != nil || s.Burst > 0 {
-		n = max(4*n, 64) // a value that is forgotten would be new again
+		n = max(4*n, 128) // a value that is forgotten would be new again
 	}
 	return min(max(n, 1), MaxHitsPerGroup)
 }
@@ -587,10 +587,14 @@ func (st *scenState) process(s *Scenario, ev *scoring.Event, in input) (Match, b
 		}
 		weight := weightFull
 		if s.distinct != nil {
-			// Distinct values expire after a full drain of the bucket.
+			// Distinct values expire a full drain of the bucket after they were
+			// last seen. Until then, a repeat does not add to it.
 			g.hits = expire(g.hits, now.Add(-time.Duration(s.Capacity)*leak))
-			if containsHash(g.hits, dh) {
-				return Match{}, false // a repeat does not add to the bucket
+			if i := indexHash(g.hits, dh); i >= 0 {
+				if now.After(g.hits[i].at) {
+					g.hits[i].at = now
+				}
+				return Match{}, false
 			}
 			g.hits = appendCapped(g.hits, hit{at: now, h: dh}, limit)
 			weight = g.weigh(s, ev)

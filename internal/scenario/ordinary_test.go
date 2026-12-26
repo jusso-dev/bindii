@@ -226,6 +226,40 @@ func TestDashboardWithoutItsSourceMatchesNothing(t *testing.T) {
 	}
 }
 
+// A browser has six connections to a server that speaks HTTP/1.1, so the queries
+// of a large dashboard come one after another, whenever one is free. And people
+// in an office have different dashboards open, for hours.
+func TestLargeDashboardsWithoutTheirSourceMatchNothing(t *testing.T) {
+	r := rand.New(rand.NewPCG(8, 9)) // #nosec G404 -- reproducible
+	for _, c := range []struct {
+		people, panels int
+		every, apart   time.Duration
+	}{{1, 12, 10 * time.Second, 0}, {1, 30, 10 * time.Second, 0}, {6, 12, 10 * time.Second, 40 * time.Second}, {8, 12, 30 * time.Second, time.Minute}} {
+		var evs []*scoring.Event
+		for i := range c.people {
+			free := make([]time.Duration, 6)
+			for n, x := range brokenDashboard("203.0.113.7", "browser", c.panels, c.every, 20*time.Minute, 400) {
+				at := x.Time.Sub(t0) + time.Duration(i)*(c.apart+1300*time.Millisecond)
+				slices.Sort(free)
+				at, x.Took = max(at, free[0]), time.Duration(100+r.IntN(500))*time.Millisecond
+				free[0] = at + x.Took
+				x.Time = t0.Add(at)
+				x.SetText("/api/ds/query", fmt.Sprintf("requestId=SQR%d", n), fmt.Appendf(nil, `{"expr":"rate(%s_%s_total[5m])"}`,
+					strings.Repeat("office_", i+1), strings.Repeat("panel_", n%c.panels+1)))
+				evs = append(evs, x)
+			}
+		}
+		slices.SortStableFunc(evs, func(a, b *scoring.Event) int { return a.Time.Compare(b.Time) })
+		e := bundled(t)
+		for _, x := range evs {
+			if got := acted(run(e, x)); len(got) > 0 {
+				t.Errorf("%d people with %d panels every %s: %v after %s", c.people, c.panels, c.every, got, x.Time.Sub(t0))
+				break
+			}
+		}
+	}
+}
+
 // The same endpoint and the same errors, but something new each time.
 func TestQueriesTriedOutStillMatch(t *testing.T) {
 	r := rand.New(rand.NewPCG(3, 4)) // #nosec G404 -- reproducible
