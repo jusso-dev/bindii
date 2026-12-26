@@ -273,9 +273,6 @@ func sourceRoot(src Source) string {
 	return src.Dir
 }
 
-// listFiles lists scenario files. An unreadable subdirectory is reported
-// and skipped rather than aborting the listing. ok is false only when the
-// source root itself cannot be read; a missing root is not an error.
 // place applies the precedence rules for one scenario.
 func (l *Loader) place(byName map[string]*Scenario, s *Scenario, origin string, rep *LoadReport) {
 	if _, exists := byName[s.Name]; !exists {
@@ -317,6 +314,9 @@ func underAny(path string, dirs []string) bool {
 	return false
 }
 
+// listFiles lists scenario files. An unreadable subdirectory is reported
+// and skipped rather than aborting the listing. ok is false only when the
+// source root itself cannot be read; a missing root is not an error.
 func listFiles(src Source) (out []string, errs []pathErr, ok bool) {
 	if src.FS != nil {
 		err := fs.WalkDir(src.FS, ".", func(p string, d fs.DirEntry, err error) error {
@@ -348,8 +348,22 @@ func listFiles(src Source) (out []string, errs []pathErr, ok bool) {
 			}
 			return nil
 		}
-		if d.Type()&fs.ModeSymlink != 0 && src.Origin == "feed" {
-			return nil // feed directories never follow symlinks
+		if d.IsDir() && p != src.Dir && strings.HasPrefix(d.Name(), "..") && src.Origin != "feed" {
+			// Kubernetes mounts a ConfigMap as links into a directory named
+			// after the time. The links keep their names when it changes.
+			return fs.SkipDir
+		}
+		if d.Type()&fs.ModeSymlink != 0 {
+			if src.Origin == "feed" || !isScenarioFile(p) {
+				return nil // feed directories never follow symlinks
+			}
+			st, err := os.Stat(p)
+			if err != nil {
+				errs = append(errs, pathErr{p, err})
+			} else if st.Mode().IsRegular() {
+				out = append(out, p)
+			}
+			return nil
 		}
 		// Only regular files: a FIFO or device named *.yaml would block
 		// the loader on open.

@@ -135,7 +135,7 @@ scenarios:
 - If a source directory is briefly missing (an atomic feed swap) or a subdirectory cannot be read, the scenarios loaded from it keep their last good versions and the problem is reported, rather than being unloaded.
 - Feed scenarios are capped at `max_feed_action` unless a local override sets the action.
 - Directories are watched and reloaded on change (500 ms debounce), and rescanned every five seconds so directories created after start (or added by a configuration reload), and changes for which the system sent no event, are picked up. Invalid files are skipped and reported with file, line and field; the rest load. A previously valid file that fails to reload keeps its last good version. A scenario keeps its state across a reload only if its whole definition is unchanged; any edit, even without a version bump, starts it fresh.
-- Only regular files are loaded: FIFOs and devices named `*.yaml` are skipped, and files are opened non-blocking. Feed directories never follow symlinks, including a symlink swapped in between the directory walk and the open (`O_NOFOLLOW`).
+- Only regular files are loaded: FIFOs and devices named `*.yaml` are skipped, and files are opened non-blocking. A link to a scenario file is as good as the file, so a mounted Kubernetes ConfigMap works. Feed directories never follow symlinks, including a symlink swapped in between the directory walk and the open (`O_NOFOLLOW`).
 
 ## CLI
 
