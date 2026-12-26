@@ -159,6 +159,8 @@ jobs:
           run 20000 ./internal/scenario TestCountersAgainstModel
           run 3000 ./internal/proxy TestProxyIsTransparent
           run 3000 ./internal/proxy TestProxyIsTransparentHTTP2
+          run 20000 ./... TestGinIsTransparent "-C pkg/middleware/ginadapter"
+          run 20000 ./... TestEchoIsTransparent "-C pkg/middleware/echoadapter"
           run 1000 ./internal/proxy TestValidConfigStarts
           run 1 ./internal/proxy TestHostileClientsHarmNobodyElse -race
           exit "$failed"

@@ -14,6 +14,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/jusso-dev/bindii/internal/modeltest"
 	"github.com/jusso-dev/bindii/pkg/middleware"
 )
 
@@ -105,7 +106,8 @@ func TestGinIsTransparent(t *testing.T) {
 		slices.Sort(hs)
 		return fmt.Sprintf("%d %d bytes %.40q %v %v | gin: %s", resp.StatusCode, len(body), body, resp.TransferEncoding, hs, <-view)
 	}
-	for seed := range 3000 {
+	first, end := modeltest.Seeds(t, 3000)
+	for seed := first; seed < end; seed++ {
 		r := rand.New(rand.NewPCG(uint64(seed), 13)) // #nosec G404 -- repeatable test input
 		program = make([][]step, 2)
 		var names []string
