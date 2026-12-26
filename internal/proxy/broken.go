@@ -80,15 +80,15 @@ func (b *brokenRequests) note(rc *RequestContext, status int, now time.Time) boo
 
 // kindOf returns what has to be the same besides the text of two requests: how
 // the body is to be read, and whether there is a session. Without one an
-// application may answer the same to everything. No detector looks at the other
-// headers.
+// application may answer the same to everything. Of the other headers only what
+// may be an attack counts, as it does for the detectors.
 func kindOf(h http.Header) string {
 	ct := h.Get("Content-Type")
 	if mt, params, err := mime.ParseMediaType(ct); err == nil && params["boundary"] != "" {
 		delete(params, "boundary") // new each time
 		ct = mime.FormatMediaType(mt, params)
 	}
-	return fmt.Sprintf("%t %t %q %q", h.Get("Cookie") != "", h.Get("Authorization") != "", h.Get("Content-Encoding"), ct)
+	return fmt.Sprintf("%t %t %q %q %x", h.Get("Cookie") != "", h.Get("Authorization") != "", h.Get("Content-Encoding"), ct, scoring.HeaderTricks(h))
 }
 
 // allKnown reports whether all of a request is known, and not too much. What

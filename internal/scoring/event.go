@@ -6,6 +6,7 @@ package scoring
 import (
 	"hash/maphash"
 	"math/bits"
+	"net/http"
 	"net/url"
 	"path"
 	"regexp"
@@ -70,6 +71,7 @@ type Event struct {
 	passwordField      bool
 	credentials        credentials
 	numbers            uint64 // see the function of that name
+	tricks             uint64 // see HeaderTricks
 	passed             bool   // the password may have been refused all the same, see mayHaveRefused
 	formAgain          bool   // a form was answered with a page, see SetAnswer
 	searched           bool   // by SearchGuess
@@ -94,6 +96,10 @@ func (ev *Event) SetBasicAuth(user, password string) {
 	ev.Credentials = true
 	ev.basic = maphash.String(basicSeed, user+"\x00"+password)
 }
+
+// SetHeaders makes what may be an attack in the header fields and cookies part of
+// the payload. Call it before SetText.
+func (ev *Event) SetHeaders(header http.Header) { ev.tricks = HeaderTricks(header) }
 
 // SetStatus completes the event with the response. What a 401 judges is the
 // credentials. With basic authentication, a client whose password has expired
@@ -308,7 +314,8 @@ func (ev *Event) SetText(rawPath, rawQuery string, body []byte) {
 	ev.passwordField = hasPasswordField(plainLetters(q)) || hasPasswordField(plainLetters(string(body[:min(len(body), maxSignInText)]))) ||
 		len(body) > maxSignInText && hasPasswordField(plainLetters(string(body[max(maxSignInText, len(body)-maxTail):])))
 	ev.PayloadSig, ev.PayloadHash, ev.credentials = payload(ev.Path, pathParams(rawPath), rawQuery, body, ev.basic, ev.ContentType)
-	ev.numbers = numbers(ev.RawPath, rawQuery, body, ev.ContentType)
+	ev.numbers = numbers(ev.RawPath, rawQuery, body, ev.ContentType) ^ ev.tricks
+	ev.PayloadHash ^= ev.tricks
 	if code := codeInPath(ev.RawPath); code != "" {
 		ev.credentials.all ^= maphash.String(basicSeed, code)
 		ev.PayloadHash ^= ev.credentials.all

@@ -31,6 +31,20 @@ func TestBlindInjectionIsHeld(t *testing.T) {
 		"JSON": func(base string, p, n int) (*http.Request, error) {
 			return http.NewRequest(http.MethodPost, base+"/api/items", strings.NewReader(`{"page":1,"id":"`+question(p, n)+`"}`))
 		},
+		"cookie": func(base string, p, n int) (*http.Request, error) {
+			req, err := http.NewRequest(http.MethodGet, base+"/api/items", nil)
+			if err == nil {
+				req.Header.Set("Cookie", "lang=en; tracking="+strings.ReplaceAll(question(p, n), ",", "%2C")+"; seen=3")
+			}
+			return req, err
+		},
+		"header": func(base string, p, n int) (*http.Request, error) {
+			req, err := http.NewRequest(http.MethodGet, base+"/api/items", nil)
+			if err == nil {
+				req.Header.Set("X-Api-Version", question(p, n))
+			}
+			return req, err
+		},
 		"form": func(base string, p, n int) (*http.Request, error) {
 			return http.NewRequest(http.MethodPost, base+"/api/items", strings.NewReader("page=1&id="+url.QueryEscape(question(p, n))))
 		},
@@ -40,7 +54,7 @@ func TestBlindInjectionIsHeld(t *testing.T) {
 			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				b, _ := io.ReadAll(r.Body)
 				text, _ := url.QueryUnescape(r.URL.RawQuery + string(b))
-				text += r.URL.Path
+				text += r.URL.Path + strings.ReplaceAll(r.Header.Get("Cookie"), "%2C", ",") + r.Header.Get("X-Api-Version")
 				var p, n int
 				if i := strings.Index(text, "limit 1),"); i >= 0 {
 					if _, err := fmt.Sscanf(text[i:], "limit 1),%d,1))>%d", &p, &n); err == nil {

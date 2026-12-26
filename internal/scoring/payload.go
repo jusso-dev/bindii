@@ -257,7 +257,7 @@ func numbers(rawPath, rawQuery string, body []byte, contentType string) uint64 {
 	h.SetSeed(basicSeed)
 	found := false
 	value := func(s string) {
-		if strings.IndexAny(s, "0123456789") < 0 || !mayCalculate(s) {
+		if !strings.ContainsAny(s, "0123456789") || !mayCalculate(s) {
 			return
 		}
 		_ = h.WriteByte(1)
