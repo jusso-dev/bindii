@@ -215,6 +215,7 @@ Allowlists skip enforcement and keep the client out of shared signals ([rollout.
 - **Scenario overrides:** list a scenario in `scenarios.disabled`, or change its decision in `scenarios.overrides` (for example `decision: { action: log }` to observe a rule without enforcing it) ([scenarios.md](scenarios.md)). `bindii scenarios test <scenario> <events.jsonl>` replays recorded events against a scenario before you change production.
 - **Behavioural scoring:** detector weights and the `challenge`, `tarpit` and `block` thresholds are in `scoring` ([scoring.md](scoring.md)). The shared-IP cap keeps mixed-user addresses below block on IP-only evidence.
 - **Deception:** decoys are enabled only where your upstream answers 404 for unknown paths, so a catch-all router disables them. Add decoys that fit your stack ([deception.md](deception.md)).
+- **Package repositories** (a Go, Maven, npm or Python proxy) answer 404 many times a minute, because build tools ask each repository for everything. Allowlist their paths, or the networks that build. No program can solve the challenge that they would get.
 - **Measure changes** with the adversarial harness against your settings ([benchmarks.md](benchmarks.md)).
 
 ## Feed management

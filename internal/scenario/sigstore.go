@@ -182,7 +182,7 @@ func (s *Scenario) hash() uint64 {
 		}
 	}
 	d := s.Def
-	w(d.Name, d.Type, strconv.Itoa(d.Version), d.Filter, d.GroupBy, d.Distinct, d.Spread, strconv.Itoa(d.MinSpread), strconv.Itoa(d.Capacity),
+	w(d.Name, d.Type, strconv.Itoa(d.Version), d.Filter, d.GroupBy, d.Distinct, d.ClearedBy, d.Spread, strconv.Itoa(d.MinSpread), strconv.Itoa(d.Capacity),
 		strconv.FormatInt(int64(d.Leak), 10), strconv.FormatInt(int64(d.Window), 10), strconv.Itoa(d.Threshold),
 		strconv.Itoa(d.MinDistinct), strconv.FormatInt(int64(d.ReentryGuard), 10), d.Decision.Others, s.Source, s.Origin)
 	for _, st := range d.Steps {

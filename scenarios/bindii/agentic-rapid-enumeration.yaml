@@ -1,10 +1,15 @@
 name: bindii/agentic-rapid-enumeration
 description: Many distinct normalised paths in a short window, typical of automated content and object enumeration.
 type: counter
-version: 2
-filter: "!evt.IsAsset && (evt.Status == 401 || evt.Rejected && evt.Status in [403, 404])"
+version: 3
+# File managers ask for files of their own next to every file or folder.
+filter: '!evt.IsAsset && (evt.Status == 401 || evt.Rejected && evt.Status in [403, 404]) && !(evt.Path matches `(?i)/(\._[^/]+|\.DS_Store|desktop\.ini|Thumbs\.db|autorun\.inf)$`)'
 groupby: evt.Client.IP
 distinct: evt.Path
+# A path that works after all was no guess: a client that signs in when it is
+# asked to (git, apt), or that looks whether a file is there before it creates
+# it (container images, WebDAV, S3).
+cleared_by: "evt.Status < 300 && evt.Method != 'OPTIONS'"
 window: 1m
 threshold: 30
 labels:

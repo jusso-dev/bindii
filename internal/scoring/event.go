@@ -321,6 +321,59 @@ func classify(seg string) string {
 	return ""
 }
 
+// placeholder is classify for a path segment, which may be the digest of a
+// container image (sha256:...) or a file named after a hash or a token.
+func placeholder(seg string) string {
+	if ph := classify(seg); ph != "" {
+		return ph
+	}
+	if algo, sum, ok := strings.Cut(seg, ":"); ok && isWord(algo) && len(sum) >= 16 && isHexRun(sum) {
+		return algo + ":{hex}"
+	}
+	stem, ext, ok := strings.Cut(seg, ".")
+	if !ok || !isWord(strings.ReplaceAll(ext, ".", "")) {
+		return ""
+	}
+	switch {
+	case isUUID(stem):
+		return "{uuid}." + ext
+	case len(stem) >= 16 && isHexRun(stem):
+		return "{hex}." + ext
+	case isBase64(stem) && isRandom(stem):
+		return "{b64}." + ext
+	}
+	return ""
+}
+
+// isWord reports whether s is short, starts with a letter and has nothing but
+// letters and digits, as an algorithm or a file extension does.
+func isWord(s string) bool {
+	if s == "" || len(s) > 12 || s[0] >= '0' && s[0] <= '9' {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; (c < '0' || c > '9') && (c|0x20 < 'a' || c|0x20 > 'z') {
+			return false
+		}
+	}
+	return true
+}
+
+// isRandom tells a token from a name with a date or a number in it: letters and
+// digits take turns, and nothing separates words.
+func isRandom(s string) bool {
+	turns := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] == '-' || s[i] == '_' {
+			return false
+		}
+		if digit := s[i] >= '0' && s[i] <= '9'; i > 0 && digit != (s[i-1] >= '0' && s[i-1] <= '9') {
+			turns++
+		}
+	}
+	return turns >= 5
+}
+
 func isInt(s string) bool {
 	for i := 0; i < len(s); i++ {
 		if s[i] < '0' || s[i] > '9' {
@@ -445,9 +498,9 @@ func cleanPath(p string) (clean, params string) {
 	return c, strings.Join(dropped, "&")
 }
 
-// NormalisePath cleans a path (see CleanPath) and replaces numeric, UUID, long hex and base64-like segments
-// with placeholders, so "/users/123" and "/users/456" both become
-// "/users/{int}". It also returns the value of the last numeric segment.
+// NormalisePath cleans a path (see CleanPath) and replaces numeric, UUID, long
+// hex and base64-like segments with placeholders, so "/users/123" and
+// "/users/456" both become "/users/{int}". It also returns the value of the last numeric segment.
 // The input is truncated to MaxRawPath bytes and at most 32 segments are
 // kept.
 func NormalisePath(p string) (string, int64) {
@@ -463,7 +516,7 @@ func NormalisePath(p string) (string, int64) {
 	}
 	var id int64
 	for i, s := range segs {
-		if ph := classify(s); ph != "" {
+		if ph := placeholder(s); ph != "" {
 			if ph == "{int}" {
 				if v, err := strconv.ParseInt(s, 10, 64); err == nil {
 					id = v

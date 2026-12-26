@@ -15,7 +15,7 @@ Events are timestamped when the request arrives and recorded when its response c
 
 | Field | Notes |
 | --- | --- |
-| `Path` | Normalised: percent-encoding is decoded once, path parameters (`;...`) are dropped, empty and dot segments are resolved, and numeric segments become `{int}`, UUIDs `{uuid}`, hex of 16+ characters `{hex}`, long base64-like tokens `{b64}`. `/users/123` and `/users/456` both map to `/users/{int}`. Truncated to 512 bytes and 32 segments |
+| `Path` | Normalised: percent-encoding is decoded once, path parameters (`;...`) are dropped, empty and dot segments are resolved, and numeric segments become `{int}`, UUIDs `{uuid}`, hex of 16+ characters `{hex}`, long base64-like tokens `{b64}`, also in the digest of a container image (`sha256:{hex}`) and in file names (`{b64}.narinfo`). `/users/123` and `/users/456` both map to `/users/{int}`. Truncated to 512 bytes and 32 segments |
 | `RawPath` | Truncated to 512 bytes |
 | `QueryKeys` | Sorted, de-duplicated names, at most 32 |
 | `PayloadSig` | 64-bit simhash of the normalised path, query tokens and body prefix. Id-like tokens (timestamps, cache busters) are normalised so they do not count as mutations. Hamming distance of 4 or more counts as a different payload |
@@ -57,7 +57,7 @@ Each detector is a pure function of the key's summary and the current event, ret
 | --- | --- | --- |
 | `probe_mutate_retry` | 25 | A rejected request followed within 10 s by a request to the same endpoint with a materially different payload signature, counted over a decaying one-minute window. It scores in full if at least 40% of the changed requests to an endpoint follow a rejection, and nothing up to 10%: an application that sends everything to one endpoint has another request after every error |
 | `payload_mutation` | 20 | Many distinct payloads per endpoint relative to request count, combined with volume. It scores in full if the application rejects a fifth of the requests or more, and a fifth of that if it accepts them all, as when someone saves, records or uploads things |
-| `error_feedback` | 20 | A high share of rejected requests combined with changes in encoding, method or content type after rejected requests |
+| `error_feedback` | 20 | A high share of rejected requests combined with changes in encoding, method or content type after rejected requests for the same resource. A changed method or content type counts only if it is rejected too, since many clients look whether a file is there before they create it |
 | `enumeration` | 20 | Many distinct normalised paths or query keys, sequential id walks (`/orders/1000`, `/orders/1001`, ...) and bursts of distinct 404s |
 | `machine_cadence` | 15 | Median inter-arrival under 150 ms with low variation, or a sustained high rate; for browser-like clients, many page loads with no asset requests |
 | `decoy_hit` | 60 | Requests to decoy routes (issue #6) |

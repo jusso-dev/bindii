@@ -166,8 +166,13 @@ func (w *plainWindow) check(s *Summary, now int64) string {
 		return !rejected(prev) && gap <= 10*time.Second && endpoint(prev) == endpoint(cur) && SignaturesDiffer(prev.PayloadSig, cur.PayloadSig)
 	})
 	decayed("EncodingShifts", s.EncodingShifts, func(prev, cur *Event, gap time.Duration) bool {
-		return rejected(prev) && gap <= 10*time.Second &&
-			(prev.Encoding != cur.Encoding || prev.Method != cur.Method || prev.ContentType != cur.ContentType)
+		if !rejected(prev) || gap > 10*time.Second {
+			return false
+		}
+		if prev.Path != cur.Path {
+			return prev.Encoding&^EncPercent != cur.Encoding&^EncPercent // the others used here are tricks
+		}
+		return prev.Encoding != cur.Encoding || rejected(cur) && (prev.Method != cur.Method || prev.ContentType != cur.ContentType)
 	})
 	decayed("SeqWalk", s.SeqWalk, func(prev, cur *Event, _ time.Duration) bool {
 		return endpoint(prev) == endpoint(cur) && prev.IDValue != 0 && cur.IDValue != 0 && (cur.IDValue-prev.IDValue == 1 || prev.IDValue-cur.IDValue == 1)

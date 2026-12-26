@@ -87,7 +87,8 @@ type recent struct {
 	id       int64
 	asset    bool
 	html     bool
-	rejected bool // see Event.Rejected
+	rejected bool   // see Event.Rejected
+	resource uint32 // a hash of the path, whatever the method
 }
 
 // Distinct counts distinct items: exactly up to exactSetMax, then with a
@@ -130,13 +131,23 @@ func (d *Distinct) Count() int {
 	return sketchCount(d.sketch)
 }
 
+// countError returns the standard error of a count (Whang et al., 1990). The
+// fuller the sketch, the less it says.
+func countError(n int) float64 {
+	if n <= exactSetMax {
+		return 0
+	}
+	t := float64(n) / sketchBits
+	return math.Sqrt(sketchBits * (math.Exp(t) - t - 1))
+}
+
 func sketchCount(sk *[sketchBits / 64]uint64) int {
 	zeros := 0
 	for _, w := range sk {
 		zeros += 64 - popcount(w)
 	}
 	if zeros == 0 {
-		return sketchBits * 4 // saturated; far above any threshold
+		return sketchBits * 8 // saturated; far above any threshold, and what any other sketch says
 	}
 	m := float64(sketchBits)
 	return int(math.Round(-m * math.Log(float64(zeros)/m)))
@@ -426,7 +437,7 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, fingerprint bo
 	cur := recent{
 		at: now, pathHash: ph, sig: ev.PayloadSig, status: uint16(min(ev.Status, 999)), enc: ev.Encoding,
 		method: methodCode(ev.Method), ctHash: uint32(maphash.String(seed, ev.ContentType)),
-		id: ev.IDValue, asset: ev.IsAsset, html: ev.AcceptsHTML, rejected: rejected,
+		id: ev.IDValue, asset: ev.IsAsset, html: ev.AcceptsHTML, rejected: rejected, resource: uint32(maphash.String(seed, ev.Path)), // #nosec G115 -- a hash
 	}
 	if w.recentN > 0 {
 		prev := w.recent[(w.recentN-1)%recentRing]
@@ -444,9 +455,16 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, fingerprint bo
 			}
 		}
 		// Error-feedback chasing: after a failure the client changes how
-		// it encodes or structures the payload.
+		// it encodes or structures the payload. For another resource, only
+		// tricks tell that from what any client does: names differ in
+		// whether they need escapes. A method that is accepted is no attempt
+		// either: whoever creates a file asks whether it is there first.
 		if prev.rejected && gap <= retryGap {
-			if prev.enc != cur.enc || prev.method != cur.method || (prev.ctHash != cur.ctHash && cur.ctHash != 0) {
+			same := prev.resource == cur.resource
+			switch {
+			case prev.enc.Evasion() != cur.enc.Evasion(),
+				same && prev.enc != cur.enc,
+				same && rejected && (prev.method != cur.method || prev.ctHash != cur.ctHash && cur.ctHash != 0):
 				w.encodingShifts++
 			}
 		}

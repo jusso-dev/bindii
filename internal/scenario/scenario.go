@@ -66,6 +66,7 @@ type Def struct {
 	Filter       string            `yaml:"filter"`
 	GroupBy      string            `yaml:"groupby"`
 	Distinct     string            `yaml:"distinct"`
+	ClearedBy    string            `yaml:"cleared_by"`
 	Spread       string            `yaml:"spread"`
 	Capacity     int               `yaml:"capacity"`
 	Leak         Duration          `yaml:"leak"`
@@ -154,6 +155,7 @@ type Scenario struct {
 	filter   *Filter
 	groupBy  func(*Evt) string
 	distinct func(*Evt) string
+	cleared  *Filter // see Def.ClearedBy
 	spread   func(*Evt) string
 	steps    []Step
 	action   string
@@ -344,6 +346,17 @@ func compileNode(file string, n *yaml.Node) (*Scenario, Errors) {
 	if def.MinDistinct > 0 && s.distinct == nil {
 		add("min_distinct", "requires distinct")
 	}
+	if strings.TrimSpace(def.ClearedBy) != "" {
+		if s.cleared, err = CompileFilter(def.ClearedBy); err != nil {
+			add("cleared_by", "%v", err)
+		}
+		if def.Type != TypeCounter || def.Distinct == "" {
+			add("cleared_by", "requires type counter and distinct")
+		}
+		if def.Spread != "" || def.Decision.Others != "" {
+			add("cleared_by", "cannot be used with spread or decision.others, which keep count of who took part")
+		}
+	}
 	if def.Spread != "" {
 		if s.spread = groupFields[def.Spread]; s.spread == nil {
 			add("spread", "must be one of the event fields %s", fieldList())
@@ -381,7 +394,7 @@ func compileNode(file string, n *yaml.Node) (*Scenario, Errors) {
 		}
 		s.steps = append(s.steps, Step{Name: st.Name, Filter: cf, Count: count, Window: time.Duration(st.Window), MaxGap: time.Duration(st.MaxGap)})
 	}
-	usesHistory := s.filter != nil && s.filter.UsesHistory
+	usesHistory := s.filter != nil && s.filter.UsesHistory || s.cleared != nil && s.cleared.UsesHistory
 	markExact(s.steps)
 	for _, st := range s.steps {
 		usesHistory = usesHistory || (st.Filter != nil && st.Filter.UsesHistory)

@@ -68,6 +68,20 @@ threshold: 12        # at least 12 different requests that failed,
 min_spread: 8        # from at least 8 addresses that each brought a new one
 ```
 
+With `cleared_by`, a distinct counter takes a value out again when an event that matches this expression has it. What works after all was no guess:
+
+```yaml
+type: counter
+filter: "evt.Status in [401, 403, 404]"
+groupby: evt.Client.IP
+distinct: evt.Path
+cleared_by: "evt.Status < 300 && evt.Method != 'OPTIONS'"   # signed in, or created the file it had asked for
+window: 1m
+threshold: 30
+```
+
+It cannot be used with `spread` or `decision.others`, which keep count of who took part.
+
 `groupby`, `distinct` and `spread` take a plain event field such as `evt.Client.IP`, `evt.Client.CorrelationKey`, `evt.SessionKey`, `evt.Path` or `evt.PayloadSig`, so group keys stay bounded. `groupby` defaults to `evt.Client.IP`.
 
 ### Decisions on a fingerprint
@@ -201,7 +215,7 @@ Three of them ask whether a client learns from the errors it gets: `agentic-prob
 | `agentic-probe-mutate-retry` | leaky, correlation | Repeated failures on the same endpoint, each followed by a materially different payload (at least 6 distinct payloads overflowing a bucket of 8 that leaks every 10 s) | Developers debugging an API by hand-editing requests; integration tests that send invalid inputs on purpose; import jobs with a bug that has every row refused; a page that keeps sending something new to an endpoint that is broken | Raise `capacity`/`min_distinct`; allowlist test runners (issue #7) |
 | `agentic-encoding-rotation` | counter, correlation | Four or more distinct tricks or combinations of them (`evt.Evasion`: double encoding, needless unicode escapes, case toggling, SQL comments, HTML entities) within 2 minutes | Security scanners you run yourself; rarely, apps that legitimately submit HTML entities | Allowlist your scanner; raise `threshold` |
 | `agentic-error-feedback-chase` | counter, correlation | Fifteen distinct mutated payloads drawing 4xx errors within a minute | Form-heavy apps where users repeatedly fail validation (usually far slower) | Raise `threshold`; set `action: log` while tuning |
-| `agentic-rapid-enumeration` | counter, IP | Thirty distinct normalised non-asset paths for which the application answers 401, 403 or 404 within a minute. Sequential object-id walks (`/orders/1000`, `/orders/1001`) collapse to one normalised path; write a scenario with `distinct: evt.IDValue` for those, and the behavioural engine's `enumeration` detector scores them already | Broken links after a migration hit by crawlers; shared NAT with many users hitting stale bookmarks | Raise `threshold`; verified crawlers are allowlisted in issue #7 |
+| `agentic-rapid-enumeration` | counter, IP | Thirty distinct normalised non-asset paths for which the application answers 401, 403 or 404 within a minute, and does not serve or create for the same client meanwhile. So `docker push`, WebDAV and S3 clients, and `git` or `apt` with a password, do not count, nor do the files that file managers ask for (`._name`, `desktop.ini`). Sequential object-id walks (`/orders/1000`, `/orders/1001`) collapse to one normalised path; write a scenario with `distinct: evt.IDValue` for those, and the behavioural engine's `enumeration` detector scores them already | Broken links after a migration hit by crawlers; shared NAT with many users hitting stale bookmarks; build tools (Go, Maven, Gradle, pip) that ask a package repository for what it does not have | Raise `threshold`; verified crawlers can be allowlisted. Allowlist the paths of a package repository (`allowlist.paths: ["/simple/"]`), or the addresses that build |
 | `agentic-api-schema-fuzzing` | leaky, correlation | Repeated 400/422 on JSON APIs with changing keys or types (8 distinct payloads overflowing 10) | Client releases with schema mismatches (bursts from many correlation keys rather than one) | Raise `capacity`; scope to API hosts in the filter |
 | `agentic-machine-cadence` | leaky, IP, log only | Sustained non-asset requests above about 5 per second (a bucket of 300 leaking 5 per second fires after about a minute at 10 per second, or sooner when faster). This is a rate signal only; inter-arrival regularity (low variance) is scored by the behavioural engine's `machine_cadence` detector | Legitimate high-rate API clients and service-to-service traffic | Log only by default; allowlist service ranges |
 | `agentic-proxy-rotation` | counter, correlation | At least 12 different failing requests, other than for assets, with the same non-common fingerprint within 10 minutes, new ones coming from 8 or more IPs. Visitors with the same browser who meet the same errors, such as a missing icon, do not add up | A site with very many different dead links, visited by many people with the same uncommon browser | Raise `threshold` and `min_spread`; common fingerprints are excluded |

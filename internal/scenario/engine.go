@@ -469,6 +469,18 @@ func (st *scenState) process(s *Scenario, ev *scoring.Event, in input) (Match, b
 		return Match{}, false
 	}
 
+	if s.cleared != nil {
+		// A value that comes to match does not count any longer.
+		if el, ok := st.m[groupVal]; ok {
+			if hits := &el.Value.(*group).hits; len(*hits) > 0 {
+				if ok, err := s.cleared.match(in); err == nil && ok {
+					h := maphash.String(st.seed, s.distinct(in.evt))
+					*hits = slices.DeleteFunc(*hits, func(x hit) bool { return x.h == h })
+				}
+			}
+		}
+	}
+
 	// Trigger, leaky and counter: the filter runs before any state is
 	// touched, so non-matching traffic never creates or evicts groups.
 	ok, err := s.filter.match(in)

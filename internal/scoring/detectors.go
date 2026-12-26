@@ -79,8 +79,8 @@ func PayloadMutation(s *Summary, _ *Event) (float64, string) {
 		return 0, ""
 	}
 	// Distinct (endpoint, payload) pairs beyond distinct endpoints are
-	// payload variations.
-	variations := float64(s.DistinctSigs - s.DistinctPaths)
+	// payload variations, as far as the two estimates can tell.
+	variations := float64(s.DistinctSigs-s.DistinctPaths) - 2*math.Hypot(countError(s.DistinctSigs), countError(s.DistinctPaths))
 	if variations <= 0 {
 		return 0, ""
 	}
