@@ -16,6 +16,7 @@ import (
 
 	"github.com/jusso-dev/bindii/internal/config"
 	"github.com/jusso-dev/bindii/internal/decision"
+	"github.com/jusso-dev/bindii/internal/identity"
 )
 
 // passServer has an application behind it, and a challenge for an address.
@@ -266,12 +267,91 @@ func TestRememberedPasses(t *testing.T) {
 	for i := range maxPassed + 10 {
 		ch.remember(clientFor(fmt.Sprintf("10.%d.%d.%d", i>>16, i>>8&255, i&255)), now.Unix()+60)
 	}
-	if n := len(ch.passed); n != maxPassed {
-		t.Errorf("%d remembered", n)
+	if n := len(ch.passed); n != maxPassed || ch.n != n {
+		t.Errorf("%d remembered, counted %d", n, ch.n)
+	}
+	if ch.remember(owner, now.Unix()+60); !ch.Passed(bare, owner) || ch.n != maxPassed {
+		t.Errorf("a visitor who passes when %d have is not remembered", ch.n)
 	}
 	now = now.Add(2 * time.Minute)
 	ch.remember(owner, now.Unix()+60)
-	if n := len(ch.passed); n != 1 || !ch.Passed(bare, owner) {
-		t.Errorf("%d remembered when the others have ended", n)
+	ch.remember(clientFor("203.0.113.62"), now.Unix()+60)
+	if n := len(ch.passed); n != 2 || ch.n != n || !ch.Passed(bare, owner) {
+		t.Errorf("%d remembered, counted %d, when the others have ended", n, ch.n)
+	}
+}
+
+// One address can claim to be any number of browsers. It took the place of
+// everyone else, and each request with a pass looked through all of them.
+func TestOneAddressHasFewPasses(t *testing.T) {
+	cfg := config.Defaults()
+	ch := NewChallenger([]byte("0123456789abcdef0123456789abcdef"), &cfg)
+	attacker, until := clientFor("198.51.100.7"), time.Now().Add(time.Hour).Unix()
+	for i := range 1000 {
+		attacker.UserAgent = fmt.Sprintf("agent%d/1", i)
+		ch.remember(attacker, until)
+		if !ch.remembered(attacker) {
+			t.Fatalf("browser %d is not remembered", i)
+		}
+	}
+	if len(ch.passed) != 1 || ch.n != maxPassedHost {
+		t.Errorf("%d passes for %d hosts", ch.n, len(ch.passed))
+	}
+}
+
+// A load balancer that speaks HTTP/3 sends the JA4 of each connection, and a
+// browser offers other ciphers over QUIC than over TCP. It uses both for one
+// page, and TCP alone for a WebSocket.
+func TestPassHoldsAcrossHTTP3(t *testing.T) {
+	cfg := config.Defaults()
+	cfg.Challenge.Difficulty = 8
+	ch := NewChallenger([]byte("0123456789abcdef0123456789abcdef"), &cfg)
+	client := func(ja4, source string) identity.Client {
+		c := clientFor("203.0.113.60")
+		c.UserAgent, c.JA4, c.IPSource = chromeUA, ja4, source
+		return c
+	}
+	const tcp, quic = "t13d1516h2_8daaf6152771_02713d6af862", "q13d0312h3_55b375c5d22e_06cda9e17597"
+	for _, source := range []string{identity.SourceXForwardedFor, identity.SourceForwarded} {
+		page, solution := client(tcp, source), client(quic, source)
+		nonce := ch.nonce(page, 8)
+		if !ch.verify(solution, nonce, solve(nonce, 8)) {
+			t.Errorf("%s: a page over HTTP/2, and its solution over HTTP/3 is refused", source)
+		}
+		r := httptest.NewRequest(http.MethodGet, "/socket", nil)
+		r.AddCookie(ch.passCookie(solution, true))
+		if !ch.hasPass(r, page) {
+			t.Errorf("%s: the pass from HTTP/3 is not good for a WebSocket", source)
+		}
+		script := page
+		script.UserAgent = "python-requests/2.32"
+		if ch.hasPass(r, script) {
+			t.Errorf("%s: the pass is good for a script", source)
+		}
+	}
+	// A connection to Bindii itself does show what is at the other end.
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r.AddCookie(ch.passCookie(client(tcp, identity.SourceRemoteAddr), true))
+	if ch.hasPass(r, client("t13d1516h2_0123456789ab_02713d6af862", identity.SourceRemoteAddr)) {
+		t.Error("the pass is good for a client with other ciphers")
+	}
+}
+
+// Without scoring, nobody told the scenarios that Bindii had answered. The
+// parts of a page behind the challenge looked refused by the application.
+func TestChallengedVisitorWithoutScoring(t *testing.T) {
+	const ip = "203.0.113.9"
+	srv, _ := passServer(t, ip, func(c *config.Config) { c.Server.TrustedProxies = []string{"127.0.0.1"} })
+	rec := &matchRecorder{}
+	srv.Scenarios().AddSink(rec)
+	w := dialWire(t, srv.Addrs()[0].String())
+	for i := range 40 {
+		if resp, _ := w.send(fmt.Sprintf("GET /api/%c%c", 'a'+i%26, 'a'+i/26), chromeH1+"X-Forwarded-For: "+ip+"\n", ""); resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("no challenge: %d", resp.StatusCode)
+		}
+	}
+	waitFor(t, func() bool { return srv.Scenarios().Engine.Stats().Events >= 40 })
+	if m := rec.names(); len(m) > 0 {
+		t.Errorf("a visitor who was only shown the challenge matched %v", m)
 	}
 }

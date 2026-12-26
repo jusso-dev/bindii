@@ -96,6 +96,15 @@ func TestAttackersDoNotVouchForThemselves(t *testing.T) {
 			t.Errorf("%s: %v", c.name, got)
 		}
 	}
+	// Two others who ran into one error each are no outage.
+	few := &brokenAsk{t: t, now: time.Now()}
+	few.ask("198.51.100.2", "firefox", "POST", "/search", 500)
+	few.ask("192.0.2.3", "safari", "POST", "/search", 500)
+	for range 100 {
+		if few.ask("203.0.113.1", "a", "POST", "/search", 500) {
+			t.Fatal("broken, because two others had an error each")
+		}
+	}
 	// A visitor who is served is proof that the endpoint works.
 	a := &brokenAsk{t: t, now: time.Now()}
 	for i := range 300 {

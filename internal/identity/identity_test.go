@@ -467,6 +467,26 @@ func TestStackFingerprintStableAcrossRequestTypes(t *testing.T) {
 	}
 }
 
+// A proxy that forwards requests may use HTTP/2 for most of them, and has to
+// use HTTP/1.1 for a WebSocket. That is no trait of its visitors.
+func TestVersionOfTheProxyIsNobodys(t *testing.T) {
+	r := NewResolver(ResolverOptions{TrustedProxies: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}, IncludeUserAgent: true, IncludeAcceptLanguage: true},
+		nil, NewCorrelator([]byte("secret"), 24*time.Hour, 50, time.Hour, 100))
+	key := func(peer string, major int) string {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.RemoteAddr, req.ProtoMajor = peer+":1234", major
+		req.Header.Set("X-Forwarded-For", "203.0.113.9")
+		req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64; rv:146.0) Gecko/20100101 Firefox/146.0")
+		return r.Resolve(req).CorrelationKey
+	}
+	if key("10.0.0.1", 1) != key("10.0.0.1", 2) {
+		t.Error("the key of a visitor depends on how the proxy speaks to Bindii")
+	}
+	if key("203.0.113.9", 1) == key("203.0.113.9", 2) {
+		t.Error("the version of the visitor's own connection does not count")
+	}
+}
+
 // A client must not swallow what the proxy appends by leaving a quote open.
 func TestForwardedOpenQuoteCannotHideProxy(t *testing.T) {
 	trusted := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}

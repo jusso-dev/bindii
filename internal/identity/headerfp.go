@@ -95,9 +95,9 @@ var stackHeaders = map[string]bool{
 // StackFingerprint returns a header signal that stays constant for a client
 // across request types: the HTTP major version plus the relative wire order
 // of the stackHeaders it sends on the connection's captured request. Where
-// wire order is not available (HTTP/2, behind a proxy, embedded middleware), only the
-// version is used, so the key is driven by JA4, the HTTP/2 fingerprint,
-// user agent and language. It feeds the correlation key; HeaderFP remains
+// wire order is not available (HTTP/2, embedded middleware), only the version
+// is used, so the key is driven by JA4, the HTTP/2 fingerprint, user agent and
+// language. It feeds the correlation key; HeaderFP remains
 // the per-request fingerprint for logs and detectors.
 func StackFingerprint(r *http.Request, wireOrder []string) string {
 	var sb strings.Builder

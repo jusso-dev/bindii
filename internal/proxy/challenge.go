@@ -12,6 +12,7 @@ import (
 	"maps"
 	"math/bits"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -52,34 +53,74 @@ type Challenger struct {
 	now      func() time.Time
 
 	mu     sync.Mutex
-	passed map[string]int64 // binding -> when the pass ends, in seconds
+	passed map[netip.Prefix]map[string]int64 // host -> browser -> when the pass ends, in seconds
+	n      int                               // passes in it
+	swept  int64                             // when those that had ended were last removed
 }
 
-// maxPassed bounds the clients that are remembered. Others need their cookie.
-const maxPassed = 100000
+const (
+	// maxPassed bounds the clients that are remembered. When there are more,
+	// some are forgotten and need their cookie.
+	maxPassed = 100000
+	// maxPassedHost is the same for one host. Whoever has one address can
+	// claim to be any number of browsers.
+	maxPassedHost = 64
+)
 
 // remember notes that a client has a pass until exp.
 func (c *Challenger) remember(cl identity.Client, exp int64) {
+	host, browser := bound(cl)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	b := binding(cl)
-	if _, ok := c.passed[b]; !ok && len(c.passed) >= maxPassed {
-		now := c.now().Unix()
-		maps.DeleteFunc(c.passed, func(_ string, exp int64) bool { return exp < now })
-		if len(c.passed) >= maxPassed {
-			return
+	if old, ok := c.passed[host][browser]; ok {
+		c.passed[host][browser] = max(old, exp)
+		return
+	}
+	if len(c.passed[host]) >= maxPassedHost {
+		c.forgetOne(host)
+	}
+	if now := c.now().Unix(); c.n >= maxPassed && now >= c.swept+60 {
+		c.swept, c.n = now, 0
+		for h, m := range c.passed {
+			maps.DeleteFunc(m, func(_ string, exp int64) bool { return exp < now })
+			if c.n += len(m); len(m) == 0 {
+				delete(c.passed, h)
+			}
+		}
+	}
+	if c.n >= maxPassed {
+		for h := range c.passed { // any, as the order is random
+			c.forgetOne(h)
+			break
 		}
 	}
 	if c.passed == nil {
-		c.passed = map[string]int64{}
+		c.passed = map[netip.Prefix]map[string]int64{}
 	}
-	c.passed[b] = max(c.passed[b], exp)
+	if c.passed[host] == nil {
+		c.passed[host] = map[string]int64{}
+	}
+	c.passed[host][browser] = exp
+	c.n++
+}
+
+// forgetOne forgets one browser of a host.
+func (c *Challenger) forgetOne(host netip.Prefix) {
+	for b := range c.passed[host] {
+		delete(c.passed[host], b)
+		c.n--
+		break
+	}
+	if len(c.passed[host]) == 0 {
+		delete(c.passed, host)
+	}
 }
 
 func (c *Challenger) remembered(cl identity.Client) bool {
+	host, browser := bound(cl)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	exp, ok := c.passed[binding(cl)]
+	exp, ok := c.passed[host][browser]
 	return ok && c.now().Unix() <= exp
 }
 
@@ -103,17 +144,24 @@ func (c *Challenger) Apply(cfg *config.Config) {
 	c.settings.Store(&challengeSettings{difficulty: cfg.Challenge.Difficulty, pass: cfg.Challenge.PassDuration.D(), cookie: cfg.Challenge.CookieName})
 }
 
-// binding ties nonces and passes to the client, by what is the same on all its
-// connections: the address, or an IPv6 host's /64, and the ciphers it offers
-// or, without TLS, the kind of browser. The correlation key will not do. A
-// browser opens a WebSocket on a connection without HTTP/2, which gives it
-// another JA4 and so another key.
-func binding(cl identity.Client) string {
-	browser := identity.NormaliseUserAgent(cl.UserAgent)
-	if a, b, ok := strings.Cut(cl.JA4, "_"); ok && a != "" { // extensions follow, which depend on the protocols offered
+// bound returns what ties nonces and passes to the client. It is the same on
+// all its connections: the address, or an IPv6 host's /64, and the ciphers it
+// offers or, without TLS, the kind of browser. The correlation key will not do.
+// A browser opens a WebSocket on a connection without HTTP/2, which gives it
+// another JA4 and so another key. Nor will the ciphers in a JA4 that a load
+// balancer sends: it may speak HTTP/3 too, for which browsers offer others.
+func bound(cl identity.Client) (host netip.Prefix, browser string) {
+	browser = identity.NormaliseUserAgent(cl.UserAgent)
+	forwarded := cl.IPSource == identity.SourceXForwardedFor || cl.IPSource == identity.SourceForwarded
+	if a, b, ok := strings.Cut(cl.JA4, "_"); ok && a != "" && !forwarded { // extensions follow, which depend on the protocols offered
 		browser, _, _ = strings.Cut(b, "_")
 	}
-	return identity.HostNet(cl.IP).String() + "|" + browser
+	return identity.HostNet(cl.IP), browser
+}
+
+func binding(cl identity.Client) string {
+	host, browser := bound(cl)
+	return host.String() + "|" + browser
 }
 
 // boundTo reports whether sig is a MAC of parts for the client.

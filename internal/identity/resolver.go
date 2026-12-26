@@ -102,7 +102,10 @@ func (r *Resolver) Resolve(req *http.Request) Client {
 		}
 	}
 	c.HeaderFP = HeaderFingerprint(req, wireOrder)
-	stackFP := StackFingerprint(req, wireOrder)
+	stackFP := ""
+	if own { // the HTTP version is that of the connection, too
+		stackFP = StackFingerprint(req, wireOrder)
+	}
 	c.UserAgent = truncate(req.Header.Get("User-Agent"), MaxUserAgent)
 
 	if r.enricher != nil {
