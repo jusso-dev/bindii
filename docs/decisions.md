@@ -69,6 +69,8 @@ In the proxy and the embeddable middleware, the decision lookup runs as the firs
 - **tarpit:** the adaptive tarpit (see [deception.md](deception.md)).
 - **block:** `403` with a generic body (or the uniform response when `responses.generic_errors` is on).
 
+What a client has open when the decision comes, a WebSocket or an event stream, ends within about a second if it is blocked or sent to the tarpit. A challenge does not end it.
+
 ### The challenge
 
 ```yaml

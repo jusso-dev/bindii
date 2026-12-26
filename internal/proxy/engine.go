@@ -149,6 +149,7 @@ type Engine struct {
 	responders sync.Map // ActionKind -> Responder
 	breaker    *breaker
 	broken     brokenRequests
+	streams    streams
 	known      *knownEndpoints
 	limiter    *logging.ErrorLimiter
 	now        func() time.Time
@@ -419,12 +420,16 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request, next http.Handler
 		rw.client = r.Context()
 	}
 	rc.writer = rw
+	rw.streams, rw.rc = &e.streams, rc
 
 	// Observers see every request, also when the handler panics: the reverse
 	// proxy does when a client goes away during the response, and a client
 	// could otherwise probe without leaving a trace.
 	completed := false
 	defer func() {
+		if rw.stream != nil {
+			e.streams.remove(rw.stream)
+		}
 		rc.writer = nil
 		if rc.body != nil {
 			rc.body.finish()

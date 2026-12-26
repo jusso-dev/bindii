@@ -28,6 +28,18 @@ type respWriter struct {
 	// informational responses. Bindii asks the application in HTTP/1.1, so
 	// there can be some.
 	http10 bool
+	// streams, if set, are told of a response that goes on for as long as it
+	// likes, which is stream then.
+	streams *streams
+	rc      *RequestContext
+	stream  *stream
+}
+
+// lasts notes that the response is one of the streams, and how to end it.
+func (rw *respWriter) lasts(end func()) {
+	if rw.streams != nil && rw.stream == nil && rw.rc.FromApp {
+		rw.stream = rw.streams.add(rw.rc, end)
+	}
 }
 
 // begin notes that the response begins, with this status unless one is set.
@@ -41,6 +53,9 @@ func (rw *respWriter) begin(status int) {
 	rw.wroteHeader = true
 	if rw.status == 0 {
 		rw.status = status
+	}
+	if isStream(rw.w.Header().Get("Content-Type")) {
+		rw.lasts(func() { cutOff(rw.w) })
 	}
 }
 
@@ -100,6 +115,7 @@ func (rw *respWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	c, brw, err := http.NewResponseController(rw.w).Hijack()
 	if err == nil {
 		rw.hijacked = true
+		rw.lasts(func() { hangUp(c) })
 		if rw.status == 0 {
 			rw.status = http.StatusSwitchingProtocols
 		}

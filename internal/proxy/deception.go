@@ -39,6 +39,7 @@ type DeceptionService struct {
 	decoyCfg    []*deception.Decoy
 	probeOn     bool
 	known       *knownEndpoints // is told what the upstreams have
+	streams     *streams        // that are open
 	upstreams   string          // the upstreams probed and clear are for (see upstreamsOf)
 	probe       int             // the latest probe; results of earlier ones are dropped
 	cfg         *config.Config
@@ -126,7 +127,7 @@ func NewDeceptionService(cfg *config.Config, pipeline *Engine, scen *ScenarioSer
 	}
 	store := NewMemoryDecisions(cfg.DecisionAPI.MaxDecisions)
 	d := &DeceptionService{Svc: svc, log: log.With("component", "deception"),
-		probed: map[string]string{}, clear: map[string]bool{}, decoyCfg: decoys, probeOn: probeOn, known: pipeline.known, upstreams: upstreamsOf(cfg),
+		probed: map[string]string{}, clear: map[string]bool{}, decoyCfg: decoys, probeOn: probeOn, known: pipeline.known, streams: &pipeline.streams, upstreams: upstreamsOf(cfg),
 		cfg: cfg, watch: map[string]*decoyWatch{}, recheckEvery: recheckEvery}
 	d.store.Store(store)
 	d.rebuild()
@@ -174,7 +175,8 @@ func (d *DeceptionService) DecisionStore() *decision.Store { return d.store.Load
 // Decisions returns the decision backend.
 func (d *DeceptionService) Decisions() DecisionBackend { return d.store.Load() }
 
-// sweep removes expired decisions every second.
+// sweep removes expired decisions every second, and ends the open streams of
+// clients that are held.
 func (d *DeceptionService) sweep(ctx context.Context) {
 	t := time.NewTicker(time.Second)
 	defer t.Stop()
@@ -182,8 +184,9 @@ func (d *DeceptionService) sweep(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-t.C:
+		case now := <-t.C:
 			d.store.Load().Store.Sweep()
+			d.endStreams(now)
 		}
 	}
 }
