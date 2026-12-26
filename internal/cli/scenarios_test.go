@@ -37,6 +37,56 @@ func TestScenariosValidate(t *testing.T) {
 	}
 }
 
+// A directory is validated as the daemon loads it. A link to one, and one
+// that cannot be read, had "0 errors".
+func TestScenariosValidateDirectories(t *testing.T) {
+	base := t.TempDir()
+	dir := filepath.Join(base, "scenarios")
+	if err := os.Mkdir(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"a.yaml", "b.yaml"} {
+		if err := os.WriteFile(filepath.Join(dir, f), []byte("name: local/x\ntype: trigger\nversion: 1\nfilter: 'evt.Decoy'\ndecision: {action: log}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(what, path, want string) {
+		t.Helper()
+		if code, out, errOut := run("scenarios", "validate", path); code != ExitValidation || !strings.Contains(errOut, want) {
+			t.Errorf("%s: exit %d, output %q, errors %q", what, code, out, errOut)
+		}
+	}
+	check("two of one name", dir, "b.yaml")
+	if err := os.WriteFile(filepath.Join(dir, "b.yaml"), []byte("name: broken\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "link")
+	if err := os.Symlink("scenarios", link); err == nil {
+		check("a link", link, "b.yaml:1: name")
+	}
+	locked := filepath.Join(base, "locked")
+	if err := os.Mkdir(locked, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadDir(locked); err != nil { // not for root, or on Windows
+		check("a directory that cannot be read", locked, "locked")
+	}
+}
+
+// A name in the settings that no scenario has is a typing error, and the
+// scenario that was meant goes on.
+func TestScenariosUnknownNames(t *testing.T) {
+	cfg := filepath.Join(t.TempDir(), "bindii.yaml")
+	if err := os.WriteFile(cfg, []byte("scenarios:\n  disabled: [bindii/decoy-hti]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, sub := range []string{"validate", "list"} {
+		if code, out, errOut := run("--config", cfg, "scenarios", sub); code != 0 || !strings.Contains(errOut, `warning: scenarios.disabled has "bindii/decoy-hti"`) {
+			t.Errorf("%s: exit %d, output %q, errors %q", sub, code, out, errOut)
+		}
+	}
+}
+
 // Expected match counts for the recorded replay fixtures. Update these
 // deliberately when tuning scenarios.
 var replayExpect = map[string]map[string]int{

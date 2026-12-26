@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -154,6 +155,11 @@ func (s *ScenarioService) apply(rep scenario.LoadReport) {
 	}
 	for _, f := range rep.Kept {
 		s.log.Warn("scenario file failed to reload; keeping last good version", "file", f)
+	}
+	for _, w := range rep.Warnings {
+		if !slices.Contains(s.Report().Warnings, w) { // said once, not at each change of a file
+			s.log.Warn(w)
+		}
 	}
 	s.Engine.SetScenarios(rep.Loaded)
 	s.mu.Lock()

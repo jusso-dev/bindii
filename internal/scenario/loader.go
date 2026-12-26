@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -60,6 +61,7 @@ type LoadReport struct {
 	Errors   Errors
 	Replaced []string // names whose earlier definition was superseded
 	Kept     []string // files that failed and kept their last good version
+	Warnings []string // settings for scenarios that do not exist
 }
 
 // Loader loads scenarios from directories with precedence and keeps the
@@ -189,6 +191,7 @@ func (l *Loader) Load() LoadReport {
 		names = append(names, n)
 	}
 	sort.Strings(names)
+	known := map[string]bool{}
 	for _, n := range names {
 		s := byName[n]
 		// Overrides and disables apply to staged copies too (matched by
@@ -197,6 +200,7 @@ func (l *Loader) Load() LoadReport {
 		if s.suffix != "" {
 			base = strings.TrimSuffix(n, s.suffix)
 		}
+		known[base] = true
 		ov, hasOv := l.opts.Overrides[base]
 		localAction := hasOv && ov.Decision != nil && ov.Decision.Action != ""
 		if s.Origin == "feed" && l.opts.MaxFeedAction != "" && actionRank[s.action] > actionRank[l.opts.MaxFeedAction] && !localAction {
@@ -228,6 +232,15 @@ func (l *Loader) Load() LoadReport {
 		}
 		rep.Loaded = append(rep.Loaded, s)
 	}
+	unknown := func(setting string, names []string) {
+		for _, n := range names {
+			if !known[n] {
+				rep.Warnings = append(rep.Warnings, fmt.Sprintf("%s has %q, but no scenario of that name is loaded, so it changes nothing", setting, n))
+			}
+		}
+	}
+	unknown("scenarios.disabled", l.opts.Disabled)
+	unknown("scenarios.overrides", slices.Sorted(maps.Keys(l.opts.Overrides)))
 	return rep
 }
 
@@ -302,11 +315,26 @@ func (l *Loader) place(byName map[string]*Scenario, s *Scenario, origin string, 
 		// higher version; local always replaces bundled.
 		localOverBundled := s.Origin == "local" && cur.Origin == "bundled"
 		if s.Version <= cur.Version && !localOverBundled {
+			if s.Version == cur.Version && s.Origin == "local" && !sameFile(s.Source, cur.Source) {
+				rep.Errors = append(rep.Errors, FieldError{File: s.Source, Field: "name",
+					Msg: fmt.Sprintf("%s version %d is not loaded, because %s has it too: rename it, or raise the version of the one that counts", s.Name, s.Version, cur.Source)})
+			}
 			return
 		}
 		rep.Replaced = append(rep.Replaced, s.Name)
 	}
 	byName[s.Name] = s
+}
+
+// sameFile reports whether two paths, of which one may be a link, lead to
+// one file.
+func sameFile(a, b string) bool {
+	if a == b {
+		return true
+	}
+	x, xerr := os.Stat(a)
+	y, yerr := os.Stat(b)
+	return xerr == nil && yerr == nil && os.SameFile(x, y)
 }
 
 func underAny(path string, dirs []string) bool {

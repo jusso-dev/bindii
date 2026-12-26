@@ -190,7 +190,7 @@ scenarios:
   max_keys: 10000
 ```
 
-- Load order is bundled, then local, then feeds. A later source with the same `name` replaces an earlier one only with a strictly higher `version` (a local scenario always replaces a bundled one of the same name). Feeds never replace a local scenario, and the `bindii/` namespace is reserved for bundled and local scenarios, so a feed cannot replace or weaken the starter ruleset. Local overrides and `disabled` always win.
+- Load order is bundled, then local, then feeds. A later source with the same `name` replaces an earlier one only with a strictly higher `version` (a local scenario always replaces a bundled one of the same name). Feeds never replace a local scenario, and the `bindii/` namespace is reserved for bundled and local scenarios, so a feed cannot replace or weaken the starter ruleset. Local overrides and `disabled` always win. If two local files have the same `name` and `version`, the first counts and the other is reported as an error. A name under `disabled` or `overrides` that no loaded scenario has is a warning in the log and from `bindii scenarios list` and `validate`.
 - `trigger`, `leaky` and `counter` scenarios must have a filter, so a scenario cannot match every request by omission.
 - Each origin (bundled, local, feed) can install at most 500 scenarios.
 - If a source directory is briefly missing (an atomic feed swap) or a subdirectory cannot be read, the scenarios loaded from it keep their last good versions and the problem is reported, rather than being unloaded.
@@ -202,7 +202,7 @@ scenarios:
 
 ```sh
 bindii scenarios list [--json]                 # name, type, source, version, enabled, decision
-bindii scenarios validate [paths...]           # errors with file, line and field; exit code 2 on errors
+bindii scenarios validate [paths...]           # files, or directories as the daemon loads them: errors with file, line and field; exit code 2 on errors
 bindii scenarios test <scenario|all> <events.jsonl> [--file scenario.yaml]
 ```
 

@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
-	"path/filepath"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -81,6 +80,9 @@ func newScenariosListCmd(g *globalOptions) *cobra.Command {
 			for _, e := range rep.Errors {
 				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "error:", e.Error())
 			}
+			for _, w := range rep.Warnings {
+				g.warn(w)
+			}
 			out := cmd.OutOrStdout()
 			if g.wantJSON(asJSON) {
 				type row struct {
@@ -131,6 +133,9 @@ the scenarios the configuration loads (bundled, local and feed scenarios).`,
 					return &ExitError{Code: ExitValidation, Err: err}
 				}
 				rep := scenario.NewLoader(proxy.LoaderOptionsFromConfig(cfg, slog.New(slog.DiscardHandler))).Load()
+				for _, w := range rep.Warnings {
+					g.warn(w)
+				}
 				msgs := []string{}
 				for _, e := range rep.Errors {
 					msgs = append(msgs, e.Error())
@@ -148,36 +153,33 @@ the scenarios the configuration loads (bundled, local and feed scenarios).`,
 				}
 				return nil
 			}
-			var files []string
+			good := 0
+			msgs := []string{}
+			add := func(list []*scenario.Scenario, errs scenario.Errors) {
+				good += len(list)
+				for _, e := range errs {
+					msgs = append(msgs, e.Error())
+				}
+			}
 			for _, a := range args {
 				st, err := os.Stat(a)
 				if err != nil {
 					return &ExitError{Code: ExitValidation, Err: err}
 				}
-				if !st.IsDir() {
-					files = append(files, a)
+				if st.IsDir() {
+					// As the daemon loads it: which files count, what links lead
+					// to, and what is there twice.
+					rep := scenario.NewLoader(scenario.LoaderOptions{Sources: []scenario.Source{{Dir: a, Origin: "local"}},
+						Log: slog.New(slog.DiscardHandler)}).Load()
+					add(rep.Loaded, rep.Errors)
 					continue
 				}
-				_ = filepath.WalkDir(a, func(p string, d os.DirEntry, err error) error {
-					if err == nil && !d.IsDir() && (strings.HasSuffix(p, ".yaml") || strings.HasSuffix(p, ".yml")) {
-						files = append(files, p)
-					}
-					return nil
-				})
-			}
-			good := 0
-			msgs := []string{}
-			for _, f := range files {
-				data, err := os.ReadFile(f) // #nosec G304 -- operator supplied path
+				data, err := os.ReadFile(a) // #nosec G304 -- operator supplied path
 				if err != nil {
-					msgs = append(msgs, fmt.Sprintf("%s: %v", f, err))
+					msgs = append(msgs, fmt.Sprintf("%s: %v", a, err))
 					continue
 				}
-				list, errs := scenario.ParseFile(f, data)
-				for _, e := range errs {
-					msgs = append(msgs, e.Error())
-				}
-				good += len(list)
+				add(scenario.ParseFile(a, data))
 			}
 			bad := len(msgs)
 			if g.wantJSON(false) {

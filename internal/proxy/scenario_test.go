@@ -1,11 +1,14 @@
 package proxy
 
 import (
+	"bytes"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -95,4 +98,21 @@ func TestScenariosRunWithScoringDisabled(t *testing.T) {
 	}
 	_ = resp.Body.Close()
 	waitFor(t, func() bool { return rec.names()["bindii/secret-file-recon"] == 1 })
+}
+
+// Settings for a scenario that does not exist are in the log once, not at
+// each change of a file.
+func TestUnknownScenarioNamesAreLoggedOnce(t *testing.T) {
+	var logged bytes.Buffer
+	s := &ScenarioService{Engine: scenario.NewEngine(scenario.EngineOptions{}), log: slog.New(slog.NewTextHandler(&logged, nil))}
+	l := scenario.NewLoader(scenario.LoaderOptions{Disabled: []string{"bindii/typo"}, Log: quietLog()})
+	s.apply(l.Load())
+	s.apply(l.Load())
+	l.SetOptions(scenario.LoaderOptions{Disabled: []string{"bindii/typo", "bindii/other"}})
+	s.apply(l.Load())
+	for name, want := range map[string]int{"bindii/typo": 1, "bindii/other": 1} {
+		if n := strings.Count(logged.String(), name); n != want {
+			t.Errorf("%s: %d lines, want %d:\n%s", name, n, want, logged.String())
+		}
+	}
 }
