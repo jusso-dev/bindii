@@ -28,6 +28,8 @@ Nothing has to be converted. The new version reads the state directory of v0.1.0
 - **An IPv6 host is one client** with all addresses of its /64, for scenarios, scores and the canary. A decision is for the /64 (scope `cidr`) once the host has used more than one address of it.
 - **What other sites make a browser send** does not hold the visitor any more, nor does a picture that somebody has put on a page of your site ([Decisions](decisions.md)).
 - **Open WebSockets and event streams end** when their client is blocked or sent to the tarpit.
+- **Build tools** may ask a private repository for packages that it does not have, as pip, Composer, Go, Maven, Gradle and NuGet do with every package. The paths of these repositories no longer need to be on the allowlist for that ([Operator guide](operator-guide.md#tuning-scenarios-and-thresholds)).
+- **Connections do not last for ever.** A response that its client does not read ends after a minute, or after ten if there are only a few, and beyond `server.max_connections` those that wait for a request are closed ([Proxy](proxy.md#timeouts)).
 - **The automatic rollback** counts a client with ten requests at most in a window, so that one attacker cannot switch protection off. An address that connects directly from an internal network counts in full ([Rollout](rollout.md#automatic-rollback)).
 - **Outages, broken pages and expired sessions** hold nobody by themselves, and neither do the usual clients of container registries, WebDAV, S3, Git, package managers, MCP servers and language models. [Scenarios](scenarios.md) lists what can still go wrong for each scenario.
 
