@@ -261,6 +261,8 @@ type source struct {
 	net       netip.Prefix // its addresses: an IPv6 host may use another each time
 	addr      netip.Addr   // the latest of them
 	n         int          // the weight of the events that counted, within the horizon of one another
+	burst     int          // of n, what came together with the last that had its full weight
+	excess    int          // of n, what came together beyond the weight of one event
 	at, fired int64        // when the last of them was, and when it was last in a match
 }
 
@@ -269,7 +271,10 @@ type source struct {
 // password while someone with the same browser guesses them has one.
 const minPart = 3
 
-func (s *Scenario) minPart() int {
+func (s *Scenario) minPart() int { return min(s.needs(), minPart) }
+
+// needs is how many events the scenario takes to match.
+func (s *Scenario) needs() int {
 	n := 1
 	switch s.Type {
 	case TypeLeaky:
@@ -282,7 +287,15 @@ func (s *Scenario) minPart() int {
 			n += st.Count
 		}
 	}
-	return min(n, minPart)
+	return n
+}
+
+// part reports whether the host has more than next to no part in what is
+// counted. All that comes at once adds no more than one event does, or a
+// visitor would have a part in what others do by loading a page whose session
+// has expired. Whoever passes the threshold alone has one in any case.
+func (x source) part(s *Scenario) bool {
+	return x.n-x.excess >= s.minPart()*weightFull || x.n >= s.needs()*weightFull
 }
 
 // maxSources bounds the hosts remembered for a group. It is more than a
@@ -303,9 +316,18 @@ func (g *group) took(s *Scenario, a netip.Addr, now time.Time, weight int) {
 		return
 	}
 	x := source{net: identity.HostNet(a), addr: a.Unmap(), n: weight, at: now.UnixNano()}
+	if weight < weightFull {
+		x.burst = weight
+	}
 	if i := g.source(x.net); i >= 0 {
 		if y := g.from[i]; x.at-y.at <= int64(s.horizon()) {
 			x.n += y.n
+			x.excess = y.excess
+			if x.burst > 0 {
+				if x.burst += y.burst; x.burst > weightFull {
+					x.excess += weight
+				}
+			}
 			x.at = max(x.at, y.at)
 		}
 		x.fired = g.from[i].fired
@@ -354,7 +376,7 @@ func (g *group) goesOn(s *Scenario, a netip.Addr, now time.Time) bool {
 		return false
 	}
 	i := g.source(identity.HostNet(a))
-	return i >= 0 && g.from[i].at == now.UnixNano() && g.from[i].n >= s.minPart()*weightFull &&
+	return i >= 0 && g.from[i].at == now.UnixNano() && g.from[i].part(s) &&
 		g.from[i].fired <= now.Add(-time.Duration(s.ReentryGuard)).UnixNano()
 }
 
@@ -368,7 +390,7 @@ func (g *group) sources(s *Scenario, now time.Time) (took, from []netip.Addr, un
 			continue
 		}
 		took = append(took, x.addr)
-		if x.n >= s.minPart()*weightFull {
+		if x.part(s) {
 			from = append(from, x.addr)
 			unguarded = unguarded || x.fired <= guard
 		}

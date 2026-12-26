@@ -249,3 +249,56 @@ func TestOthersIsValidated(t *testing.T) {
 		}
 	}
 }
+
+// A visitor with the browser of an attacker loads a page whose session has
+// expired: many requests at once, all refused. That is one thing that the
+// visitor did, however many parts the page has.
+func TestOnePageLoadIsNoPart(t *testing.T) {
+	e := engineWith(t, mustParse(t, `
+name: t/burst
+type: counter
+version: 1
+filter: "evt.Status == 403"
+groupby: evt.Client.CorrelationKey
+distinct: evt.Path
+burst: 1s
+window: 1m
+threshold: 15
+decision: {action: tarpit, duration: 30m, scope: correlation, others: challenge}
+reentry_guard: 5m
+`))
+	send := func(end string, at, took time.Duration, path string) (from []string) {
+		x := ev("192.0.2."+end, at, path, 403)
+		x.Client.CorrelationKey, x.Took = "same", took
+		for _, m := range e.Process(x, 0) {
+			for _, a := range m.From {
+				from = append(from, a.String())
+			}
+		}
+		return from
+	}
+	name := func(c string, i int) string { return "/" + c + "/" + string(rune('a'+i%26)) + string(rune('a'+i/26)) }
+	held := map[string]bool{}
+	for i := range 60 {
+		for _, a := range send("9", time.Duration(i)*time.Millisecond, 500*time.Millisecond, name("page", i)) {
+			held[a] = true
+		}
+	}
+	for i := range 20 { // one after the other
+		for _, a := range send("1", 2*time.Second+time.Duration(i)*time.Second, 50*time.Millisecond, name("guess", i)) {
+			held[a] = true
+		}
+	}
+	if !held["192.0.2.1"] || held["192.0.2.9"] {
+		t.Errorf("held as attackers: %v", held)
+	}
+	// Whoever does it again and again has a part.
+	for i := range 200 {
+		for _, a := range send("5", 10*time.Second+time.Duration(i/20)*2*time.Second+time.Duration(i%20)*time.Millisecond, 500*time.Millisecond, name("batch", i)) {
+			held[a] = true
+		}
+	}
+	if !held["192.0.2.5"] {
+		t.Error("ten batches of twenty are no part")
+	}
+}
