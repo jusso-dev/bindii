@@ -61,7 +61,7 @@ Configuration is strict YAML. Unknown keys are errors. Any key can be overridden
 
 The initial roadmap ([issues #1 to #14](https://github.com/jusso-dev/bindii/issues?q=is%3Aissue+is%3Aclosed)) is complete. The first release is [v0.1.0](https://github.com/jusso-dev/bindii/releases/tag/v0.1.0).
 
-Documentation: [architecture](docs/architecture.md), [operator guide](docs/operator-guide.md), [configuration](docs/configuration.md), [threat model](docs/threat-model.md), [benchmarks](docs/benchmarks.md).
+Documentation: [architecture](docs/architecture.md), [operator guide](docs/operator-guide.md), [configuration](docs/configuration.md), [upgrading](docs/upgrading.md), [threat model](docs/threat-model.md), [benchmarks](docs/benchmarks.md).
 
 ## Repository layout
 

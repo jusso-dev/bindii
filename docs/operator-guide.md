@@ -251,7 +251,7 @@ If a release fails after its images are pushed (a later attestation, scan or ver
 
 ## Upgrades and backups
 
-**Upgrades.** Read the release notes and verify the release ([verify.md](verify.md)).
+**Upgrades.** Read the release notes and what changes for you ([upgrading.md](upgrading.md)), and verify the release ([verify.md](verify.md)).
 
 - **Packages:** install the new package. The service restarts onto it if it was running, and the configuration is kept.
 - **Containers:** pull the new tag (or better, its digest) and recreate.

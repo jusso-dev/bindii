@@ -1,0 +1,51 @@
+# Upgrading
+
+What an operator has to do or will notice. Everything else is in the pages that this one links to.
+
+## From v0.1.0
+
+Nothing has to be converted. The new version reads the state directory of v0.1.0, and v0.1.0 can go on with that of the new version: it skips the decisions it does not know and leaves them there.
+
+### Before you upgrade
+
+- **Watch the new version in shadow or canary mode first**, as at the first installation. It detects more than v0.1.0, and holds fewer people for what others did. [Rollout](rollout.md) says how.
+- **Several replicas with Helm:** the chart refuses more than one replica with a shared volume, and in canary and enforce mode without a common secret, because visitors would have to pass a challenge again at each pod. The chart's README has the commands ([Several replicas](../deploy/helm/bindii/README.md#several-replicas)).
+- **Settings that did nothing are errors or warnings now.** Run `bindii config validate` with the new binary before you restart. It also warns about settings that switch protection off for everyone, such as `0.0.0.0/0` in `server.trusted_proxies`. The bouncers refuse arguments that they would have ignored.
+- **Feeds** may not list internal networks (`192.168.0.0/16`, for example) any more. `bindii feeds list` shows a feed that is refused for that.
+- **A site that used to run WordPress:** a visitor with an old bookmark for `/wp-login.php` hits a decoy. Leave that decoy out ([Deception](deception.md)).
+- **Docker:** give the container more than the 10 seconds it has by default to stop (`stop_grace_period: 35s` in the Compose example).
+
+### Once, after the upgrade
+
+- Fingerprints (correlation keys) are made differently behind a proxy that ends TLS. Decisions that were made on a fingerprint before the upgrade do not find their client any more; those on addresses do.
+- Visitors who have passed a challenge may have to pass it again.
+- With `rollout.canary_key: ip`, visitors with IPv6 are selected anew for the canary, by their /64.
+
+### What is decided differently
+
+- **Three more scenarios.** `credential-guessing` answers sixty different wrong passwords from one address in ten minutes with a challenge. `object-enumeration` and `api-key-guessing` only log, because ordinary programs do the same: set `action: challenge` if yours do not ([Scenarios](scenarios.md)).
+- **A fingerprint is not a person.** A decision for what a fingerprint did holds it at the addresses that took part (scope `client`). Others who have the same browser are asked to pass a challenge at most, and are left alone if they are known to visit. `scenarios.overrides.<name>.decision.others: tarpit` brings back the old behaviour.
+- **An IPv6 host is one client** with all addresses of its /64, for scenarios, scores and the canary. A decision is for the /64 (scope `cidr`) once the host has used more than one address of it.
+- **What other sites make a browser send** does not hold the visitor any more, nor does a picture that somebody has put on a page of your site ([Decisions](decisions.md)).
+- **Open WebSockets and event streams end** when their client is blocked or sent to the tarpit.
+- **The automatic rollback** counts a client with ten requests at most in a window, so that one attacker cannot switch protection off. An address that connects directly from an internal network counts in full ([Rollout](rollout.md#automatic-rollback)).
+- **Outages, broken pages and expired sessions** hold nobody by themselves, and neither do the usual clients of container registries, WebDAV, S3, Git, package managers, MCP servers and language models. [Scenarios](scenarios.md) lists what can still go wrong for each scenario.
+
+If you raised thresholds or switched scenarios off because of false positives, it is worth trying the defaults again in shadow mode.
+
+### New settings
+
+| Key | What for |
+| --- | --- |
+| `upstream.preserve_host`, also per route | The application gets the visitor's `Host` header instead of its own address. Off by default, on in the configuration of new `.deb` and `.rpm` installations. Set it if the application builds links or redirects from `Host` ([Proxy](proxy.md)) |
+| `server.shutdown_delay` | Goes on serving for a moment after `SIGTERM`, until the load balancer in front has noticed |
+| `server.idle_timeout` | Has to be longer than that of a load balancer in front |
+| `scenarios.overrides.<name>.decision.others` | See above |
+
+Your own scenarios can use `burst`, `cleared_by`, `spread` and `decision.others`, and new fields such as `evt.Rejected`, `evt.PayloadSimilar`, `evt.OftenRejected`, `evt.Outage` and `evt.Guess` ([Scenarios](scenarios.md)). A scenario that counts errors with `evt.Status >= 400` works as before; with `evt.Rejected` it leaves alone what says nothing about the client.
+
+### For programs that read Bindii's data
+
+- Decisions have a new scope, `client`. Its value is an address or an IPv6 /64, `|`, and a correlation key, `embedded` or `pictures`. Only Bindii itself can enforce it: a bouncer of your own has to skip it.
+- The status in the Admin API has `inspection`, `canary_reuse` and `warnings` as well, and a list of decisions that is cut off says so with `more` ([Admin](admin.md)).
+- Automatic decisions with scope `cidr` for a /64 come from scenarios as well now, not only from feeds.
