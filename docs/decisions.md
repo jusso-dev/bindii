@@ -87,6 +87,14 @@ The challenge page is served with status 403 and is fully self-contained: no thi
 
 A valid pass lets the client through challenge decisions for `pass_duration`. Tarpit and block decisions still apply: when a client with a pass matches both a challenge and a block, the block is enforced.
 
+**What it does not stop:** the challenge tells scripts from browsers, not people from machines. An agent that drives a real browser passes it like a person, and a script that is written for it computes the answer in a moment. Either can go on for `pass_duration` with what is only challenged. Four of the bundled scenarios ask for no more, because ordinary people and programs can match them as well: `agentic-rapid-enumeration`, `agentic-error-feedback-chase`, `credential-guessing` and `mcp-endpoint-recon`. If your site has no large networks among its visitors, hold their matches in the tarpit instead:
+
+```yaml
+scenarios:
+  overrides:
+    bindii/credential-guessing: { decision: { action: tarpit } }
+```
+
 A decision can also come while someone is using a page. The scripts of that page then get the challenge for the data they ask for, and cannot solve it: the page has to be loaded again. So that they can tell, the response has the header `Bindii-Challenge: required`. An application that loads its data with scripts should look for it, once in the place where it handles errors:
 
 ```js
