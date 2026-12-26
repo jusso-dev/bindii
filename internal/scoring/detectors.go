@@ -119,7 +119,8 @@ func Enumeration(s *Summary, _ *Event) (float64, string) {
 	}
 	score := math.Max(math.Max(paths, qkeys), math.Max(walk, nf))
 	// Whoever puts a file there for every few that it asks for is copying them.
-	score *= 1 - ramp(float64(s.ShortCreated)/float64(max(s.ShortRequests, 1)), 0, 0.25)
+	// Saving the same thing again and again is no copying.
+	score *= 1 - ramp(float64(s.DistinctMade)/float64(max(s.ShortRequests, 1)), 0, 0.25)
 	if score == 0 {
 		return 0, ""
 	}

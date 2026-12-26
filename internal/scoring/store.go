@@ -73,7 +73,6 @@ type Bucket struct {
 	NotFound uint32
 	Rejected uint32 // see Event.Rejected
 	Decoy    uint32
-	Created  uint32 // see Event.Created
 }
 
 // recent is a compact record of a recent request for sequence detectors.
@@ -258,6 +257,7 @@ type Window struct {
 	uas       distinctWindow
 	estUAs    distinctWindow // user agents seen with established sessions
 	notFound  distinctWindow // distinct paths that returned 404
+	made      distinctWindow // see Event.Created
 
 	gaps    [gapRing]int64 // inter-arrival nanos
 	gapAt   [gapRing]int64 // when each gap ended
@@ -286,7 +286,6 @@ type Summary struct {
 	ShortNotFound  int
 	ShortRejected  int
 	ShortDecoy     int
-	ShortCreated   int
 	LongRequests   int // last 30 min
 	LongErrors     int
 	DistinctPaths  int
@@ -298,6 +297,7 @@ type Summary struct {
 	DistinctUAs    int
 	DistinctEstUAs int // user agents seen with established sessions
 	Distinct404    int
+	DistinctMade   int // paths where something was created, see Event.Created
 	RetryLoops     float64
 	MovedOn        float64
 	EncodingShifts float64
@@ -396,9 +396,6 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, several bool) 
 		if ev.Decoy {
 			b.Decoy++
 		}
-		if ev.Created() {
-			b.Created++
-		}
 	}
 
 	gen := shortGen(now)
@@ -436,6 +433,9 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, several bool) 
 		if ev.SessionEstablished {
 			w.estUAs.add(ua, gen)
 		}
+	}
+	if ev.Created() {
+		w.made.add(maphash.String(seed, ev.Path), gen)
 	}
 	if ev.Status == 404 {
 		w.notFound.add(ph, gen)
@@ -533,7 +533,6 @@ func (w *Window) summary(k Key, now int64) Summary {
 			s.ShortNotFound += int(b.NotFound)
 			s.ShortRejected += int(b.Rejected)
 			s.ShortDecoy += int(b.Decoy)
-			s.ShortCreated += int(b.Created)
 		}
 	}
 	mn := now / int64(time.Minute)
@@ -554,6 +553,7 @@ func (w *Window) summary(k Key, now int64) Summary {
 	s.DistinctUAs = w.uas.count(gen)
 	s.DistinctEstUAs = w.estUAs.count(gen)
 	s.Distinct404 = w.notFound.count(gen)
+	s.DistinctMade = w.made.count(gen)
 
 	f := 1.0
 	if w.lastDecay != 0 && now > w.lastDecay {

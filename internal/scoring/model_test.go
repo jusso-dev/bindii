@@ -113,7 +113,6 @@ func (w *plainWindow) check(s *Summary, now int64) string {
 	same("ShortNotFound", s.ShortNotFound, count(time.Second, 60, status(404, 404)))
 	same("ShortRejected", s.ShortRejected, count(time.Second, 60, rejected))
 	same("ShortDecoy", s.ShortDecoy, count(time.Second, 60, func(ev *Event) bool { return ev.Decoy }))
-	same("ShortCreated", s.ShortCreated, count(time.Second, 60, func(ev *Event) bool { return ev.Method == "PUT" && ev.Status == 200 && !ev.ByBindii }))
 	same("LongRequests", s.LongRequests, count(time.Minute, 30, status(0, 999)))
 	same("LongErrors", s.LongErrors, count(time.Minute, 30, status(400, 999)))
 
@@ -126,6 +125,12 @@ func (w *plainWindow) check(s *Summary, now int64) string {
 			bad = append(bad, fmt.Sprintf("%s = %d, want about %d", name, got, want))
 		}
 	}
+	distinct("DistinctMade", s.DistinctMade, func(ev *Event) []string {
+		if ev.Method != "PUT" || ev.Status != 200 || ev.ByBindii {
+			return nil
+		}
+		return one(ev.Path)
+	})
 	established := func(f func(*Event) string) func(*Event) []string {
 		return func(ev *Event) []string {
 			if !ev.SessionEstablished {
