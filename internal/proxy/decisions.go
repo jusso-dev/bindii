@@ -136,6 +136,11 @@ func recordOf(d decision.Decision) DecisionRecord {
 		Origin: d.Origin, Expires: d.ExpiresAt, Shadow: d.Shadow, EnforceInShadow: d.EnforceInShadow}
 }
 
+// embeddedKey is in place of the correlation key where pages of other sites have
+// made a browser send a request. What follows from it is for such requests at
+// the address only.
+var embeddedKey = scoring.Key{Kind: scoring.KeyCorrelation, Val: identity.Embedded}
+
 // ClientKeys returns the decision keys for a client: IP, correlation key,
 // session and prefix.
 func ClientKeys(c identity.Client, session string) []scoring.Key {
@@ -143,7 +148,10 @@ func ClientKeys(c identity.Client, session string) []scoring.Key {
 	if c.IP.IsValid() {
 		keys = append(keys, scoring.Key{Kind: scoring.KeyIP, Val: c.IP.String()})
 	}
-	if c.CorrelationKey != "" && !c.CommonKey {
+	switch {
+	case c.Embedded:
+		keys = append(keys, embeddedKey)
+	case c.CorrelationKey != "" && !c.CommonKey:
 		keys = append(keys, scoring.Key{Kind: scoring.KeyCorrelation, Val: c.CorrelationKey})
 	}
 	if session != "" {

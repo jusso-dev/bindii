@@ -504,3 +504,32 @@ func TestTrustedLinkLocalProxy(t *testing.T) {
 		t.Fatalf("trusted proxy not recognised: client resolved to %s", ip)
 	}
 }
+
+// What pages of other sites make a browser send is a client of its own. What
+// somebody opens by a click, wherever the link is, is their own request.
+func TestEmbedded(t *testing.T) {
+	r := NewResolver(ResolverOptions{IncludeUserAgent: true, IncludeAcceptLanguage: true}, nil, NewCorrelator([]byte("secret"), 24*time.Hour, 50, time.Hour, 100))
+	resolve := func(fetch ...string) Client {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		for i, name := range []string{"Sec-Fetch-Site", "Sec-Fetch-Mode", "Sec-Fetch-Dest", "Sec-Fetch-User"} {
+			if i < len(fetch) && fetch[i] != "" {
+				req.Header.Set(name, fetch[i])
+			}
+		}
+		return r.Resolve(req)
+	}
+	own := resolve().CorrelationKey
+	for _, c := range []struct {
+		fetch []string
+		want  bool
+	}{
+		{nil, false}, {[]string{"none", "navigate", "document", "?1"}, false}, {[]string{"same-origin", "cors", "empty"}, false}, {[]string{"same-site", "no-cors", "image"}, false},
+		{[]string{"cross-site", "navigate", "document", "?1"}, false}, // a link, from a search engine for example
+		{[]string{"cross-site", "navigate", "document"}, true}, {[]string{"cross-site", "navigate", "iframe", "?1"}, true}, {[]string{"cross-site", "no-cors", "image"}, true},
+		{[]string{"cross-site", "cors", "empty"}, true}, {[]string{"cross-site", "websocket", "websocket"}, true}, {[]string{"cross-site"}, true},
+	} {
+		if got := resolve(c.fetch...); got.Embedded != c.want || (got.CorrelationKey != own) != c.want {
+			t.Errorf("%q: embedded %t, key %s (own %s)", c.fetch, got.Embedded, got.CorrelationKey, own)
+		}
+	}
+}

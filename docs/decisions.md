@@ -31,7 +31,7 @@ Bindii separates deciding from enforcing:
 | `enforce_in_shadow` | manual decisions only. Enforced in shadow mode and for allowlisted clients too |
 | `exempt`, `except` | allowlist resolution for bouncers (see below) |
 
-The value of a `client` decision is an address, `|` and a correlation key: one fingerprint at one address, or anywhere in one public IPv6 /64 (`203.0.113.9|a1b2c3d4e5f60718`, `2001:db8:7:7::/64|a1b2c3d4e5f60718`). It holds one client without holding everyone at its address, or everyone with its browser.
+The value of a `client` decision is an address, `|` and a correlation key: one fingerprint at one address, or anywhere in one public IPv6 /64 (`203.0.113.9|a1b2c3d4e5f60718`, `2001:db8:7:7::/64|a1b2c3d4e5f60718`). It holds one client without holding everyone at its address, or everyone with its browser. With `embedded` in place of the key (`203.0.113.9|embedded`), the decision is for what pages of other sites make browsers at the address send, such as pictures and frames. Anybody can put a picture with the address of a decoy on a page, and its visitors must be able to use your site all the same.
 
 Manual decisions apply to every client (no canary selection) and stay active during forced shadow, both at L7 and at the bouncers. In shadow mode and for allowlisted clients they apply only with `enforce_in_shadow`.
 

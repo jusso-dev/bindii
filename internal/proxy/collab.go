@@ -6,6 +6,7 @@ import (
 	"math"
 	"net/netip"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -135,6 +136,9 @@ func (s *CollabService) onHit(h deception.Hit) {
 	default:
 		return
 	}
+	if slices.Contains(h.Keys, embeddedKey) {
+		return // the visitor of another site, who does not know
+	}
 	for _, k := range h.Keys {
 		if k.Kind != scoring.KeyIP {
 			continue
@@ -150,7 +154,7 @@ func (s *CollabService) onHit(h deception.Hit) {
 // observe reports requests whose behaviour score crossed the sharing
 // threshold, with the client's fingerprints.
 func (s *CollabService) observe(rc *RequestContext) {
-	if rc.Rollout == OutcomeAllowlisted || !rc.Client.IP.IsValid() {
+	if rc.Rollout == OutcomeAllowlisted || !rc.Client.IP.IsValid() || rc.Client.Embedded {
 		return
 	}
 	res, ok := rc.Annotations[AnnotationScoring].(scoring.Result)
@@ -180,7 +184,7 @@ func (s *CollabService) Matched(m scenario.Match) {
 	} else if m.Key.Kind != scoring.KeyIP {
 		return
 	}
-	if m.Action == "" || m.Action == "log" || strings.HasSuffix(m.Scenario, "@staged") {
+	if m.Embedded || m.Action == "" || m.Action == "log" || strings.HasSuffix(m.Scenario, "@staged") {
 		return
 	}
 	c, ok := s.client(ip, "")

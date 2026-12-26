@@ -502,6 +502,12 @@ func (d *DeceptionService) onHit(h deception.Hit) {
 			from = append(from, a)
 		}
 	}
+	if slices.Contains(h.Keys, embeddedKey) {
+		for _, a := range from {
+			d.Decisions().Put(DecisionRecord{Key: embeddedKey, Address: a, Action: kind, Reason: string(h.Kind), Scenario: decoyScenario, Origin: "decoy", Expires: exp, Shadow: h.Shadow})
+		}
+		return
+	}
 	for _, k := range h.Keys {
 		switch k.Kind {
 		case scoring.KeyIP:
@@ -527,6 +533,16 @@ func (d *DeceptionService) onHit(h deception.Hit) {
 			d.Decisions().Put(DecisionRecord{Key: k, Action: ck, Reason: string(h.Kind), Scenario: decoyScenario, Origin: "decoy", Expires: cexp, Shadow: h.Shadow})
 		}
 	}
+}
+
+// embeddedAt returns the address of a match by address for what pages of other
+// sites made a browser send.
+func embeddedAt(m scenario.Match) (netip.Addr, bool) {
+	if _, host := hostOf(m.Key); !m.Embedded || !host {
+		return netip.Addr{}, false
+	}
+	a, err := netip.ParseAddr(m.ClientIP)
+	return a, err == nil
 }
 
 // Matched implements MatchSink: scenario matches become decisions. If the
@@ -560,6 +576,9 @@ func (d *DeceptionService) Matched(m scenario.Match) {
 		}
 	}
 	rec := DecisionRecord{Key: m.Key, Action: kind, Reason: reason, Scenario: m.Scenario, Origin: origin, Expires: m.Time.Add(m.Duration)}
+	if at, ok := embeddedAt(m); ok {
+		rec.Key, rec.Address = embeddedKey, at
+	}
 	shadow := func(at netip.Addr) bool {
 		switch g := d.gate.Load(); {
 		case g == nil:

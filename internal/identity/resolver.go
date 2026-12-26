@@ -107,6 +107,7 @@ func (r *Resolver) Resolve(req *http.Request) Client {
 		stackFP = StackFingerprint(req, wireOrder)
 	}
 	c.UserAgent = truncate(req.Header.Get("User-Agent"), MaxUserAgent)
+	c.Embedded = embedded(req.Header)
 
 	if r.enricher != nil {
 		n := r.enricher.Lookup(c.IP)
@@ -123,6 +124,9 @@ func (r *Resolver) Resolve(req *http.Request) Client {
 		}
 		if o.IncludeAcceptLanguage {
 			lang = normaliseLanguage(req.Header.Get("Accept-Language"))
+		}
+		if c.Embedded {
+			lang += "|" + Embedded
 		}
 		// The key uses the stack fingerprint, which stays constant for a
 		// client across request types and keep-alive requests, rather than

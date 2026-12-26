@@ -3,6 +3,7 @@
 package identity
 
 import (
+	"net/http"
 	"net/netip"
 )
 
@@ -27,6 +28,23 @@ type Client struct {
 	// IPs (typically a popular browser), so correlation signals must carry
 	// less weight.
 	CommonKey bool
+	// Embedded reports a request that a page of another site has made the
+	// browser send, without a click. Whoever is behind it does not know.
+	Embedded bool
+}
+
+// Embedded stands for the fingerprint in decisions on what pages of other sites
+// make browsers at an address send. It is no correlation key.
+const Embedded = "embedded"
+
+// embedded reports a picture, a script, a frame or a form in the background that
+// belongs to a page of another site, or a page that it has sent the visitor on to
+// without a click. Browsers say so, and pages cannot change that. Anybody else can
+// claim it, so it is no excuse: it only makes another client of the same address,
+// that all such requests belong to.
+func embedded(h http.Header) bool {
+	return h.Get("Sec-Fetch-Site") == "cross-site" &&
+		(h.Get("Sec-Fetch-Mode") != "navigate" || h.Get("Sec-Fetch-Dest") != "document" || h.Get("Sec-Fetch-User") != "?1")
 }
 
 // IP source values.

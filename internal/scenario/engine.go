@@ -40,6 +40,9 @@ type Match struct {
 	// all that had any part in it.
 	Others     string
 	From, Took []netip.Addr
+	// Embedded reports that pages of other sites made a browser send this. A
+	// decision by address is for such requests only, then.
+	Embedded bool
 }
 
 // EngineOptions configure an Engine.
@@ -915,7 +918,7 @@ func (st *scenState) match(s *Scenario, ev *scoring.Event, groupVal string, now 
 	}
 	m := Match{Scenario: s.Name, Key: scoring.Key{Kind: s.scope, Val: val}, Group: groupVal, Action: s.action,
 		Duration: time.Duration(s.Decision.Duration), Labels: labels, Time: now, Origin: s.Origin, Source: s.Source,
-		ASN: ev.Client.ASN, JA4: ev.Client.JA4, Path: ev.Path}
+		ASN: ev.Client.ASN, JA4: ev.Client.JA4, Path: ev.Path, Embedded: ev.Client.Embedded}
 	if ev.Client.IP.IsValid() {
 		m.ClientIP = ev.Client.IP.String()
 	}

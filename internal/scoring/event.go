@@ -275,10 +275,16 @@ func (ev *Event) loaded() bool {
 }
 
 // HostName returns what stands for the client where it is counted by address: see
-// identity.HostName.
+// identity.HostName. What pages of other sites make a browser send is counted
+// apart from what its user does.
 func (ev *Event) HostName() string {
-	if ev.Apart && ev.Client.IP.IsValid() {
+	switch {
+	case !ev.Client.IP.IsValid():
+		return ""
+	case ev.Apart:
 		return ev.Client.IP.Unmap().String()
+	case ev.Client.Embedded:
+		return identity.HostName(ev.Client.IP) + "|" + identity.Embedded
 	}
 	return identity.HostName(ev.Client.IP)
 }

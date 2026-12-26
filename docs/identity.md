@@ -11,6 +11,7 @@ Agentic attackers rotate source IPs through cloud hosts, residential proxies and
 | `UserAgent` | Truncated to 256 bytes |
 | `ASN`, `ASNOrg`, `Country`, `Prefix`, `IsDatacenter`, `IsTorExit` | Optional enrichment files |
 | `CorrelationKey`, `CommonKey` | Salted cross-IP key and popularity flag |
+| `Embedded` | A page of another site made the browser send the request, without a click (`Sec-Fetch-Site: cross-site`, unless it is a page that somebody opens). Such requests have a correlation key of their own and are counted apart from others of the address |
 
 Fingerprints can be forged with tools such as uTLS. Bindii treats them as correlation signals, never as proof of identity.
 

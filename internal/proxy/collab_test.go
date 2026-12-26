@@ -86,6 +86,12 @@ func TestCollabScoreAndScenarioThresholds(t *testing.T) {
 	// For all addresses of one host, and for a network.
 	s.Matched(scenario.Match{Scenario: "bindii/x", Key: scoring.Key{Kind: scoring.KeyPrefix, Val: "2001:470:1:2::/64"}, ClientIP: "2001:470:1:2::9", Action: "block", Time: now})
 	s.Matched(scenario.Match{Scenario: "bindii/x", Key: scoring.Key{Kind: scoring.KeyPrefix, Val: "203.0.113.0/24"}, ClientIP: "203.0.113.8", Action: "block", Time: now})
+	// Pages of other sites made these browsers send it.
+	s.Matched(scenario.Match{Scenario: "bindii/x", Key: scoring.Key{Kind: scoring.KeyIP, Val: "203.0.113.11"}, ClientIP: "203.0.113.11", Embedded: true, Action: "block", Time: now})
+	e := rc("203.0.113.12", 99)
+	e.Client.Embedded = true
+	s.observe(e)
+	s.onHit(deception.Hit{Kind: deception.HitDecoy, Decoy: "/.env", Keys: ClientKeys(identity.Client{IP: netip.MustParseAddr("203.0.113.13"), CorrelationKey: "c", Embedded: true}, ""), Time: now})
 	got := map[string]collab.Evidence{}
 	for _, sg := range queued(s) {
 		got[sg.IP] = sg.Evidence

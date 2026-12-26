@@ -652,6 +652,9 @@ func (o *ObservabilityService) Matched(m scenario.Match) {
 		}
 		o.camp.Observe(who, m.Scenario, m.ASN, m.JA4, "")
 		if createsDecision(m) {
+			if at, ok := embeddedAt(m); ok {
+				o.fingerprints.put(campaignClient(decision.ScopeClient, decision.ClientValue(at, embeddedKey.Val)), m.Scenario)
+			}
 			o.fingerprints.put(campaignClient(scope, m.Key.Val), m.Scenario)
 			for _, a := range m.From {
 				o.fingerprints.put(campaignClient(decision.ScopeClient, decision.ClientValue(a, m.Key.Val)), m.Scenario)
