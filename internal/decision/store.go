@@ -193,7 +193,7 @@ func (h *expiryHeap) Pop() any {
 // long: they are called with the store lock held.
 type Persister interface {
 	Upsert(d Decision)
-	Remove(id int64)
+	Remove(d Decision)
 }
 
 // cursorBits is the width of the per-boot change sequence in a cursor.
@@ -241,12 +241,26 @@ func NewStore(o Options) *Store {
 	s.base = s.cursor + 1
 	now := s.now()
 	live := make([]Decision, 0, len(o.Initial))
+	at := make(map[Key]int, len(o.Initial))
 	for _, d := range o.Initial {
 		if d.ID >= s.nextID {
 			s.nextID = d.ID + 1
 		}
-		if d.ExpiresAt.After(now) {
+		if !d.ExpiresAt.After(now) {
+			continue
+		}
+		// Two processes that shared a database may both have decided this.
+		i, twice := at[KeyOf(d)]
+		if !twice {
+			at[KeyOf(d)] = len(live)
 			live = append(live, d)
+			continue
+		}
+		if outranks(d, live[i]) {
+			live[i], d = d, live[i]
+		}
+		if s.persist != nil {
+			s.persist.Remove(d)
 		}
 	}
 	if len(live) > s.max {
@@ -261,7 +275,7 @@ func NewStore(o Options) *Store {
 		})
 		for _, d := range live[s.max:] {
 			if s.persist != nil {
-				s.persist.Remove(d.ID)
+				s.persist.Remove(d)
 			}
 		}
 		live = live[:s.max]
@@ -270,6 +284,18 @@ func NewStore(o Options) *Store {
 		s.insertLocked(d)
 	}
 	return s
+}
+
+// outranks reports whether a is to be kept rather than b, which has the same
+// key: one that is enforced, then an operator's, then the one that lasts.
+func outranks(a, b Decision) bool {
+	if a.Shadow != b.Shadow {
+		return b.Shadow
+	}
+	if ta, tb := tierOf(a), tierOf(b); ta != tb {
+		return ta > tb
+	}
+	return a.ExpiresAt.After(b.ExpiresAt)
 }
 
 // ExemptFunc reports whether a decision is wholly covered by the
@@ -604,7 +630,7 @@ func (s *Store) recordLocked(d Decision, deleted bool) {
 	s.appendChangeLocked(change{d: d, deleted: deleted})
 	if s.persist != nil {
 		if deleted {
-			s.persist.Remove(d.ID)
+			s.persist.Remove(d)
 		} else {
 			s.persist.Upsert(d)
 		}

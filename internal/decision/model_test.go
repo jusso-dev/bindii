@@ -22,7 +22,7 @@ const modelSize = 15 // small, so that it is often full
 type rows map[int64]Decision
 
 func (r rows) Upsert(d Decision) { r[d.ID] = d }
-func (r rows) Remove(id int64)   { delete(r, id) }
+func (r rows) Remove(d Decision) { delete(r, d.ID) }
 
 // follower holds decisions as a bouncer does: snapshots replace them,
 // deltas delete and then add.

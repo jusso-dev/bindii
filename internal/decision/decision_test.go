@@ -247,8 +247,8 @@ func TestLoadAboveCapKeepsManual(t *testing.T) {
 
 type recPersist struct{ removed []int64 }
 
-func (r *recPersist) Upsert(Decision) {}
-func (r *recPersist) Remove(id int64) { r.removed = append(r.removed, id) }
+func (r *recPersist) Upsert(Decision)   {}
+func (r *recPersist) Remove(d Decision) { r.removed = append(r.removed, d.ID) }
 
 func TestReexempt(t *testing.T) {
 	s := NewStore(Options{})

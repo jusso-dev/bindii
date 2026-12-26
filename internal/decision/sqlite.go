@@ -64,13 +64,20 @@ type DB struct {
 	log *slog.Logger
 
 	mu      sync.Mutex
-	pending map[int64]*Decision // nil value means delete
+	pending map[int64]dbChange
+	rows    map[int64]int64 // by ID, the rows of decisions that are not in the row of that number (see write)
 	wake    chan struct{}
 	done    chan struct{}
 	stop    context.CancelFunc
 	failed  atomic.Uint64
 	failing atomic.Pointer[error] // of the last flush, until one succeeds
 	last    error                 // of the final flush; read after done is closed
+}
+
+// dbChange is what a decision has become since the last flush.
+type dbChange struct {
+	d       Decision
+	removed bool
 }
 
 // busyTimeout is how long a statement waits for another process's lock.
@@ -116,7 +123,7 @@ func OpenDB(dataDir string, log *slog.Logger) (*DB, error) {
 		_ = os.Chmod(path+suffix, 0o600)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	d := &DB{db: db, log: log.With("component", "decision"), pending: map[int64]*Decision{},
+	d := &DB{db: db, log: log.With("component", "decision"), pending: map[int64]dbChange{}, rows: map[int64]int64{},
 		wake: make(chan struct{}, 1), done: make(chan struct{}), stop: cancel}
 	go d.writer(ctx)
 	return d, nil
@@ -190,6 +197,14 @@ func (d *DB) Load(now time.Time) (decs []Decision, nextID int64, err error) {
 	if d.db.QueryRowContext(context.Background(), `SELECT v FROM meta WHERE k = 'next_id'`).Scan(&storedNext) == nil && storedNext > nextID {
 		nextID = storedNext
 	}
+	nextID = max(nextID, 1)
+	for i := range decs {
+		if row := decs[i].ID; row <= 0 {
+			decs[i].ID = nextID
+			d.rows[nextID] = row
+			nextID++
+		}
+	}
 	_ = rows.Close() // the only connection
 	if _, err := d.db.ExecContext(context.Background(), `DELETE FROM decisions WHERE expires_at <= ?`, now.UnixNano()); err != nil {
 		d.log.Warn("could not delete expired decisions", "error", err.Error())
@@ -200,16 +215,15 @@ func (d *DB) Load(now time.Time) (decs []Decision, nextID int64, err error) {
 // Upsert implements Persister.
 func (d *DB) Upsert(x Decision) {
 	d.mu.Lock()
-	cp := x
-	d.pending[x.ID] = &cp
+	d.pending[x.ID] = dbChange{d: x}
 	d.mu.Unlock()
 	d.kick()
 }
 
 // Remove implements Persister.
-func (d *DB) Remove(id int64) {
+func (d *DB) Remove(x Decision) {
 	d.mu.Lock()
-	d.pending[id] = nil
+	d.pending[x.ID] = dbChange{d: x, removed: true}
 	d.mu.Unlock()
 	d.kick()
 }
@@ -259,7 +273,7 @@ func (d *DB) flush() error {
 		return nil
 	}
 	batch := d.pending
-	d.pending = map[int64]*Decision{}
+	d.pending = map[int64]dbChange{}
 	d.mu.Unlock()
 	err := d.write(batch)
 	if err != nil {
@@ -282,38 +296,72 @@ func (d *DB) flush() error {
 	return nil
 }
 
-func (d *DB) write(batch map[int64]*Decision) error {
-	tx, err := d.db.BeginTx(context.Background(), nil)
+// write saves a batch. Another process may use the same database: a replica
+// that shares the volume, or the pod that this one replaces in an upgrade.
+// Both number their decisions alike, so a row is only this one's if it was
+// created at the same time as the decision. Otherwise the number is taken, and
+// the decision goes into a row with a negative one, which is nobody's ID.
+func (d *DB) write(batch map[int64]dbChange) error {
+	ctx := context.Background()
+	tx, err := d.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
 	var maxID int64
-	for id, x := range batch {
-		if id > maxID {
-			maxID = id
+	for id, c := range batch {
+		maxID = max(maxID, id)
+		row, moved := d.rows[id]
+		if !moved {
+			row = id
 		}
-		if x == nil {
-			if _, err := tx.ExecContext(context.Background(), `DELETE FROM decisions WHERE id = ?`, id); err != nil {
+		if c.removed {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM decisions WHERE id = ? AND created_at = ?`, row, c.d.CreatedAt.UnixNano()); err != nil {
 				return err
 			}
 			continue
 		}
-		if _, err := tx.ExecContext(context.Background(), `INSERT INTO decisions (id, scope, value, action, scenario, reason, origin, shadow, enforce_in_shadow, exempt, except_nets, created_at, expires_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT(id) DO UPDATE SET action=excluded.action, scenario=excluded.scenario, reason=excluded.reason, origin=excluded.origin,
-			shadow=excluded.shadow, enforce_in_shadow=excluded.enforce_in_shadow, exempt=excluded.exempt, except_nets=excluded.except_nets, expires_at=excluded.expires_at`,
-			x.ID, string(x.Scope), x.Value, x.Action, x.Scenario, x.Reason, x.Origin, b2i(x.Shadow), b2i(x.EnforceInShadow), b2i(x.Exempt), strings.Join(x.Except, ","),
-			x.CreatedAt.UnixNano(), x.ExpiresAt.UnixNano()); err != nil {
+		ours, err := upsert(ctx, tx, row, c.d)
+		if err == nil && !ours {
+			if err = tx.QueryRowContext(ctx, `SELECT MIN(MIN(id), 0) - 1 FROM decisions`).Scan(&row); err == nil {
+				d.rows[id] = row
+				_, err = upsert(ctx, tx, row, c.d)
+			}
+		}
+		if err != nil {
 			return err
 		}
 	}
 	if maxID > 0 {
-		if _, err := tx.ExecContext(context.Background(), `INSERT INTO meta (k, v) VALUES ('next_id', ?) ON CONFLICT(k) DO UPDATE SET v = MAX(v, excluded.v)`, maxID+1); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO meta (k, v) VALUES ('next_id', ?) ON CONFLICT(k) DO UPDATE SET v = MAX(v, excluded.v)`, maxID+1); err != nil {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	for id, c := range batch {
+		if c.removed {
+			delete(d.rows, id)
+		}
+	}
+	return nil
+}
+
+// upsert writes x to a row, unless the row holds another decision.
+func upsert(ctx context.Context, tx *sql.Tx, row int64, x Decision) (ours bool, err error) {
+	res, err := tx.ExecContext(ctx, `INSERT INTO decisions (id, scope, value, action, scenario, reason, origin, shadow, enforce_in_shadow, exempt, except_nets, created_at, expires_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET action=excluded.action, scenario=excluded.scenario, reason=excluded.reason, origin=excluded.origin,
+		shadow=excluded.shadow, enforce_in_shadow=excluded.enforce_in_shadow, exempt=excluded.exempt, except_nets=excluded.except_nets, expires_at=excluded.expires_at
+		WHERE created_at = excluded.created_at`,
+		row, string(x.Scope), x.Value, x.Action, x.Scenario, x.Reason, x.Origin, b2i(x.Shadow), b2i(x.EnforceInShadow), b2i(x.Exempt), strings.Join(x.Except, ","),
+		x.CreatedAt.UnixNano(), x.ExpiresAt.UnixNano())
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 func b2i(b bool) int {
