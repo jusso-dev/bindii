@@ -46,7 +46,7 @@ func Publish(path string, b []byte) error {
 	if err != nil {
 		return inPlace()
 	}
-	if err := errors.Join(sameOwner(f, st), os.Chmod(f.Name(), st.Mode().Perm())); err != nil {
+	if err := errors.Join(SameOwner(f, st), os.Chmod(f.Name(), st.Mode().Perm())); err != nil {
 		_ = f.Close()
 		_ = os.Remove(f.Name())
 		return inPlace()

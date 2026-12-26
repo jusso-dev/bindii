@@ -139,6 +139,75 @@ func TestFileThatCannotBeRenamed(t *testing.T) {
 	}
 }
 
+// Whatever goes wrong, and however often, no old file is lost for it.
+func TestFailedRotationsLoseNothing(t *testing.T) {
+	if os.Getuid() == 0 || runtime.GOOS == "windows" {
+		t.Skip("modes keep nobody from writing")
+	}
+	const keep = 4
+	for name, block := range map[string]func(path string) (undo func()){
+		"the file cannot step aside": func(path string) func() {
+			_ = os.MkdirAll(path+".0/full", 0o700) // something else has the name
+			return func() { _ = os.RemoveAll(path + ".0") }
+		},
+		"an old one cannot move": func(path string) func() {
+			_ = os.Remove(path + ".3")
+			_ = os.MkdirAll(path+".3/full", 0o700)
+			return func() { _ = os.RemoveAll(path + ".3") }
+		},
+	} {
+		path := filepath.Join(t.TempDir(), "x.log")
+		for i := 1; i <= keep; i++ {
+			if err := os.WriteFile(fmt.Sprintf("%s.%d", path, i), fmt.Appendf(nil, "old %d\n", i), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		undo := block(path)
+		f, err := OpenFile(path, FileOptions{Mode: 0o600, MaxSize: 20, MaxFiles: keep})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range 8 {
+			f.again = time.Time{}
+			if _, err := fmt.Fprintf(f, "a line of 20 byte %d\n", i); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_ = f.Close()
+		undo()
+		all := ""
+		es, _ := os.ReadDir(filepath.Dir(path))
+		for _, e := range es {
+			all += contents(t, filepath.Join(filepath.Dir(path), e.Name()))
+		}
+		for _, want := range []string{"old 1", "old 2", "byte 0", "byte 7"} {
+			if !strings.Contains(all, want) {
+				t.Errorf("%s: %q is lost; %s", name, want, names(t, filepath.Dir(path)))
+			}
+		}
+	}
+}
+
+// Whoever may read the log may read the next one.
+func TestTheNextFileHasTheSameMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no modes")
+	}
+	path := filepath.Join(t.TempDir(), "x.log")
+	f, err := OpenFile(path, FileOptions{Mode: 0o600, MaxSize: 20, MaxFiles: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(path, 0o644) // #nosec G302 -- as the operator of a log shipper does
+	for range 3 {
+		_, _ = f.Write([]byte("a line of twenty byte\n"))
+	}
+	_ = f.Close()
+	if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0o644 {
+		t.Errorf("%v %v", st.Mode(), err)
+	}
+}
+
 // A device or a pipe has no size, and must not be renamed.
 func TestFileThatIsADevice(t *testing.T) {
 	if runtime.GOOS == "windows" {

@@ -2,4 +2,5 @@ package atomicfile
 
 import "os"
 
-func sameOwner(*os.File, os.FileInfo) error { return nil }
+// SameOwner does nothing: a file gets its permissions from the folder.
+func SameOwner(*os.File, os.FileInfo) error { return nil }

@@ -1,15 +1,15 @@
 package logging
 
 import (
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/jusso-dev/bindii/internal/atomicfile"
 )
 
 // File is a log file. Each write has to be one or more whole lines.
@@ -120,25 +120,55 @@ func (l *File) Write(b []byte) (int, error) {
 	return n, err
 }
 
-// rotate begins a new file. If that fails, the old one stays in use.
+// rotate begins a new file. If that fails, the one that is full stays in use,
+// and no old one is lost: they move only when there is a new one.
 func (l *File) rotate() error {
-	for i := l.o.MaxFiles - 1; i >= 1; i-- {
-		if err := os.Rename(l.old(i), l.old(i+1)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
+	if err := l.shelve(); err != nil { // the last one, if that failed
+		return err
+	}
+	var before os.FileInfo
+	if l.f != nil {
+		before, _ = l.f.Stat()
+		if runtime.GOOS == "windows" { // nobody can rename an open file there
+			_ = l.f.Close()
+			l.f = nil
 		}
 	}
-	if runtime.GOOS == "windows" { // nobody can rename an open file there
-		_ = l.f.Close()
-		l.f = nil
-	}
-	renamed := os.Rename(l.path, l.old(1))
+	renamed := os.Rename(l.path, l.old(0))
 	if err := l.open(); err != nil {
-		if renamed == nil && l.f != nil {
-			_ = os.Rename(l.old(1), l.path)
+		if renamed == nil {
+			_ = os.Rename(l.old(0), l.path)
 		}
 		return err
 	}
-	return renamed
+	if renamed != nil {
+		return renamed
+	}
+	if before != nil { // whoever may read the log may read the next one
+		_ = l.f.Chmod(before.Mode().Perm())
+		_ = atomicfile.SameOwner(l.f, before)
+	}
+	return l.shelve()
+}
+
+// shelve gives the file that was in use, path.0 for now, the name path.1. Those
+// that are there move up to the first name that is free. Only if none is, the
+// oldest goes.
+func (l *File) shelve() error {
+	there := func(i int) bool { _, err := os.Lstat(l.old(i)); return err == nil }
+	if st, err := os.Lstat(l.old(0)); err != nil || !st.Mode().IsRegular() {
+		return nil
+	}
+	free := 1
+	for free < l.o.MaxFiles && there(free) {
+		free++
+	}
+	for i := free - 1; i >= 0; i-- {
+		if err := os.Rename(l.old(i), l.old(i+1)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // old returns the name of the full file before the i-th last.

@@ -123,7 +123,7 @@ Decision log records carry the `trace.id`, so a SIEM alert links to its trace.
 
 What Bindii itself has to say goes to stderr, or to `logging.file`: starts and reloads, warnings, and in shadow mode too, the score of a request and what would have been done. `logging.level` can be changed without a restart.
 
-Many lines are about one request or connection, so each kind of line is written at most 50 times per second. The rest are counted in a line `log lines suppressed` with `line` (the text of the last one) and `count`, which comes with the next line of any kind. A scan therefore cannot fill the disk with them, or make the system's journal drop lines that matter. With `logging.level: debug` every line is written.
+Many lines are about one request or connection, so each kind of line is written at most 50 times per second. The rest are counted in a line `log lines suppressed` with `line` (the text of the last one) and `count`, which comes with the next line of any kind. A scan therefore cannot make the system's journal drop lines that matter, and fills a disk with them slowly at worst: one kind of line can still make up a gigabyte in a day. Set `logging.max_size_mb` if you write to a file. With `logging.level: debug` every line is written.
 
 Metrics count every request, and the decision log below has every detection.
 

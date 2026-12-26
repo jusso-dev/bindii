@@ -7,8 +7,8 @@ import (
 	"syscall"
 )
 
-// sameOwner gives f the owner and group of the file it is to replace.
-func sameOwner(f *os.File, old os.FileInfo) error {
+// SameOwner gives f the owner and group of the file it is to replace.
+func SameOwner(f *os.File, old os.FileInfo) error {
 	want, ok := old.Sys().(*syscall.Stat_t)
 	if !ok {
 		return nil
