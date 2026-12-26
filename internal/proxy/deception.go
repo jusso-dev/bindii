@@ -151,6 +151,7 @@ func NewDeceptionService(cfg *config.Config, pipeline *Engine, scen *ScenarioSer
 		scen.AddSink(d)
 	}
 	pipeline.AddStageFirst(&deceptionStage{d: d})
+	pipeline.AddObserverFirst(ObserverFunc(d.checkKeptBody)) // scoring is to know
 	pipeline.SetDecoyResponder(d.serveDecoy)
 	pipeline.SetResponder(ActionTarpit, d.respondTarpit)
 	pipeline.SetResponder(ActionBlock, d.respondGeneric(http.StatusForbidden))
@@ -709,16 +710,7 @@ func (s *deceptionStage) Process(_ context.Context, rc *RequestContext) (Action,
 	if len(rc.bodyPrefix) > 0 {
 		parts = append(parts, string(rc.bodyPrefix))
 	}
-	// An attacker paging through the fake MCP cursor it was given is still
-	// the same client, not a new one.
-	own := func(c deception.Canary) bool { return d.Svc.Canaries.Own(c, keys) }
-	if c, ok := d.Svc.CheckCanaries(own, parts...); ok {
-		shadow := d.shadow()
-		if g := d.gate.Load(); g != nil {
-			shadow = g.ShadowForRequest(rc)
-		}
-		d.Svc.RecordCanaryReuse(c, keys, r, shadow)
-		rc.Annotations[annotationDecoy] = true
+	if d.presentsCanary(rc, keys, parts...) {
 		return d.hitAction("canary_reuse"), nil
 	}
 	if dec := d.Svc.Match(r); dec != nil && !d.hasPage(dec, r.Host) {
@@ -732,6 +724,39 @@ func (s *deceptionStage) Process(_ context.Context, rc *RequestContext) (Action,
 		return d.shadowAction(shadowRec), nil
 	}
 	return Action{}, nil
+}
+
+// presentsCanary reports, and records, that a request holds a canary that was
+// given to another client.
+func (d *DeceptionService) presentsCanary(rc *RequestContext, keys []scoring.Key, parts ...string) bool {
+	// An attacker paging through the fake MCP cursor it was given is still
+	// the same client, not a new one.
+	own := func(c deception.Canary) bool { return d.Svc.Canaries.Own(c, keys) }
+	c, ok := d.Svc.CheckCanaries(own, parts...)
+	if !ok {
+		return false
+	}
+	shadow := d.shadow()
+	if g := d.gate.Load(); g != nil {
+		shadow = g.ShadowForRequest(rc)
+	}
+	d.Svc.RecordCanaryReuse(c, keys, rc.Request, shadow)
+	rc.Annotations[annotationDecoy] = true
+	return true
+}
+
+// checkKeptBody looks for canaries in a body without a length, which the stage
+// could not see. That request has got through; the next one does not.
+func (d *DeceptionService) checkKeptBody(rc *RequestContext) {
+	if rc.late == nil || len(rc.bodyPrefix) == 0 || !d.enabled.Load() || rc.Annotations[annotationDecoy] != nil {
+		return
+	}
+	if !d.presentsCanary(rc, d.clientKeys(rc.Client), string(rc.bodyPrefix)) {
+		return
+	}
+	if ev, ok := rc.Annotations[annotationEvent].(*scoring.Event); ok {
+		ev.Decoy = true
+	}
 }
 
 // shadowAction reports a shadow decision; feed decisions of a feed in

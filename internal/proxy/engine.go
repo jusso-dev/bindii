@@ -235,6 +235,18 @@ func (e *Engine) AddObserver(o Observer) {
 	}
 }
 
+// AddObserverFirst registers a post-response observer that runs before the
+// others, which then know what it finds.
+func (e *Engine) AddObserverFirst(o Observer) {
+	for {
+		old := e.observers.Load()
+		next := append([]Observer{o}, (*old)...)
+		if e.observers.CompareAndSwap(old, &next) {
+			return
+		}
+	}
+}
+
 // SetResolver replaces the client identity resolver.
 func (e *Engine) SetResolver(r Resolver) {
 	if r != nil {
