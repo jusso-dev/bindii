@@ -423,7 +423,8 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request, next http.Handler
 	rc.writer = rw
 	rw.streams, rw.rc = &e.streams, rc
 	if e.readers != nil && r.ProtoMajor == 2 {
-		rw.pending = e.readers.response(rw, rc.Client)
+		conn, _ := r.Context().Value(watchedKey{}).(*watchedConn)
+		rw.pending = e.readers.response(rw, rc.Client, conn)
 	}
 
 	// Observers see every request, also when the handler panics: the reverse

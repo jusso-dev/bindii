@@ -59,7 +59,8 @@ type watchedConn struct {
 	client  string
 	table   *connTable
 	pending pendingWrite
-	idle    atomic.Int64 // since when there is no request, or 0 while there is one
+	idle    atomic.Int64 // since when there is no request, in ticks, or 0 while there is one
+	sent    atomic.Int64 // when the client last took a part of a response, in ticks
 	streams atomic.Int64 // requests under way over HTTP/2
 }
 
@@ -67,7 +68,21 @@ type watchedConn struct {
 func (c *watchedConn) Write(b []byte) (int, error) {
 	c.pending.begin()
 	defer c.pending.end()
-	return c.Conn.Write(b)
+	n, err := c.Conn.Write(b)
+	if n >= aPart {
+		c.sent.Store(ticks())
+	}
+	return n, err
+}
+
+// aPart is more than HTTP/2 sends to keep a connection going.
+const aPart = 1 << 10
+
+// sending reports whether a part of a response is on its way to the client, or
+// has been within a time.
+func (c *watchedConn) sending(within time.Duration) bool {
+	sent := c.sent.Load()
+	return c.pending.since.Load() != 0 || sent != 0 && time.Duration(ticks()-sent) < within
 }
 
 // Close closes the connection.
@@ -113,8 +128,9 @@ func (t *connTable) add(c net.Conn, readers *slowReaders) *watchedConn {
 		w.addr = ap.Addr().Unmap()
 		w.client = identity.HostName(w.addr)
 	}
-	w.pending.s, w.pending.client, w.pending.cut = readers, w.client, w.reset
-	w.idle.Store(time.Now().UnixNano())
+	// A proxy in front has the connections of many, and limits of its own.
+	w.pending.s, w.pending.client, w.pending.cut, w.pending.patient = readers, w.client, w.reset, func() bool { return t.exempt(w.addr) }
+	w.idle.Store(ticks())
 	t.mu.Lock()
 	t.open[w] = struct{}{}
 	t.mu.Unlock()
@@ -147,7 +163,7 @@ func (t *connTable) state(c net.Conn, st http.ConnState) {
 	case http.StateActive:
 		w.idle.Store(0)
 	case http.StateIdle:
-		w.idle.Store(time.Now().UnixNano())
+		w.idle.Store(ticks())
 	}
 }
 
@@ -171,7 +187,7 @@ func (t *connTable) grown() {
 // not: those that are busy or new now may wait for a request soon.
 func (t *connTable) look() {
 	for t.load.Load() > int64(t.limit) && t.looking.CompareAndSwap(false, true) {
-		t.relieve(time.Now())
+		t.relieve()
 		if t.load.Load() > int64(t.limit) {
 			time.AfterFunc(lookAgain, func() {
 				t.looking.Store(false)
@@ -184,7 +200,7 @@ func (t *connTable) look() {
 }
 
 // relieve closes connections.
-func (t *connTable) relieve(now time.Time) {
+func (t *connTable) relieve() {
 	t.mu.Lock()
 	all := make([]*watchedConn, 0, len(t.open))
 	for w := range t.open {
@@ -220,7 +236,7 @@ func (t *connTable) relieve(now time.Time) {
 		since int64
 	}
 	var waiting []idle
-	before := now.Add(-waits).UnixNano()
+	before := ticks() - int64(waits)
 	for _, w := range all {
 		if s := w.idle.Load(); s != 0 && s < before {
 			waiting = append(waiting, idle{w, of[w.client], s})

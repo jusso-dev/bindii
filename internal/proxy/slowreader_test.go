@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -53,7 +54,10 @@ func readersServer(t *testing.T) (srv *Server, plain, secure string) {
 	cfg := identityConfig(t, up.URL) // with a TLS listener
 	cfg.Deception.Enabled = false
 	cfg.Inspection.Budget = config.Duration(50 * time.Millisecond)
-	srv, _ = startServerWith(t, cfg, func(s *Server) { s.engine.readers = quickReaders() })
+	srv, _ = startServerWith(t, cfg, func(s *Server) {
+		s.engine.readers = quickReaders()
+		s.conns.exempt = func(netip.Addr) bool { return false } // this machine is no proxy in front
+	})
 	return srv, srv.Addrs()[0].String(), srv.Addrs()[1].String()
 }
 
@@ -158,6 +162,7 @@ func TestSlowReadersGetEverything(t *testing.T) {
 	srv, _ := startServerWith(t, cfg, func(s *Server) {
 		s.engine.readers = quickReaders()
 		s.engine.readers.short = 600 * time.Millisecond
+		s.conns.exempt = func(netip.Addr) bool { return false }
 	})
 	for proto, h2 := range map[string]bool{"HTTP/1.1": false, "HTTP/2.0": true} {
 		t.Run(proto, func(t *testing.T) {
@@ -232,5 +237,108 @@ func TestRefusedHTTP2ResponsesEnd(t *testing.T) {
 				t.Errorf("another request on the connection: %s", st)
 			}
 		})
+	}
+}
+
+// slowLine is a connection that brings so many bytes per second.
+type slowLine struct {
+	net.Conn
+	rate int
+}
+
+func (c slowLine) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b[:min(len(b), 4<<10)])
+	time.Sleep(time.Duration(n) * time.Second / time.Duration(c.rate))
+	return n, err
+}
+
+// A page with many pictures, over HTTP/2 and a slow line: each has to wait for
+// its turn, some for much longer than the short time. All of them arrive.
+func TestPicturesOverASlowLineArrive(t *testing.T) {
+	const pictures, size, rate = 60, 40 << 10, 600 << 10 // four seconds
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "image/jpeg")
+		_, _ = w.Write(make([]byte, size))
+	}))
+	defer up.Close()
+	cfg := identityConfig(t, up.URL)
+	cfg.Deception.Enabled = false
+	srv, _ := startServerWith(t, cfg, func(s *Server) {
+		s.engine.readers = quickReaders()
+		s.engine.readers.long = 20 * time.Second
+		s.conns.exempt = func(netip.Addr) bool { return false }
+	})
+	tr := &http.Transport{ForceAttemptHTTP2: true, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, // #nosec G402 -- test
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			c, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			_ = c.(*net.TCPConn).SetReadBuffer(16 << 10)
+			return slowLine{c, rate}, nil
+		}}
+	defer tr.CloseIdleConnections()
+	get := func(i int) error {
+		resp, err := tr.RoundTrip(httptest.NewRequest(http.MethodGet, fmt.Sprintf("https://%s/%d.jpg", srv.Addrs()[1], i), nil))
+		if err != nil {
+			return err
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if n, err := io.Copy(io.Discard, resp.Body); err != nil || n != size || resp.ProtoMajor != 2 {
+			return fmt.Errorf("%s: %d bytes, %w", resp.Proto, n, err)
+		}
+		return nil
+	}
+	if err := get(0); err != nil { // and there is one connection now
+		t.Fatal(err)
+	}
+	errs := make(chan error)
+	for i := range pictures {
+		go func() { errs <- get(i) }()
+	}
+	bad := 0
+	for range pictures {
+		if err := <-errs; err != nil {
+			if bad++; bad == 1 {
+				t.Error(err)
+			}
+		}
+	}
+	if n := srv.engine.readers.ended.Load(); bad+int(n) != 0 { // #nosec G115 -- a few
+		t.Errorf("%d of %d pictures broken, %d ended", bad, pictures, n)
+	}
+}
+
+// One client that lets thousands of responses wait does not take the long wait
+// from others.
+func TestOneClientDoesNotShortenTheWaitOfOthers(t *testing.T) {
+	s := &slowReaders{few: 3, many: 10, long: time.Hour, short: time.Minute}
+	for range 1000 {
+		s.tooLong("192.0.2.1", true, false, time.Second)
+	}
+	if s.tooLong("192.0.2.2", true, false, 2*time.Minute) {
+		t.Error("the only one of another client ended after the short time")
+	}
+	if !s.tooLong("192.0.2.1", false, false, 2*time.Minute) || s.tooLong("192.0.2.1", false, true, 2*time.Minute) {
+		t.Error("one of the thousand did not, or one that may be patient did")
+	}
+	for i := range 3 {
+		for range 3 {
+			s.tooLong(fmt.Sprint(i), true, false, time.Second)
+		}
+	}
+	if !s.tooLong("192.0.2.2", false, false, 2*time.Minute) {
+		t.Error("many clients with a few each do not count")
+	}
+	for range 999 {
+		s.over("192.0.2.1")
+	}
+	for i := range 3 {
+		for range 3 {
+			s.over(fmt.Sprint(i))
+		}
+	}
+	if s.total != 0 || len(s.of) != 0 {
+		t.Errorf("%d of %d clients are left", s.total, len(s.of))
 	}
 }

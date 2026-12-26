@@ -38,7 +38,7 @@ func have(t *connTable, n int, from string, age time.Duration) (out []*fakeConn)
 		w := t.add(c, quickReaders())
 		w.idle.Store(0)
 		if age > 0 {
-			w.idle.Store(time.Now().Add(-age).UnixNano())
+			w.idle.Store(ticks() - int64(age))
 		}
 		out = append(out, c)
 	}

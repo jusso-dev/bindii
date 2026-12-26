@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -25,8 +24,10 @@ type slowReaders struct {
 	few, many   int
 	long, short time.Duration
 
-	mu    sync.Mutex
-	of    map[string]int // how many wait, by client
+	mu sync.Mutex
+	of map[string]int // how many wait, by client
+	// total is how many wait in all. No client counts for more than few, or it
+	// would take the long wait from everybody else.
 	total int
 	ended atomic.Uint64
 }
@@ -38,18 +39,20 @@ func newSlowReaders() *slowReaders {
 // tooLong counts a write of a client that waits, if it is seen for the first
 // time, and reports whether it has waited for too long. Then it does not count
 // any more, so that of many at the same moment only as many end as have to.
-func (s *slowReaders) tooLong(client string, first bool, waited time.Duration) bool {
+// A write that may be patient has the long time in any case.
+func (s *slowReaders) tooLong(client string, first, patient bool, waited time.Duration) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if first {
 		if s.of == nil {
 			s.of = map[string]int{}
 		}
-		s.of[client]++
-		s.total++
+		if s.of[client]++; s.of[client] <= s.few {
+			s.total++
+		}
 	}
 	limit := s.long
-	if s.of[client] > s.few || s.total > s.many {
+	if !patient && (s.of[client] > s.few || s.total > s.many) {
 		limit = s.short
 	}
 	if waited < limit {
@@ -68,7 +71,9 @@ func (s *slowReaders) over(client string) {
 }
 
 func (s *slowReaders) forget(client string) {
-	s.total--
+	if s.of[client] <= s.few {
+		s.total--
+	}
 	if s.of[client]--; s.of[client] <= 0 {
 		delete(s.of, client)
 	}
@@ -81,14 +86,23 @@ func (s *slowReaders) count() int {
 	return s.total
 }
 
+var began = time.Now()
+
+// ticks is the time since the program began, and never 0. Setting the clock
+// does not change it.
+func ticks() int64 { return int64(time.Since(began)) + 1 }
+
 // pendingWrite watches the writes of one connection or response, of which there
 // is one at a time.
 type pendingWrite struct {
 	s      *slowReaders
 	client string
 	cut    func() // has the write fail, and those after it
+	// patient reports that it is not for the client that the write waits, or
+	// not for one client.
+	patient func() bool
 
-	since atomic.Int64 // when the one under way began, or 0
+	since atomic.Int64 // when the one under way began, in ticks, or 0
 	armed atomic.Bool  // the timer runs
 
 	mu      sync.Mutex
@@ -98,7 +112,7 @@ type pendingWrite struct {
 }
 
 func (p *pendingWrite) begin() {
-	p.since.Store(time.Now().UnixNano())
+	p.since.Store(ticks())
 	if !p.armed.Load() {
 		p.arm()
 	}
@@ -127,7 +141,7 @@ func (p *pendingWrite) look() {
 		return
 	}
 	since := p.since.Load()
-	waited := time.Duration(time.Now().UnixNano() - since)
+	waited := time.Duration(ticks() - since)
 	if since == 0 || waited < p.s.often {
 		p.uncount()
 		if since == 0 {
@@ -140,7 +154,7 @@ func (p *pendingWrite) look() {
 		p.timer.Reset(p.s.often)
 		return
 	}
-	if p.s.tooLong(p.client, !p.counted, waited) {
+	if p.s.tooLong(p.client, !p.counted, p.patient(), waited) {
 		p.counted = false
 		p.cut()
 		p.finish()
@@ -176,18 +190,29 @@ func (p *pendingWrite) stop() {
 
 // response returns the watch on a response over HTTP/2, where a client can
 // refuse one and read others. In HTTP/1 the connection has one.
-func (s *slowReaders) response(rw *respWriter, client identity.Client) *pendingWrite {
-	return &pendingWrite{s: s, client: identity.HostName(client.IP), cut: func() {
-		rw.cut.Store(true)
-		cutOff(rw.w)
-	}}
+//
+// The responses on a connection share what the line to the client can carry. So
+// long as something is being sent there, one that waits may just not have had its
+// turn: it takes minutes to load a page with many pictures over a slow line.
+func (s *slowReaders) response(rw *respWriter, client identity.Client, conn *watchedConn) *pendingWrite {
+	return &pendingWrite{
+		s: s,
+		// Apart from its connections, which must not end because many
+		// responses wait on one.
+		client:  "HTTP/2 " + identity.HostName(client.IP),
+		patient: func() bool { return conn != nil && conn.sending(s.short) },
+		cut: func() {
+			rw.cut.Store(true)
+			cutOff(rw.w)
+		},
+	}
 }
 
 // last is called when the handler of a response is about to return. The server
-// sends the rest of it then, a few kilobytes that nobody watches.
+// would send the rest of it afterwards, a few kilobytes, which nobody watches.
 func (p *pendingWrite) last(rw *respWriter) {
-	p.stop()
-	if rw.bytes > 0 && !rw.cut.Load() {
-		_ = http.NewResponseController(rw.w).SetWriteDeadline(time.Now().Add(p.s.short))
+	if rw.bytes > 0 {
+		_ = rw.FlushError()
 	}
+	p.stop()
 }
