@@ -696,8 +696,8 @@ func textIndicators(raw string) EncodingFlags {
 	if hasCaseToggle(raw) {
 		f |= EncCaseToggle
 	}
-	for _, tok := range tokens(raw) {
-		if len(tok) >= 40 && isBase64(tok) && hasMixedClasses(tok) {
+	for _, w := range tokens(raw) {
+		if tok := w.text; len(tok) >= 40 && isBase64(tok) && hasMixedClasses(tok) {
 			f |= EncBase64Blob
 			break
 		}
@@ -902,10 +902,16 @@ func isAlnum(c byte) bool {
 	return c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
 
+// word is a part of a text between delimiters.
+type word struct {
+	text  string
+	value bool // of the word before, which is its name: a=b, "a":"b"
+}
+
 // tokens splits text into bounded tokens on common delimiters.
-func tokens(s string) []string {
-	out := make([]string, 0, 16)
-	start := -1
+func tokens(s string) []word {
+	out := make([]word, 0, 16)
+	start, end := -1, 0
 	for i := 0; i <= len(s); i++ {
 		delim := i == len(s)
 		if !delim {
@@ -916,15 +922,16 @@ func tokens(s string) []string {
 		}
 		if delim {
 			if start >= 0 {
-				t := s[start:i]
-				if len(t) > maxTokenLen {
-					t = t[:maxTokenLen]
+				w := word{text: s[start:min(i, start+maxTokenLen)]}
+				switch s[end:start] {
+				case "=", `":"`, `": "`, `":`, `": `:
+					w.value = len(out) > 0
 				}
-				out = append(out, t)
+				out = append(out, w)
 				if len(out) >= maxTokens {
 					return out
 				}
-				start = -1
+				start, end = -1, i
 			}
 			continue
 		}
@@ -936,15 +943,15 @@ func tokens(s string) []string {
 }
 
 // normToken replaces id-like values so cache busters, timestamps and
-// object ids do not change the payload signature. before is the token before
-// it, which may be its name.
-func normToken(before, t string) string {
+// object ids do not change the payload signature. name is the word before.
+func normToken(name string, w word) string {
+	t := w.text
 	switch ph := classify(t); {
 	case ph != "":
 		return ph
 	case isTime(t):
 		return "{time}"
-	case numbersRequests[strings.ToLower(before)] && isPlain(t):
+	case w.value && numbersRequests[strings.ToLower(name)] && isPlain(t):
 		return "{id}"
 	}
 	return strings.ToLower(t)
@@ -969,18 +976,39 @@ func isPlain(t string) bool {
 	return true
 }
 
-// isTime reports a date, a time, or a part of them as tokens leaves it:
-// 2026-12-26T08, 07.123Z. An address is none.
+// isTime reports a date and a time as tokens leaves them, in ISO format
+// (2026-12-26T08, 07.123Z, 07-05, 20261226T080007Z) or in fractions of seconds
+// since 1970 with their unit (1735200000000ms). Other numbers with a hyphen or
+// a point may be codes, or a part of an address.
 func isTime(t string) bool {
-	if t == "" || len(t) > 40 || t[0] < '0' || t[0] > '9' || isDotted(t) {
+	digits := func(s string) int {
+		n := 0
+		for n < len(s) && s[n] >= '0' && s[n] <= '9' {
+			n++
+		}
+		return n
+	}
+	n := digits(t)
+	rest := t[n:]
+	switch {
+	case n == 4 && len(rest) >= 6 && rest[0] == '-' && digits(rest[1:]) == 2 && rest[3] == '-' && digits(rest[4:]) == 2:
+		rest = rest[6:]
+		return rest == "" || len(rest) == 3 && rest[0]|0x20 == 't' && digits(rest[1:]) == 2
+	case n == 8 && len(rest) >= 7 && rest[0]|0x20 == 't' && digits(rest[1:]) == 6:
+		return rest[7:] == "" || strings.EqualFold(rest[7:], "z")
+	case n >= 10:
+		return rest == "ms" || rest == "us" || rest == "ns" || rest == "s"
+	case n != 2 || t[:2] > "60" || rest == "":
 		return false
 	}
-	for i := range len(t) {
-		if (t[i] < '0' || t[i] > '9') && strings.IndexByte("-.+TZtz", t[i]) < 0 {
-			return false
-		}
+	// Seconds, and what follows them. A fraction alone has to be a usual one.
+	exact := false
+	if rest[0] == '.' {
+		n = digits(rest[1:])
+		exact, rest = n == 3 || n == 6 || n == 9, rest[1+n:]
 	}
-	return true
+	return rest == "" && exact || strings.EqualFold(rest, "z") ||
+		len(rest) == 3 && (rest[0] == '+' || rest[0] == '-') && digits(rest[1:]) == 2 && rest[1:] <= "14"
 }
 
 // Payload fingerprints the normalised path, query and body prefix in two
@@ -1014,9 +1042,10 @@ func payload(normPath, params, rawQuery string, body []byte, basic uint64) (sig,
 	}
 	if params != "" {
 		hash = fnvByte(hash, 2)
-		before := ""
-		for _, t := range tokens(params) {
-			before, t = t, normToken(before, t)
+		name := ""
+		for _, w := range tokens(params) {
+			t := normToken(name, w)
+			name = w.text
 			add("m:", t, 1)
 			hash = fnvString(fnvByte(hash, 0), t)
 		}
@@ -1025,17 +1054,19 @@ func payload(normPath, params, rawQuery string, body []byte, basic uint64) (sig,
 	if dq, err := url.QueryUnescape(q); err == nil {
 		q = dq
 	}
-	before := ""
-	for _, t := range tokens(q) {
-		before, t = t, normToken(before, t)
+	name := ""
+	for _, w := range tokens(q) {
+		t := normToken(name, w)
+		name = w.text
 		add("q:", t, 1)
 		hash = fnvString(fnvByte(hash, 0), t)
 	}
 	if len(body) > 0 {
 		hash = fnvByte(hash, 1)
-		before = ""
-		for _, t := range tokens(string(body[:min(len(body), maxBodySignature)])) {
-			before, t = t, normToken(before, t)
+		name = ""
+		for _, w := range tokens(string(body[:min(len(body), maxBodySignature)])) {
+			t := normToken(name, w)
+			name = w.text
 			add("b:", t, 1)
 			hash = fnvString(fnvByte(hash, 0), t)
 		}

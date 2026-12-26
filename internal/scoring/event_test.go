@@ -249,10 +249,16 @@ func TestPayloadIgnoresWhatNumbersRequests(t *testing.T) {
 		{"day=2026-12-26", "day=2026-12-27", true},
 
 		{"requestId=SQR101&q=tea", "requestId=SQR102&q=cup", false},
-		{"requestId='or 1", "requestId='and 1", true}, // a word there says nothing
+		{"requestId='or 1", "requestId='and 1", false},
 		{"requestId=1'or sleep(1)", "requestId=1'or char(1)", false},
 		{"requestId=$ne", "requestId=$gt", false},
 		{"code=SAVE101", "code=SAVE102", false},
+		{"code=482-913", "code=482-914", false},
+		{"code=48.29", "code=48.30", false},
+		{"from=1735200000000ms", "from=1735200010000ms", true},
+		{"from=20261226T080000Z", "from=20261226T080105Z", true},
+		{"from=2026-12-26T08:00:07-05:00", "from=2026-12-26T08:00:09-05:00", true},
+		{"nonce=&password=summer", "nonce=&password=winter", false},
 		{"user=cook1", "user=cook2", false},
 		{"url=127.0.0.1", "url=169.254.169.254", false},
 		{"day=2026-12-26", "day=2026-12-26'", true}, // see tokens: quotes separate
@@ -291,5 +297,36 @@ func TestDistinctHas(t *testing.T) {
 	}
 	if d.Has(in[0]) {
 		t.Error("a sketch that is full claims to know")
+	}
+}
+
+// An attacker may put such a name in front of what changes, where nobody reads
+// it. Only its own value is left out.
+func TestNamesOfNumbersHideNothing(t *testing.T) {
+	for _, c := range [][3]string{
+		{"", "--x\r\nContent-Disposition: form-data; name=\"password\"; nonce=\"\"\r\n\r\n%s\r\n--x--", ""},
+		{"", `<login><password nonce="">%s</password></login>`, ""},
+		{"", `<login><password nonce="1">%s</password></login>`, ""},
+		{"", `{"nonce":["%s"]}`, ""},
+		{"", `{"password[nonce]":{"$eq":"%s"}}`, ""},
+		{"password[nonce]=%s", "", ""},
+		{"nonce[]=%s", "", ""},
+		{"id=1%%20--%%20nonce%%0A%s%%20--%%20nonce%%0Aselect", "", ""},
+		{"id=1/*nonce*/%s/*nonce*/select", "", ""},
+		{"nonce=1%%20%s", "", ""},
+	} {
+		sig := func(word string) uint64 {
+			q, b := c[0], c[1]
+			if q != "" {
+				q = fmt.Sprintf(q, word)
+			} else {
+				b = fmt.Sprintf(b, word)
+			}
+			_, h := Payload("/login", q, []byte(b))
+			return h
+		}
+		if sig("summer") == sig("winter") {
+			t.Errorf("%s%s: a name hides what comes after it", c[0], c[1])
+		}
 	}
 }
