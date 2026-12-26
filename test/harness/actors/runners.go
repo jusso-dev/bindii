@@ -455,8 +455,15 @@ var canaryRE = regexp.MustCompile(`AWS_ACCESS_KEY_ID=(AKIA[A-Z0-9]+)`)
 // runCanaryReplayer reads a canary credential from a decoy, then presents
 // it later from a different address (the actor's second address).
 func runCanaryReplayer(ctx context.Context, a *Actor, env *Env) {
-	r := a.doBody(ctx, env, a.ip(0), "GET", "/.env")
-	m := canaryRE.FindStringSubmatch(r)
+	m := canaryRE.FindStringSubmatch(a.doBody(ctx, env, a.ip(0), "GET", "/.env"))
+	// All clients start at once, which may be more than the system lets wait for a
+	// connection. Without a key there is nothing to replay.
+	for tries := 0; m == nil && tries < 3; tries++ {
+		if !pause(ctx, env, time.Second) {
+			return
+		}
+		m = canaryRE.FindStringSubmatch(a.doBody(ctx, env, a.ip(0), "GET", "/.env"))
+	}
 	if !pause(ctx, env, 5*time.Second) {
 		return
 	}
