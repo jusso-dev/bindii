@@ -106,8 +106,9 @@ func NewTracing(ctx context.Context, o TracingOptions) (*Tracing, error) {
 			return nil, err
 		}
 	}
-	res, err := resource.Merge(resource.Default(), resource.NewWithAttributes(semconv.SchemaURL,
-		semconv.ServiceName("bindii"), semconv.ServiceVersion(o.Version)))
+	// Without a schema version, which would have to be that of the SDK: after an
+	// update of one of the two, the service would lose its name.
+	res, err := resource.Merge(resource.Default(), resource.NewSchemaless(semconv.ServiceName("bindii"), semconv.ServiceVersion(o.Version)))
 	if err != nil {
 		res = resource.Default()
 	}
