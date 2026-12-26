@@ -133,6 +133,9 @@ var groupFields = map[string]func(*Evt) string{
 	"evt.Guess":                 func(e *Evt) string { return itoa(e.Guess) },
 }
 
+// payloadField is the one that stands for a payload.
+const payloadField = "evt.PayloadSig"
+
 func itoa(i int) string { return fmt.Sprint(i) }
 
 func trunc(s string, n int) string {

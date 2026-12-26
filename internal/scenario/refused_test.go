@@ -3,6 +3,7 @@ package scenario
 import (
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -203,5 +204,81 @@ func TestGuessesFromOneAddress(t *testing.T) {
 		if n, action := run60(c.every, c.status, c.body); n > 0 {
 			t.Errorf("%s: %s after %d", name, action, n)
 		}
+	}
+}
+
+// Whoever looks for the reason of an outage opens one dashboard after another
+// and goes back in time. The queries are the same, with other steps.
+func TestLookingAroundWithoutTheSourceMatchesNothing(t *testing.T) {
+	r := rand.New(rand.NewPCG(4, 4)) // #nosec G404 -- reproducible
+	for round := range 20 {
+		e := bundled(t)
+		n := 0
+		for visit := range 10 {
+			at := time.Duration(visit) * 8 * time.Second
+			free := make([]time.Duration, 6) // connections
+			for p := range 12 {
+				slices.Sort(free)
+				took := time.Duration(5+r.IntN(40)) * time.Millisecond
+				x := ev("203.0.113.7", at+free[0], "/", 400)
+				free[0] += took
+				x.Method, x.ContentType, x.BrowserLike, x.Client.CorrelationKey, x.Took = "POST", asJSON, true, "browser", took
+				n++
+				x.SetText("/api/ds/query", fmt.Sprintf("ds_type=prometheus&requestId=SQR%d", n), fmt.Appendf(nil,
+					`{"queries":[{"refId":"A","expr":"rate(%s_%c_total[5m])","intervalMs":%d,"maxDataPoints":242}],"from":"%d","to":"%d"}`,
+					kitchen[p], 'a'+visit%2, 15000*(visit+1), 1798272008626-visit*3600000, 1798275608626+visit*8000))
+				if got := acted(run(e, x)); len(got) > 0 {
+					t.Fatalf("round %d: %v at visit %d, query %d", round, got, visit+1, p+1)
+				}
+			}
+		}
+	}
+}
+
+// During an outage, visitors with the same browser get errors for whatever their
+// pages ask for. The endpoint has served them before. An attacker who comes from
+// another address each time has never been served there.
+func TestAnOutageIsNoRotation(t *testing.T) {
+	for _, visited := range []bool{true, false} {
+		e := bundled(t)
+		held := map[string]bool{}
+		send := func(at time.Duration, visitor, query, status int) {
+			x := ev(fmt.Sprintf("203.0.%d.7", visitor), at, "/", status)
+			x.Method, x.ContentType, x.BrowserLike, x.Client.CorrelationKey, x.Took = "POST", asJSON, true, "browser", 40*time.Millisecond
+			x.SetText("/graphql", "", fmt.Appendf(nil, `{"query":"query { %s { %s } }","page":"%s"}`, kitchen[query%24], kitchen[(query*7+3)%24], kitchen[(query/3)%24]))
+			for _, m := range e.Process(x, 0) {
+				held[m.Scenario] = true
+			}
+		}
+		at := time.Duration(0)
+		for i := range 20 * 3 {
+			if visited {
+				send(at, i%20, i, 200)
+			}
+			at += time.Second
+		}
+		for i := range 20 * 3 {
+			send(at, i%20, 100+i, 500)
+			at += time.Second
+		}
+		if visited && len(held) > 0 || !visited && !held["bindii/agentic-proxy-rotation"] {
+			t.Errorf("visitors who were served before %t: %v", visited, held)
+		}
+	}
+	// One who was served there before does not get away with that.
+	e := bundled(t)
+	first := 0
+	for i := range 40 {
+		x := ev("203.0.113.9", time.Duration(i)*time.Second, "/", 500)
+		x.Method, x.ContentType, x.Client.CorrelationKey = "POST", asForm, "agent"
+		if x.SetText("/api/search", "", []byte("q="+kitchen[i%24]+"' "+kitchen[(i*7+3)%24])); i == 0 {
+			x.SetStatus(200)
+		}
+		if first == 0 && len(acted(run(e, x))) > 0 {
+			first = i + 1
+		}
+	}
+	if first == 0 || first > 20 {
+		t.Errorf("an attacker who sends a good request first is held after %d", first)
 	}
 }

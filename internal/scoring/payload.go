@@ -103,7 +103,7 @@ func normToken(name string, w word) string {
 	id := t
 	if strings.IndexByte(t, '%') >= 0 { // base64 has characters that a form escapes
 		if u, err := url.PathUnescape(t); err == nil {
-			id = strings.TrimRight(u, "=")
+			id = u
 		}
 	}
 	switch ph := classify(id); {

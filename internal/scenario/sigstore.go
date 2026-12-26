@@ -33,6 +33,7 @@ type endpointSig struct {
 	endpoint uint64
 	payload  scoring.PayloadID
 	rejected float32
+	served   bool // the application has accepted a request there
 }
 
 // history is what an event looks like next to those of its group before it.
@@ -40,6 +41,7 @@ type history struct {
 	changed  bool // the payload differs from the one before
 	similar  bool // but not much
 	rejected bool // the application often rejects the group here
+	served   bool // it has accepted a request of the group here before; see Evt.ServedBefore
 }
 
 // index numbers the eight kinds of history.
@@ -72,14 +74,14 @@ const maxEndpoints = 16
 
 // seen records a request to the endpoint and compares it with those before
 // it. The first one that an endpoint gets differs from none.
-func (e *sigEntry) seen(endpoint uint64, payload scoring.PayloadID, rejected bool) (h history) {
+func (e *sigEntry) seen(endpoint uint64, payload scoring.PayloadID, rejected, accepted bool) (h history) {
 	i := slices.IndexFunc(e.last, func(x endpointSig) bool { return x.endpoint == endpoint })
 	share := float32(0)
 	switch {
 	case i >= 0:
 		share = e.last[i].rejected
 		change := e.last[i].payload.Change(payload)
-		h = history{changed: change != scoring.Same, similar: change == scoring.Similar, rejected: share >= oftenRejected}
+		h = history{changed: change != scoring.Same, similar: change == scoring.Similar, rejected: share >= oftenRejected, served: e.last[i].served}
 	case len(e.last) < maxEndpoints:
 		e.last = append(e.last, endpointSig{})
 		i = len(e.last) - 1
@@ -91,7 +93,7 @@ func (e *sigEntry) seen(endpoint uint64, payload scoring.PayloadID, rejected boo
 	if rejected {
 		share += rejectedWeight
 	}
-	e.last[0] = endpointSig{endpoint: endpoint, payload: payload, rejected: share}
+	e.last[0] = endpointSig{endpoint: endpoint, payload: payload, rejected: share, served: h.served || accepted}
 	return h
 }
 
@@ -153,6 +155,7 @@ func groupKind(field string) string {
 // data from ten of them has not changed anything.
 func (s *sigStore) history(ev *scoring.Event, e *Evt) map[string]history {
 	out := make(map[string]history, len(groupKinds))
+	accepted := ev.Status >= 200 && ev.Status < 300 && !ev.ByBindii && !e.Rejected
 	endpoint := s.endpoint(ev)
 	for _, k := range groupKinds {
 		v := groupFields[k](e)
@@ -162,7 +165,7 @@ func (s *sigStore) history(ev *scoring.Event, e *Evt) map[string]history {
 		key := k + "\x00" + v
 		if el, ok := s.m[key]; ok {
 			s.lru.MoveToFront(el)
-			out[k] = el.Value.(*sigEntry).seen(endpoint, ev.PayloadID(), e.Rejected)
+			out[k] = el.Value.(*sigEntry).seen(endpoint, ev.PayloadID(), e.Rejected, accepted)
 			continue
 		}
 		for s.lru.Len() >= s.max {
@@ -171,7 +174,7 @@ func (s *sigStore) history(ev *scoring.Event, e *Evt) map[string]history {
 			s.lru.Remove(back)
 		}
 		ent := &sigEntry{key: key}
-		ent.seen(endpoint, ev.PayloadID(), e.Rejected)
+		ent.seen(endpoint, ev.PayloadID(), e.Rejected, accepted)
 		s.m[key] = s.lru.PushFront(ent)
 	}
 	return out

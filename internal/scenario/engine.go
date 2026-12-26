@@ -156,6 +156,7 @@ func (e *Engine) Process(ev *scoring.Event, score float64) []Match {
 	defer e.mu.Unlock()
 	set := e.set.Load()
 	past := e.sigs.history(ev, &base)
+	base.ServedBefore = past["evt.Client.IP"].served
 	// Scenarios differ only in what depends on the groupby field (PayloadChanged,
 	// PayloadSimilar and OftenRejected), so few inputs are built per event, not one each.
 	var inputs [8]input
@@ -229,6 +230,8 @@ type hit struct {
 	host   uint64 // a hash of the host asked, for Def.ClearedBy
 	first  int64  // when the value first came, for Def.Burst
 	weight int
+	// payload is that of the request, if the value is one.
+	payload scoring.PayloadID
 }
 
 // Weights of a distinct value: of one, and of one that came with others (see
@@ -263,7 +266,8 @@ type source struct {
 	addr      netip.Addr   // the latest of them
 	n         int          // the weight of the events that counted, within the horizon of one another
 	burst     int          // of n, what came together with the last that had its full weight
-	excess    int          // of n, what came together beyond the weight of one event
+	excess    int          // of n, what came together beyond the weight of one event, and doubt
+	doubt     int          // of n, errors that may be the fault of the application (see Evt.brokenNow)
 	at, fired int64        // when the last of them was, and when it was last in a match
 }
 
@@ -294,7 +298,8 @@ func (s *Scenario) needs() int {
 // part reports whether the host has more than next to no part in what is
 // counted. All that comes at once adds no more than one event does, or a
 // visitor would have a part in what others do by loading a page whose session
-// has expired. Whoever passes the threshold alone has one in any case.
+// has expired. Errors of an application that has served the host before add
+// nothing. Whoever passes the threshold alone has a part in any case.
 func (x source) part(s *Scenario) bool {
 	return x.n-x.excess >= s.minPart()*weightFull || x.n >= s.needs()*weightFull
 }
@@ -312,7 +317,7 @@ func (s *Scenario) horizon() time.Duration {
 }
 
 // took records that an event from an address counted.
-func (g *group) took(s *Scenario, a netip.Addr, now time.Time, weight int) {
+func (g *group) took(s *Scenario, e *Evt, a netip.Addr, now time.Time, weight int) {
 	if s.Others() == "" || !a.IsValid() {
 		return
 	}
@@ -323,9 +328,9 @@ func (g *group) took(s *Scenario, a netip.Addr, now time.Time, weight int) {
 	if i := g.source(x.net); i >= 0 {
 		if y := g.from[i]; x.at-y.at <= int64(s.horizon()) {
 			x.n += y.n
-			x.excess = y.excess
+			x.excess, x.doubt = y.excess, y.doubt
 			if x.burst > 0 {
-				if x.burst += y.burst; x.burst > weightFull {
+				if x.burst += y.burst; x.burst > weightFull && !e.brokenNow() {
 					x.excess += weight
 				}
 			}
@@ -336,7 +341,17 @@ func (g *group) took(s *Scenario, a netip.Addr, now time.Time, weight int) {
 	} else if len(g.from) >= maxSources {
 		g.from = slices.Delete(g.from, 0, 1)
 	}
+	if e.brokenNow() {
+		x.excess, x.doubt = x.excess+weight, x.doubt+weight
+	}
 	g.from = append(g.from, x)
+}
+
+// outage reports whether all that counted may be the fault of the application,
+// which many visitors run into who happen to have the same browser.
+func (g *group) outage(s *Scenario, now time.Time) bool {
+	since := now.Add(-s.horizon()).UnixNano()
+	return !slices.ContainsFunc(g.from, func(x source) bool { return x.at >= since && x.doubt < x.n })
 }
 
 // weightWithin adds a distinct value when it first comes, because a repetition
@@ -355,7 +370,7 @@ func (g *group) weightWithin(s *Scenario, x hit) int {
 
 // weigh returns the weight of a new distinct value.
 func (g *group) weigh(s *Scenario, ev *scoring.Event, e *Evt) int {
-	if s.Burst > 0 && e.PayloadSimilar {
+	if s.Burst > 0 && (e.PayloadSimilar || s.Distinct == payloadField && g.hasSimilar(ev.PayloadID())) {
 		return weightBurst
 	}
 	if s.Burst > 0 && !g.counted.IsZero() && ev.Together(g.counted, g.countedTook, time.Duration(s.Burst)) {
@@ -363,6 +378,12 @@ func (g *group) weigh(s *Scenario, ev *scoring.Event, e *Evt) int {
 	}
 	g.counted, g.countedTook = ev.Time, ev.Took
 	return weightFull
+}
+
+// hasSimilar reports whether a payload is much the same as one that counted. The
+// queries of a page take turns, so the last one is not enough to compare with.
+func (g *group) hasSimilar(id scoring.PayloadID) bool {
+	return slices.ContainsFunc(g.hits, func(h hit) bool { return h.payload.Change(id) == scoring.Similar })
 }
 
 func (g *group) source(host netip.Prefix) int {
@@ -421,8 +442,8 @@ func (st *scenState) get(key string, now time.Time) *group {
 
 // hitCap bounds the distinct hashes kept per group: enough to reach the
 // distinct threshold or minimum and never more than MaxHitsPerGroup, so
-// memory per scenario is at most max_keys * MaxHitsPerGroup * 56 bytes
-// (about 140 MiB at the default 10,000 keys), and the per-event scan is
+// memory per scenario is at most max_keys * MaxHitsPerGroup * 72 bytes
+// (about 180 MiB at the default 10,000 keys), and the per-event scan is
 // bounded by the same constant.
 func hitCap(s *Scenario) int {
 	n := s.MinDistinct
@@ -531,7 +552,7 @@ func (st *scenState) process(s *Scenario, ev *scoring.Event, in input) (Match, b
 		gr.lastSeen = now
 		complete, counted := gr.sequence(s, in, now)
 		if counted {
-			gr.took(s, ev.Client.IP, now, weightFull)
+			gr.took(s, in.evt, ev.Client.IP, now, weightFull)
 		}
 		if complete {
 			return st.fire(s, gr, ev, groupVal, now)
@@ -566,7 +587,7 @@ func (st *scenState) process(s *Scenario, ev *scoring.Event, in input) (Match, b
 	g := st.get(groupVal, now)
 	g.lastSeen = now
 	if s.Type == TypeTrigger {
-		g.took(s, ev.Client.IP, now, weightFull)
+		g.took(s, in.evt, ev.Client.IP, now, weightFull)
 		return st.fire(s, g, ev, groupVal, now)
 	}
 	var dh uint64
@@ -598,10 +619,10 @@ func (st *scenState) process(s *Scenario, ev *scoring.Event, in input) (Match, b
 				}
 				return Match{}, false
 			}
-			g.hits = appendCapped(g.hits, hit{at: now, h: dh}, limit)
 			weight = g.weigh(s, ev, in.evt)
+			g.hits = appendCapped(g.hits, hit{at: now, h: dh, payload: ev.PayloadID()}, limit)
 		}
-		g.took(s, ev.Client.IP, now, weight)
+		g.took(s, in.evt, ev.Client.IP, now, weight)
 		g.level += float64(weight) / weightFull
 		if g.level > float64(s.Capacity) && (s.MinDistinct == 0 || len(g.hits) >= s.MinDistinct) {
 			fired = true
@@ -612,14 +633,14 @@ func (st *scenState) process(s *Scenario, ev *scoring.Event, in input) (Match, b
 		count := 0
 		if s.distinct != nil {
 			g.hits = expire(g.hits, now.Add(-time.Duration(s.Window)))
-			x := hit{at: now, h: dh, first: now.UnixNano(), weight: weightFull}
+			x := hit{at: now, h: dh, first: now.UnixNano(), weight: weightFull, payload: ev.PayloadID()}
 			if s.cleared != nil {
 				x.host = maphash.String(st.seed, ev.Host)
 			}
 			fresh := !containsHash(g.hits, dh)
 			if fresh {
 				x.weight = g.weigh(s, ev, in.evt)
-				g.took(s, ev.Client.IP, now, x.weight)
+				g.took(s, in.evt, ev.Client.IP, now, x.weight)
 			}
 			if s.Burst > 0 {
 				count = g.weightWithin(s, x) / weightFull
@@ -640,7 +661,7 @@ func (st *scenState) process(s *Scenario, ev *scoring.Event, in input) (Match, b
 			if g.ring == nil {
 				g.ring = newCounterRing(time.Duration(s.Window))
 			}
-			g.took(s, ev.Client.IP, now, weightFull)
+			g.took(s, in.evt, ev.Client.IP, now, weightFull)
 			g.ring.add(now, 1)
 			count = g.ring.most(now)
 		}
@@ -753,7 +774,9 @@ func (st *scenState) fire(s *Scenario, g *group, ev *scoring.Event, groupVal str
 	var took, from []netip.Addr
 	fresh := false // an address took part that the last decision was not for
 	if s.Others() != "" {
-		took, from, fresh = g.sources(s, now)
+		if took, from, fresh = g.sources(s, now); len(from) == 0 && len(took) > 0 && g.outage(s, now) {
+			return Match{}, false
+		}
 	}
 	if guard := time.Duration(s.ReentryGuard); guard > 0 && !g.lastFire.IsZero() && now.Sub(g.lastFire) < guard && !fresh {
 		return Match{}, false
