@@ -64,6 +64,7 @@ type Event struct {
 	MatchedRule        string // upstream WAF or app rule id if exposed
 	Decoy              bool   // request hit a decoy route
 	Broken             bool   // a server error for which the request is not to blame: it worked before, or fails for others, too
+	Outage             bool   // a server error for exactly what worked before, but for times
 	Known              bool   // the application is known to have the endpoint, whatever it answers now
 	ByBindii           bool   // answered by Bindii (a decoy, tarpit or block), not the application
 	Credentials        bool   // carried a password: basic authentication, or a field for one
@@ -72,8 +73,10 @@ type Event struct {
 	credentials        credentials
 	numbers            uint64 // see the function of that name
 	tricks             uint64 // see HeaderTricks
+	cameFrom           uint64 // a hash of the page that the Referer field names
 	passed             bool   // the password may have been refused all the same, see mayHaveRefused
 	formAgain          bool   // a form was answered with a page, see SetAnswer
+	sentBack           bool   // or by sending the visitor back to it
 	searched           bool   // by SearchGuess
 
 	// Derived attributes used by detectors.
@@ -99,7 +102,17 @@ func (ev *Event) SetBasicAuth(user, password string) {
 
 // SetHeaders makes what may be an attack in the header fields and cookies part of
 // the payload. Call it before SetText.
-func (ev *Event) SetHeaders(header http.Header) { ev.tricks = HeaderTricks(header) }
+func (ev *Event) SetHeaders(header http.Header) {
+	ev.tricks, ev.cameFrom = HeaderTricks(header), 0
+	if from := header.Get("Referer"); from != "" {
+		if u, err := url.Parse(from[:min(len(from), maxPathText)]); err == nil {
+			ev.cameFrom = page(u)
+		}
+	}
+}
+
+// page returns a hash of what an address says apart from the site.
+func page(u *url.URL) uint64 { return maphash.String(basicSeed, u.EscapedPath()+"?"+u.RawQuery) }
 
 // SetStatus completes the event with the response. What a 401 judges is the
 // credentials. With basic authentication, a client whose password has expired
@@ -165,11 +178,16 @@ func (ev *Event) basicRefused() bool {
 //
 // If the answer is a document or data, what was asked for is no asset, whatever
 // the end of its name: some applications ignore it, and others answer with their
-// start page to everything. If a form was sent, it may be the form again, while
-// most applications send a visitor who has signed in on to another page.
-func (ev *Event) SetAnswer(contentType string) {
-	if mt := MediaType(contentType); ev.Status == 200 && ev.isForm() {
-		ev.formAgain = mt == "text/html" || mt == "application/xhtml+xml"
+// start page to everything.
+//
+// location is where it sends the visitor. After a form to sign in most of them
+// send whoever got it right on to another page, and show the form again, or send
+// the visitor back to it, if a password was wrong.
+func (ev *Event) SetAnswer(contentType, location string) {
+	if ev.isForm() || ev.Method == "POST" && signIn.MatchString(ev.Path) {
+		mt := MediaType(contentType)
+		ev.formAgain = ev.Status == 200 && ev.isForm() && (mt == "text/html" || mt == "application/xhtml+xml")
+		ev.sentBack = ev.Status >= 301 && ev.Status <= 303 && ev.leadsBack(location)
 	}
 	if !ev.IsAsset || ev.Status < 200 || ev.Status >= 300 {
 		return
@@ -179,6 +197,28 @@ func (ev *Event) SetAnswer(contentType string) {
 		mt == "application/json" && !strings.HasSuffix(ev.Path, ".map"), strings.HasSuffix(mt, "+json"):
 		ev.IsAsset = false
 	}
+}
+
+// signInPage matches the paths of pages with a form to sign in, and wentWrong the
+// words in an address that say so.
+var (
+	signInPage = regexp.MustCompile(`(?i)(^|[^a-z])(log[-_]?[io]n|sign[-_]?[io]n|session/new|auth|connexion|anmeld[a-z]*|acceso|ingresar|entrar|accedi|inloggen)([^a-z]|$)`)
+	wentWrong  = regexp.MustCompile(`(?i)(^|[^a-z])(err|error|errors|fail|failed|failure|invalid|incorrect|wrong|denied|unauthori[sz]ed|badlogin)([^a-z]|$)`)
+)
+
+// leadsBack reports whether an address is that of the form that was sent, of a
+// page to sign in, of where the client says it came from, which is up to it, or
+// says that something went wrong.
+func (ev *Event) leadsBack(location string) bool {
+	u, err := url.Parse(location[:min(len(location), maxPathText)])
+	if err != nil || location == "" {
+		return false
+	}
+	if u.Path == "" && u.Host == "" { // ?error=1
+		return true
+	}
+	path, _ := NormalisePath(u.EscapedPath())
+	return path == ev.Path || page(u) == ev.cameFrom || signInPage.MatchString(path) || wentWrong.MatchString(path) || wentWrong.MatchString(u.RawQuery)
 }
 
 // loaded reports an asset that is there. A page loads hundreds of scripts and

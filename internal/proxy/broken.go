@@ -23,8 +23,12 @@ const (
 	// the hosts of each.
 	maxFailing      = 4096
 	maxFailingHosts = 8
-	// maxWorked bounds the requests remembered to have worked, see lately.
-	maxWorked = 32768
+	// maxWorked bounds what is remembered of requests that worked, see lately. It
+	// is up to three shapes for each.
+	maxWorked = 3 * 32768
+	// inARow is how often a request with numbers to calculate with has to fail,
+	// and never work in between, to have what happens to it called an outage.
+	inARow = 5
 	// maxCompared is the size of a request, and of its body, up to which it is
 	// compared with others.
 	maxCompared = 8 << 10
@@ -49,6 +53,9 @@ type brokenRequests struct {
 	mu     sync.Mutex
 	failed map[uint64]*failing
 	worked lately
+	// rows counts how often requests have failed since they last worked, whatever
+	// the numbers in them. Only those with numbers to calculate with are there.
+	rows map[uint64]int
 }
 
 type failing struct {
@@ -57,25 +64,50 @@ type failing struct {
 }
 
 // note records an answer of the application, and reports whether it is a server
-// error for which the request is not to blame.
-func (b *brokenRequests) note(rc *RequestContext, status int, now time.Time) bool {
+// error for which the request is not to blame, and whether exactly the same
+// request, but for times, worked before. The latter is a sign of an outage. The
+// former is none: somebody can ask for page 1 first, and then for page
+// 99999999999999999999.
+func (b *brokenRequests) note(rc *RequestContext, status int, now time.Time) (broken, outage bool) {
 	failed := status == http.StatusInternalServerError || status == http.StatusNotImplemented // from 502 on, it is a gateway's
 	if !failed && (status < 200 || status >= 300) && status != http.StatusNotModified || !allKnown(rc) {
-		return false
+		return false, false
 	}
 	b.once.Do(func() {
-		b.seed, b.failed = maphash.MakeSeed(), map[uint64]*failing{}
+		b.seed, b.failed, b.rows = maphash.MakeSeed(), map[uint64]*failing{}, map[uint64]int{}
 	})
 	r := rc.Request
-	k := scoring.Shape(b.seed, truncMethod(r.Method), rc.Route+" "+scoring.RequestPath(r.URL), r.URL.RawQuery, string(rc.bodyPrefix), kindOf(r.Header),
-		scoring.MediaType(r.Header.Get("Content-Type")) == "application/x-www-form-urlencoded")
+	kind, form := kindOf(r.Header), scoring.MediaType(r.Header.Get("Content-Type")) == "application/x-www-form-urlencoded"
+	shape := func(like scoring.Likeness) uint64 {
+		return scoring.Shape(b.seed, like, truncMethod(r.Method), rc.Route+" "+scoring.RequestPath(r.URL), r.URL.RawQuery, string(rc.bodyPrefix), kind, form)
+	}
+	k, loose, exact := shape(scoring.ShapeUsual), shape(scoring.ShapeWords), shape(scoring.ShapeExact)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if !failed {
 		b.worked.add(k, maxWorked)
-		return false
+		b.worked.add(exact, maxWorked)
+		if loose != k {
+			b.worked.add(loose, maxWorked)
+			delete(b.rows, loose)
+		}
+		return false, false
 	}
-	return b.others(k, identity.HostNet(rc.Client.IP), now) >= failingHosts || b.worked.has(k)
+	broken, outage = b.others(k, identity.HostNet(rc.Client.IP), now) >= failingHosts || b.worked.has(k), b.worked.has(exact)
+	// Whoever reads a database letter by letter is told by errors that come now
+	// and then. In an outage, pages that ask for one thing after another get
+	// nothing else.
+	if loose != k && b.worked.has(loose) {
+		if _, ok := b.rows[loose]; !ok && len(b.rows) >= maxFailing {
+			for old := range b.rows { // any, as the order is random
+				delete(b.rows, old)
+				break
+			}
+		}
+		b.rows[loose]++
+		broken = broken || b.rows[loose] > inARow
+	}
+	return broken, outage
 }
 
 // kindOf returns what has to be the same besides the text of two requests: how

@@ -92,6 +92,7 @@ type recent struct {
 	asset    bool
 	html     bool
 	rejected bool   // see Event.Rejected
+	held     bool   // answered by Bindii
 	resource uint32 // a hash of the path, whatever the method
 }
 
@@ -500,7 +501,7 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, several bool) 
 	cur := recent{
 		at: now, pathHash: ph, payload: ev.PayloadID(), status: uint16(min(ev.Status, 999)), enc: ev.Encoding,
 		method: methodCode(ev.Method), ctHash: uint32(maphash.String(seed, ev.ContentType)),
-		id: ev.IDValue, asset: ev.IsAsset, html: ev.AcceptsHTML, rejected: rejected, resource: uint32(maphash.String(seed, ev.Path)), // #nosec G115 -- a hash
+		id: ev.IDValue, asset: ev.IsAsset, html: ev.AcceptsHTML, rejected: rejected, held: ev.ByBindii, resource: uint32(maphash.String(seed, ev.Path)), // #nosec G115 -- a hash
 	}
 	// What Bindii answered says nothing about how the application takes what the
 	// client sends. If it counted, whoever is held would soon look harmless.
@@ -531,6 +532,9 @@ func (w *Window) follow(ev *Event, prev, cur *recent, again bool) {
 	// Probe-mutate-retry: previous attempt was rejected and the next targets
 	// the same endpoint with a materially different payload, quickly.
 	if change := prev.payload.Change(cur.payload); prev.pathHash == cur.pathHash && change != Same {
+		if change == OtherNumbers {
+			change = change.Tells(w.rejectedShare(cur.pathHash))
+		}
 		// What a page sends at once cannot be a reaction to the answers.
 		// A client could send what it tries out in batches, so it does
 		// count, but less. So does a payload that is much the same.
@@ -560,6 +564,20 @@ func (w *Window) follow(ev *Event, prev, cur *recent, again bool) {
 			w.encodingShifts++
 		}
 	}
+}
+
+// rejectedShare returns how many of the latest requests to an endpoint the
+// application rejected. With fewer than four there is little to go by.
+func (w *Window) rejectedShare(pathHash uint64) float64 {
+	n, rejected := 0, 0
+	for i := range min(w.recentN, recentRing) {
+		if r := &w.recent[i]; r.pathHash == pathHash && !r.held {
+			if n++; r.rejected {
+				rejected++
+			}
+		}
+	}
+	return float64(rejected) / float64(max(n, 4))
 }
 
 // retryGap is the longest gap between a failure and a retry that counts as

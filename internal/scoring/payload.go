@@ -10,8 +10,10 @@ import (
 
 // PayloadID tells how much a payload differs from another one.
 type PayloadID struct {
-	Sig         uint64 // Event.PayloadSig
-	hash, guess uint32 // of Event.PayloadHash, and of Event.Guess and Event.numbers
+	Sig     uint64 // Event.PayloadSig
+	hash    uint32 // of Event.PayloadHash
+	guess   uint16 // of Event.Guess
+	numbers uint16 // of Event.numbers
 }
 
 // Change is how much a payload differs from another.
@@ -21,31 +23,53 @@ type Change uint8
 // every few seconds, the next event for a webhook, the next value of a sensor.
 // But someone who tries things out can surround them with as much that stays the
 // same, so that counts as well, but less.
+//
+// OtherNumbers is the same but for numbers that a database may calculate with.
+// Whoever reads a password that way sends the same words each time: is the third
+// letter after 96? But so does a page that asks for one order after another in
+// GraphQL. The answers tell: see Tells.
 const (
 	Same Change = iota
 	Similar
+	OtherNumbers
 	Different
 )
+
+// Tells returns what a change is where an endpoint has rejected this share of the
+// latest requests. Nobody reads anything out of a database if the answer is the
+// same each time, so other numbers are not much of a change then.
+func (c Change) Tells(rejected float64) Change {
+	switch {
+	case c != OtherNumbers:
+		return c
+	case rejected >= 0.7:
+		return Similar
+	}
+	return Different
+}
 
 // PayloadID returns that of the event.
 func (ev *Event) PayloadID() PayloadID {
 	fold := func(h uint64) uint32 { return uint32(h ^ h>>32) } // #nosec G115 -- a hash
-	id := PayloadID{Sig: ev.PayloadSig, hash: fold(ev.PayloadHash)}
-	if g := ev.Guess() ^ ev.numbers; g != 0 {
-		id.guess = fold(g) | 1
+	short := func(h uint64) uint16 {
+		if h == 0 {
+			return 0
+		}
+		return uint16(fold(h)) | 1 // #nosec G115 -- a part of a hash
 	}
-	return id
+	return PayloadID{Sig: ev.PayloadSig, hash: fold(ev.PayloadHash), guess: short(ev.Guess()), numbers: short(ev.numbers)}
 }
 
 // Change compares two payloads. Another password, or the same one for another
-// user, is always different, whatever else is in the request. So are other
-// numbers for a database to calculate with.
+// user, is always different, whatever else is in the request.
 func (p PayloadID) Change(q PayloadID) Change {
 	switch {
 	case p.hash != 0 && p.hash == q.hash:
 		return Same
 	case p.guess != 0 && q.guess != 0 && p.guess != q.guess, SignaturesDiffer(p.Sig, q.Sig):
 		return Different
+	case p.numbers != 0 && q.numbers != 0 && p.numbers != q.numbers:
+		return OtherNumbers
 	case p.hash == 0 || q.hash == 0: // nothing more is known
 		return Same
 	}
@@ -248,6 +272,18 @@ func codeInPath(rawPath string) string {
 	return rawPath
 }
 
+// isNumber reports a number as a database reads it: 64, 64.0, 6.4e1, 0x40, also
+// with what comes after it: 64--. Times are none, nor are 5m and 7a3f.
+func isNumber(s string) bool {
+	if s == "" || s[0] < '0' || s[0] > '9' || isTime(s) || isDotted(s) {
+		return false
+	}
+	if len(s) > 2 && s[0] == '0' && s[1]|0x20 == 'x' {
+		return isHexRun(s[2:])
+	}
+	return strings.Trim(s, "0123456789.eE+-") == ""
+}
+
 // numbers returns a hash of the numbers in values that may tell a database or a
 // shell to calculate something, or 0. Whoever reads a password that way sends the
 // same words each time: is the 3rd letter after 96? Numbers of ten digits are
@@ -262,7 +298,7 @@ func numbers(rawPath, rawQuery string, body []byte, contentType string) uint64 {
 		}
 		_ = h.WriteByte(1)
 		_ = eachToken(s, func(w word) bool {
-			if t := strings.TrimLeft(w.text, "0"); isInt(w.text) && len(t) < 10 && (len(w.text) != 2 || w.before != ":") {
+			if t := strings.TrimLeft(w.text, "0"); isNumber(w.text) && len(t) < 10 && (len(w.text) != 2 || w.before != ":") {
 				found = true
 				_, _ = h.WriteString(t)
 				_ = h.WriteByte(0)

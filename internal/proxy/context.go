@@ -79,9 +79,12 @@ type ResponseMeta struct {
 	Bytes    int64
 	Duration time.Duration
 	Type     string // the Content-Type field
+	Location string // the field of that name, where a redirect leads
 	// Broken reports a server error for which the request is not to blame (see
 	// brokenRequests).
 	Broken bool
+	// Outage reports a server error for exactly what worked before.
+	Outage bool
 	// Known reports that the application has this endpoint (see
 	// knownEndpoints).
 	Known bool

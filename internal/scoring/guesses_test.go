@@ -17,46 +17,76 @@ func TestGuesses(t *testing.T) {
 	for name, c := range map[string]struct {
 		method, path, contentType string
 		status                    int
-		answer                    string
+		answer                    string // the type of the answer, or where it sends the visitor
 		byBindii                  bool
 		sent                      []sent
 	}{
 		"other passwords for a user": {"POST", "/wp-login.php", asForm, 200, page, false, []sent{
 			{"log=cook&pwd=kettle", no}, {"log=cook&pwd=teapot", guess}, {"log=cook&pwd=saucer", guess}, {"log=cook&pwd=teapot", no},
 		}},
-		"sent back to the form": {"POST", "/enter", asForm, 302, "", false, []sent{
+		"sent back to the form": {"POST", "/enter", asForm, 302, "https://shop.example/enter", false, []sent{
 			{"email=a@example.com&password=summer", no}, {"email=a@example.com&password=winter", guess}, {"email=A@Example.com&password=autumn", guess},
 		}},
 		"other users for a password, and the form again": {"POST", "/enter", asForm, 200, page, false, []sent{
 			{"email=a@example.com&password=summer", no}, {"email=b@example.com&password=summer", spray}, {"email=c@example.com&password=summer", spray},
 			{"email=c@example.com&password=summer", no}, {"email=c@example.com&password=winter", guess},
 		}},
-		"a class with the password that all get first": {"POST", "/enter", asForm, 302, page, false, []sent{
+		"sent back with an error": {"POST", "/api/auth/callback/credentials", asForm, 302, "/start?error=CredentialsSignin", false, []sent{
+			{"username=cook&password=summer", no}, {"username=cook&password=winter", guess},
+		}},
+		"sent to the page to sign in": {"POST", "/session", asForm, 302, "/account/log-in", false, []sent{{"username=cook&password=summer", no}, {"username=cook&password=winter", guess}}},
+		"sent on to another page": {"POST", "/login", asForm, 303, "/dashboard?from=login", false, []sent{
+			{"username=cook&password=summer", no}, {"username=cook&password=winter", no}, {"username=cook&password=autumn", no},
+		}},
+		"sent nowhere": {"POST", "/login", asForm, 302, "", false, []sent{{"username=cook&password=summer", no}, {"username=cook&password=winter", no}}},
+		"made-up names before the real one": {"POST", "/wp-login.php", asForm, 200, page, false, []sent{
+			{"log=m1&pwd=kettle", no}, {"log=admin&log2=m1&pwd=kettle", no}, {"log=m2&pwd=teapot", no}, {"log=admin&log2=m2&pwd=teapot", guess},
+		}},
+		"the same name in many ways": {"POST", "/wp-login.php", asForm, 200, page, false, []sent{
+			{"log=admin&pwd=kettle", no}, {"log=%26k1%3Badmin&pwd=teapot", guess}, {"log=ad%3Cb%3Emin&pwd=saucer", guess}, {"log=+Admin+&pwd=filter", guess}, {"log=ad%2541min&pwd=spoon", guess},
+		}},
+		"a name of the form (Drupal)": {"POST", "/user/login", asForm, 200, page, false, []sent{
+			{"name=ann&pass=kettle&form_build_id=form-a&form_id=user_login_form&op=Log+in", no}, {"name=ben&pass=teapot&form_build_id=form-b&form_id=user_login_form&op=Log+in", no},
+			{"name=ben&pass=saucer&form_build_id=form-c&form_id=user_login_form&op=Log+in", guess},
+		}},
+		"a button in Russian (WooCommerce)": {"POST", "/my-account", asForm, 200, page, false, []sent{
+			{"username=ann&password=kettle&rememberme=forever&login=%D0%92%D0%BE%D0%B9%D1%82%D0%B8", no}, {"username=ben&password=teapot&login=%D0%92%D0%BE%D0%B9%D1%82%D0%B8", no},
+		}},
+		"a box and no better name (Zabbix)": {"POST", "/index.php", asForm, 200, page, false, []sent{
+			{"name=Admin&password=kettle&autologin=1&enter=Sign+in", no}, {"name=Admin&password=teapot&autologin=1&enter=Sign+in", guess},
+		}},
+		"two who type at the same time": {"POST", "/signup/check", asForm, 200, page, false, []sent{
+			{"user=ann&password=kett", no}, {"user=ben&password=sauc", no}, {"user=ann&password=kettl", no}, {"user=ben&password=sauce", no}, {"user=ann&password=kettle", no}, {"user=ben&password=saucer", no},
+		}},
+		"entries that are imported": {"POST", "/api/login/entries", json, 201, json, false, []sent{
+			{`{"username":"cook","password":"kettle"}`, no}, {`{"username":"cook","password":"teapot"}`, no},
+		}},
+		"a class with the password that all get first": {"POST", "/enter", asForm, 302, "/start", false, []sent{
 			{"email=a@example.com&password=summer", no}, {"email=b@example.com&password=summer", no}, {"email=c@example.com&password=summer", no},
 		}},
 		"the same with data": {"POST", "/api/login", json, 200, json, false, []sent{
 			{`{"user":"ann","password":"summer"}`, no}, {`{"user":"ben","password":"summer"}`, no},
 		}},
-		"a class signs in": {"POST", "/login", asForm, 303, "", false, []sent{
+		"a class signs in": {"POST", "/login", asForm, 303, "/login/code", false, []sent{
 			{"user=ann&password=kettle", no}, {"user=ben&password=teapot", no}, {"user=cat&password=saucer", no},
 		}},
-		"typing": {"POST", "/signup/check", asForm, 200, json, false, []sent{
+		"typing": {"POST", "/signup/check", asForm, 200, page, false, []sent{
 			{"email=a@example.com&password=kett", no}, {"email=a@example.com&password=kettl", no}, {"email=a@example.com&password=kettle", no},
 			{"email=a@example.com&password=kettle12", no}, {"email=a@example.com&password=kettle1", no}, {"email=a@example.com&password=kettl", no},
-			{"email=a@example.com&password=kettler", guess}, {"email=a@example.com&password=kettlers", no}, {"email=b@example.com&password=kettlers", no},
+			{"email=a@example.com&password=kettler", guess}, {"email=a@example.com&password=kettlers", no}, {"email=b@example.com&password=kettlers", spray},
 			{"email=a@example.com&password=teapot", guess},
 		}},
-		"typing a long one, with spaces": {"POST", "/signup/check", asForm, 200, json, false, []sent{
+		"typing a long one, with spaces": {"POST", "/signup/check", asForm, 200, page, false, []sent{
 			{"user=a&password=correct+horse+battery", no}, {"user=a&password=correct+horse+battery+s", no}, {"user=a&password=correct+horse+battery+st", no},
 			{"user=a&password=correct, horse, battery", guess}, {"user=a&password=correct, horse, battery s", no},
 		}},
-		"made shorter, and longer again": {"POST", "/login", asForm, 200, json, false, []sent{
+		"made shorter, and longer again": {"POST", "/login", asForm, 200, page, false, []sent{
 			{"user=cook&password=Company1", no}, {"user=cook&password=Company", no}, {"user=cook&password=Company2", guess},
 		}},
 		"both at once": {"POST", "/login", asForm, 200, page, false, []sent{
 			{"user=ann&password=summer", no}, {"user=ben&password=winter", no}, {"user=ann&password=winter", guess},
 		}},
-		"typing it twice": {"POST", "/signup/check", asForm, 200, json, false, []sent{
+		"typing it twice": {"POST", "/signup/check", asForm, 200, page, false, []sent{
 			{"user=a&password=kettle12&again_password=", no}, {"user=a&password=kettle12&again_password=ke", no}, {"user=a&password=kettle12&again_password=kettl", no},
 			{"user=a&password=kettle12&again_password=kettle12", no},
 		}},
@@ -68,8 +98,8 @@ func TestGuesses(t *testing.T) {
 			{"user=ann&password=kett", no}, {"user=ben&password=kettle", no}, {"user=ben&password=saucer", guess},
 			{"user=ann&password=sauc", guess}, {"user=ben&password=saucier", guess},
 		}},
-		"the user after the password": {"POST", "/api/login", json, 200, json, false, []sent{
-			{`{"password":"kettle","user":"cook","at":"noon"}`, no}, {`{"password":"teapot","user":"cook","at":"one"}`, guess},
+		"the user after the password": {"POST", "/login", asForm, 200, page, false, []sent{
+			{"password=kettle&user=cook&at=noon", no}, {"password=teapot&user=cook&at=one", guess},
 		}},
 		"another field with a user name, new each time": {"POST", "/login", asForm, 200, page, false, []sent{
 			{"log=cook&user2=ann&pwd=kettle", no}, {"log=cook&user2=ben&pwd=teapot", guess}, {"user2=cat&log=cook&pwd=saucer", guess},
@@ -80,30 +110,30 @@ func TestGuesses(t *testing.T) {
 		"a name and an address for the same person": {"POST", "/signup", asForm, 200, page, false, []sent{
 			{"username=ann&email=ann@example.com&password=kettle", no}, {"username=ben&email=ben@example.com&password=teapot", no},
 		}},
-		"an account that all share": {"POST", "/signin", asForm, 302, "", false, []sent{
+		"an account that all share": {"POST", "/signin", asForm, 200, page, false, []sent{
 			{"account=acme&username=ann&password=kettle", no}, {"account=acme&username=ben&password=teapot", no},
 		}},
-		"an account alone": {"POST", "/signin", asForm, 302, "", false, []sent{{"account=cook&password=kettle", no}, {"account=cook&password=teapot", guess}}},
+		"an account alone": {"POST", "/signin", asForm, 302, "/signin?failed", false, []sent{{"account=cook&password=kettle", no}, {"account=cook&password=teapot", guess}}},
 		"a box to stay signed in, and a button": {"POST", "/confirm", asForm, 200, page, false, []sent{
 			{"user[remember_me]=0&password=kettle&login=Sign+In", no}, {"user[remember_me]=0&password=teapot&login=Sign+In", no},
 			{"autologin=on&password=saucer&login=Anmelden", no}, {"autologin=on&password=filter&login=Anmelden", no},
 		}},
 		"the user name in the place of the button": {"POST", "/login", asForm, 200, page, false, []sent{{"password=kettle&login=cook", no}, {"password=teapot&login=cook", guess}}},
-		"a code after the password": {"POST", "/login", asForm, 302, "", false, []sent{
+		"a code after the password": {"POST", "/login", asForm, 302, "/login", false, []sent{
 			{"email=ann@example.com&password=kettle", no}, {"email=ann@example.com&code=471100", no}, {"email=ann@example.com&password=kettle&otp=471101", no},
 			{"email=ann@example.com&password=kettle&otp=471102", no},
 		}},
-		"the password twice, then once": {"POST", "/register", asForm, 302, "", false, []sent{
+		"the password twice, then once": {"POST", "/register", asForm, 302, "/login", false, []sent{
 			{"email=ann@example.com&password=kettle&password_confirmation=kettle", no}, {"email=ann@example.com&password=kettle", no},
 		}},
-		"a terminal":     {"POST", "/clock", asForm, 302, "", false, []sent{{"account=acme&pin=4711", no}, {"account=acme&pin=4712", no}, {"account=acme&pin=4713", no}}},
-		"without a name": {"POST", "/door", asForm, 302, "", false, []sent{{"password=kettle", no}, {"password=teapot", no}}},
+		"a terminal":     {"POST", "/clock", asForm, 302, "/clock", false, []sent{{"account=acme&pin=4711", no}, {"account=acme&pin=4712", no}, {"account=acme&pin=4713", no}}},
+		"without a name": {"POST", "/door", asForm, 302, "/door", false, []sent{{"password=kettle", no}, {"password=teapot", no}}},
 		"a list that is searched, with a filled-in box to sign in": {"POST", "/users.aspx", asForm, 200, page, false, []sent{
 			{"txtUser=cook&txtPassword=teapot&FindUser=ann", no}, {"txtUser=cook&txtPassword=teapot&FindUser=ben", no},
-			{"txtUser=dora&txtPassword=kettle&FindUser=", no}, {"txtUser=dora&txtPassword=kettle&FindUser=ann", no}, {"txtUser=dora&txtPassword=saucer&FindUser=ann", guess},
+			{"txtUser=dora&txtPassword=kettle&FindUser=", no}, {"txtUser=dora&txtPassword=kettle&FindUser=emil", no}, {"txtUser=dora&txtPassword=saucer&FindUser=emil", guess},
 		}},
 		"data for a program that signs in": {"POST", "/api/login", json, 200, json, false, []sent{
-			{`{"user":"cook","password":"kettle"}`, no}, {`{"user":"cook","password":"teapot"}`, guess},
+			{`{"user":"cook","password":"kettle"}`, no}, {`{"user":"cook","password":"teapot"}`, no},
 		}},
 		"entries of a password manager": {"POST", "/api/entries", json, 201, json, false, []sent{
 			{`{"username":"cook","password":"kettle"}`, no}, {`{"username":"cook","password":"teapot"}`, no},
@@ -118,7 +148,11 @@ func TestGuesses(t *testing.T) {
 			ev := &Event{Method: c.method, ContentType: c.contentType, ByBindii: c.byBindii}
 			ev.SetText(c.path, "", []byte(s.body))
 			ev.SetStatus(c.status)
-			ev.SetAnswer(c.answer)
+			if c.status < 300 {
+				ev.SetAnswer(c.answer, "")
+			} else {
+				ev.SetAnswer(page, c.answer)
+			}
 			got := no
 			if again, sprayed := g.Note(ev); again && sprayed {
 				t.Errorf("%s, %d: both", name, i)
@@ -144,6 +178,7 @@ func TestGuesses(t *testing.T) {
 		ev, h := &Event{Method: "POST", ContentType: asForm}, g
 		ev.SetText("/login", "", []byte("user="+user+"&password=another"))
 		ev.SetStatus(200)
+		ev.SetAnswer("text/html", "")
 		if got, _ := h.Note(ev); got != want {
 			t.Errorf("another password for %q: %t", user, got)
 		}
@@ -156,7 +191,7 @@ func TestUserNames(t *testing.T) {
 		"user[login]": fieldUser, "user%5Blogin%5D": fieldOther, "log": fieldUser, "user_login": fieldUser, "email": fieldUser, "e-mail": fieldUser,
 		"emailAddress": fieldUser, "j_username": fieldUser, "pma_username": fieldUser, "loginfmt": fieldUser, "userID": fieldUser, "user2": fieldUser,
 		"ctl00$Main$UserName": fieldUser, "identifier": fieldUser, "benutzername": fieldUser, "username_field": fieldUser,
-		"account": fieldMaybeUser, "id": fieldMaybeUser, "customer_number": fieldMaybeUser, "phone": fieldMaybeUser, "name": fieldMaybeUser, "client_id": fieldMaybeUser,
+		"account": fieldMaybeUser, "id": fieldMaybeUser, "customer_number": fieldMaybeUser, "accountName": fieldMaybeUser, "form_id": fieldOther, "form_build_id": fieldOther, "first_name": fieldOther, "session_id": fieldOther, "phone": fieldMaybeUser, "name": fieldMaybeUser, "client_id": fieldMaybeUser,
 		"user[remember_me]": fieldOther, "remember": fieldOther, "userType": fieldOther, "user_agent": fieldOther, "blog": fieldOther, "catalog": fieldOther,
 		"": fieldOther, "q": fieldOther, "123": fieldOther, "address": fieldOther,
 	} {

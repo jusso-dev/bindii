@@ -31,9 +31,10 @@ func hash32(s string) uint32 {
 
 // Guesses are the latest passwords of a client that were not refused with an
 // error. Many applications answer a wrong password with 200 and the form again,
-// or send the visitor back to it, but some do the same if it is right, so the
-// answer does not tell. Whoever guesses tries another password for the same
-// user. When a class signs in, the user is another one each time.
+// or send the visitor back to it. But some do the same when it is right, when
+// they ask for a code next for example. So it takes both to call it a guess: such
+// an answer, and another password for the same user. When a class signs in, the
+// user is another one each time.
 type Guesses struct {
 	latest [8]struct{ user, password uint32 }
 	n      int
@@ -50,53 +51,59 @@ type Guesses struct {
 // after another.
 //
 // The latter is what an application has that gives everybody the same password
-// to begin with. So it takes an answer with the form again, and even then it is
+// to begin with. So it takes the form again as the answer, and even then it is
 // little to go by.
 func (g *Guesses) Note(ev *Event) (guess, sprayed bool) {
 	c := ev.credentials
 	if !ev.passed || ev.ByBindii || c.users[0] == 0 {
 		return false, false
 	}
-	// Known is somebody who has sent the password before. Some pages have a box
-	// to sign in that stays filled in, and another one to search for colleagues.
-	known, typing := false, false
-	for _, user := range c.users {
+	// A form may have a user name in more than one field, and an attacker can add
+	// some. So each of them counts on its own.
+	var added [maxUsers]uint32
+	known, typing, longer := false, false, false
+	for i, user := range c.users {
 		if user == 0 {
 			break
 		}
-		for _, p := range g.latest {
+		same, other, latest := false, false, uint32(0)
+		for j := range g.latest {
+			p := g.latest[(g.n+j)%len(g.latest)] // the latest is the last
 			switch {
-			case p.user == user && p.password == c.password:
-				known = true
 			case p.user == user:
-				guess = true
+				same, other = same || p.password == c.password, other || p.password != c.password
 				typing = typing || p.password == g.typed.password
+				latest = p.password
 			case p.password == c.password && p.user != 0:
 				sprayed = ev.formAgain
 			}
 		}
+		if same {
+			known = true
+			continue
+		}
+		added[i] = user
+		guess = guess || other
+		longer = longer || latest != 0 && latest != g.typed.password && slices.Contains(c.cuts[:], uint16(latest)) // #nosec G115 -- a part of a hash
 	}
 	last := g.typed
 	g.typed.password, g.typed.cuts, g.typed.shorter = c.password, c.cuts, known
-	if known {
-		return false, false
-	}
-	for _, user := range c.users {
+	for _, user := range added {
 		if user != 0 {
 			g.latest[g.n%len(g.latest)] = struct{ user, password uint32 }{user, c.password}
 			g.n++
 		}
 	}
-	if typing {
-		switch {
-		case slices.Contains(last.cuts[:], uint16(c.password)): // #nosec G115 -- a part of a hash
-			g.typed.shorter = true
-			return false, false
-		case slices.Contains(c.cuts[:], uint16(last.password)) && !last.shorter: // #nosec G115 -- a part of a hash
-			return false, false
-		}
+	// Somebody who types a password, or two who do that at the same time.
+	switch {
+	case typing && slices.Contains(last.cuts[:], uint16(c.password)): // #nosec G115 -- a part of a hash
+		g.typed.shorter = true
+		return false, false
+	case typing && !last.shorter && slices.Contains(c.cuts[:], uint16(last.password)), longer: // #nosec G115 -- a part of a hash
+		return false, false
 	}
-	return guess, sprayed && !guess
+	guess = guess && (ev.formAgain || ev.sentBack)
+	return guess, sprayed && !guess && !known
 }
 
 // credentialReader collects the credentials among the values of fields.
@@ -154,13 +161,18 @@ func (r *credentialReader) add(name, value string) (secret bool) {
 		lower := lowerASCII(name)
 		r.digits = r.digits || strings.Contains(lower, "cvv") || strings.Contains(lower, "cvc")
 	case fieldUser:
-		// A button has the name of what it does, and comes after the rest.
-		if lower := lowerASCII(name); len(r.secrets) > 0 && !more && strings.HasSuffix(strings.TrimRight(lower, "]"), "login") && isCaption(value) {
+		// A button has the name of what it does, and comes after the rest. A box
+		// is on or off.
+		if !more && (isSwitch(value) || len(r.secrets) > 0 && strings.HasSuffix(strings.TrimRight(lowerASCII(name), "]"), "login") && isCaption(value)) {
 			r.kind = fieldOther
 			return false
 		}
 		put(&r.users)
 	case fieldMaybeUser:
+		if !more && isSwitch(value) {
+			r.kind = fieldOther
+			return false
+		}
 		put(&r.others)
 	}
 	return r.kind == fieldPassword || r.kind == fieldCode
@@ -236,20 +248,30 @@ func joinValues(values [][]byte) (all string, letters int) {
 	return b.String(), letters
 }
 
-// userName returns a user name as most applications read it, or nothing if it is
-// none but the state of a box.
+// removed matches what WordPress takes out of a user name, so that an attacker
+// can write the same one in many ways: tags, entities and escapes.
+var removed = regexp.MustCompile(`<[^>]*>|&[^;\s]+;|%[0-9A-Fa-f]{2}`)
+
+// userName returns a user name as most applications read it.
 func userName(s string) string {
 	if strings.IndexByte(s, '%') >= 0 {
 		if u, err := url.PathUnescape(s); err == nil {
 			s = u
 		}
 	}
-	s = strings.ToLower(strings.Trim(s, "+ \x00\t"))
-	switch s {
-	case "0", "1", "on", "off", "true", "false", "yes", "no", "null":
-		return ""
+	if strings.ContainsAny(s, "<&%") {
+		s = removed.ReplaceAllString(s, "")
 	}
-	return s
+	return strings.ToLower(strings.Trim(s, "+ \x00\t"))
+}
+
+// isSwitch reports the state of a box, which is nobody's name.
+func isSwitch(value string) bool {
+	switch lowerASCII(value) {
+	case "0", "1", "on", "off", "true", "false", "yes", "no", "null", "forever":
+		return true
+	}
+	return false
 }
 
 // isCaption reports what stands on a button to sign in, in a few languages.
@@ -258,13 +280,18 @@ func isCaption(value string) bool {
 	if strings.ContainsAny(value, "+ ") && !strings.Contains(value, "@") && !strings.Contains(value, "%40") || strings.Contains(value, "%20") {
 		return true
 	}
+	for i := range len(value) { // in letters that names to sign in with hardly ever have
+		if value[i] >= 0x80 || value[i] == '%' && i+1 < len(value) && value[i+1] >= '8' {
+			return true
+		}
+	}
 	switch strings.Map(func(r rune) rune {
 		if r == '-' || r == '_' || r == '!' {
 			return -1
 		}
 		return r
 	}, value) {
-	case "login", "logon", "signin", "submit", "send", "ok", "go", "enter", "next", "continue", "confirm", "unlock", "verify",
+	case "login", "logon", "signin", "usernamepassword", "submit", "send", "ok", "go", "enter", "next", "continue", "confirm", "unlock", "verify",
 		"anmelden", "einloggen", "weiter", "senden", "connexion", "connecter", "valider", "entrar", "acceder", "ingresar", "enviar",
 		"accedi", "entra", "invia", "inloggen", "aanmelden", "verder", "logga", "loggain", "logind", "zaloguj":
 		return true
@@ -362,16 +389,27 @@ func userKind(name string) fieldKind {
 		switch {
 		case isUserWord(of):
 			return fieldUser
-		case last == "id" || last == "name" || last == "number" || last == "nr" || last == "no":
+		case isAccountWord(of) || of == "" && (last == "id" || last == "name"): // but not form_id
 			return fieldMaybeUser
 		}
-	case "account", "acct", "member", "customer", "phone", "mobile", "tel", "telephone", "uid", "nick", "nickname", "handle":
+		return fieldOther
+	}
+	if isAccountWord(last) {
 		return fieldMaybeUser
 	}
 	if isUserWord(last) {
 		return fieldUser
 	}
 	return fieldOther
+}
+
+func isAccountWord(w string) bool {
+	switch w {
+	case "account", "acct", "member", "customer", "client", "person", "staff", "employee", "student", "phone", "mobile", "tel", "telephone", "uid",
+		"nick", "nickname", "handle", "kunde", "kunden":
+		return true
+	}
+	return false
 }
 
 func isUserWord(w string) bool {

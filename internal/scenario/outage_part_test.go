@@ -70,7 +70,7 @@ decision: { action: tarpit, duration: 1m, scope: ip }
 `))
 	send := func(ip, host string, status int, broken bool) bool {
 		x := ev(ip, 0, "/", 0)
-		x.Broken, x.Host = broken, host
+		x.Broken, x.Outage, x.Host = broken, broken, host
 		x.SetText("/api/search", "q=kettle", nil)
 		x.SetStatus(status)
 		return len(run(e, x)) > 0
@@ -100,7 +100,7 @@ decision: { action: tarpit, duration: 1m, scope: ip }
 	// Whoever asks for many hosts does not fill the memory.
 	s := newSigStore(10)
 	for i := range 2 * maxFailing {
-		s.noteFailing(&scoring.Event{Broken: true, Host: string(rune('a'+i%26)) + string(rune('a'+i/26%26)) + string(rune('a'+i/676)), Time: t0})
+		s.noteFailing(&scoring.Event{Outage: true, Host: string(rune('a'+i%26)) + string(rune('a'+i/26%26)) + string(rune('a'+i/676)), Time: t0})
 	}
 	if n := len(s.failing); n != maxFailing {
 		t.Errorf("%d hosts remembered", n)

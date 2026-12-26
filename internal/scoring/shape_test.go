@@ -12,7 +12,9 @@ func TestShape(t *testing.T) {
 		form                      bool
 		kind                      string
 	}
-	shape := func(r request) uint64 { return Shape(seed, r.method, r.path, r.query, r.body, r.kind, r.form) }
+	shape := func(r request) uint64 {
+		return Shape(seed, ShapeUsual, r.method, r.path, r.query, r.body, r.kind, r.form)
+	}
 	const uuid, other = "0e3cc6c1-5b0c-4c1b-9d39-6c5a3c0a8d11", "6fd2a1f0-1c7f-4a55-8b1d-3f0f7a4f2c10"
 	for name, c := range map[string]struct {
 		as   request
@@ -137,6 +139,41 @@ func TestShape(t *testing.T) {
 	}
 }
 
+func TestShapeWithOtherNumbers(t *testing.T) {
+	seed := maphash.MakeSeed()
+	const id = `{"id":"1' and ascii(pw)>64","page":2}`
+	for name, c := range map[string]struct {
+		query, body, query2, body2 string
+		words, exact               bool // the same
+	}{
+		"calculated":           {"", id, "", `{"id":"1' and ascii(pw)>96","page":3}`, true, false},
+		"the same":             {"q=1", id, "q=1", id, true, true},
+		"another page":         {"page=1", "", "page=99999999999999999999", "", true, false},
+		"a day":                {"from=2026-12-26&to=2026-12-27T08:15:00", "", "from=2026-12-27&to=2026-12-28T09:30:59", "", true, true},
+		"a day that is none":   {"from=2026-12-26", "", "from=2026-99-99", "", true, false},
+		"no day in February":   {"from=2026-02-28", "", "from=2026-02-30", "", true, false},
+		"since 1970":           {"from=1798272008626", `{"to":1798272008}`, "from=1798275608626", `{"to":1798275608}`, true, true},
+		"escaped":              {"at=2026-12-26T08%3A15%3A00Z", "", "at=2026-12-27T09%3A16%3A01Z", "", true, true},
+		"the number of it":     {"requestId=SQR17", `{"traceId":"a1","q":"cups"}`, "requestId=SQR18", `{"traceId":"b2","q":"cups"}`, false, true},
+		"another word":         {"q=cups", "", "q=mugs", "", false, false},
+		"a quote":              {"q=cups", "", "q=cups'", "", false, false},
+		"minutes without time": {"q=a:15", "", "q=a:16", "", true, false},
+	} {
+		shape := func(like Likeness, query, body string) uint64 {
+			return Shape(seed, like, "POST", "/items", query, body, "", false)
+		}
+		if got := shape(ShapeWords, c.query, c.body) == shape(ShapeWords, c.query2, c.body2); got != c.words {
+			t.Errorf("%s: the words are the same: %t", name, got)
+		}
+		if got := shape(ShapeExact, c.query, c.body) == shape(ShapeExact, c.query2, c.body2); got != c.exact {
+			t.Errorf("%s: exactly the same: %t", name, got)
+		}
+	}
+	if q := "page=2&q=cups"; Shape(seed, ShapeWords, "GET", "/items/7", q, "", "", false) != Shape(seed, ShapeUsual, "GET", "/items/7", q, "", "", false) {
+		t.Error("without anything to calculate with, the words are not as usual")
+	}
+}
+
 // Whatever is put into a request, other than digits in a number or an id, makes
 // it another one. Only then is it safe to let off what worked before.
 func FuzzShapeSeesEveryCharacter(f *testing.F) {
@@ -154,9 +191,9 @@ func FuzzShapeSeesEveryCharacter(f *testing.F) {
 		with := s[:i] + string([]byte{c}) + s[i:]
 		shape := func(s string) uint64 {
 			if inPath {
-				return Shape(seed, "GET", s, "", "", "", false)
+				return Shape(seed, ShapeUsual, "GET", s, "", "", "", false)
 			}
-			return Shape(seed, "POST", "/", "", s, "", false)
+			return Shape(seed, ShapeUsual, "POST", "/", "", s, "", false)
 		}
 		if shape(s) == shape(with) {
 			t.Errorf("%q is the same as %q", with, s)

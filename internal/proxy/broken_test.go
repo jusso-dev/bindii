@@ -26,7 +26,8 @@ func brokenRequest(ip, method, target, body string) *RequestContext {
 // ask is one request a second later than the last.
 func (a *brokenAsk) ask(ip, method, target, body string, status int) bool {
 	a.now = a.now.Add(time.Second)
-	return a.b.note(brokenRequest(ip, method, target, body), status, a.now)
+	broken, _ := a.b.note(brokenRequest(ip, method, target, body), status, a.now)
+	return broken
 }
 
 // Visitors of a page whose backend is down get the same errors for the same
@@ -62,7 +63,7 @@ func TestBrokenRequests(t *testing.T) {
 	site := brokenRequest("203.0.113.1", "GET", "/", "")
 	site.Route = "other.example/"
 	a.ask("203.0.113.1", "GET", "/", "", 200)
-	if a.b.note(site, 500, a.now) {
+	if broken, _ := a.b.note(site, 500, a.now); broken {
 		t.Error("another site is the same request")
 	}
 	for i := range maxFailing + 100 {
@@ -106,11 +107,11 @@ func TestRequestsThatWorkedBefore(t *testing.T) {
 		}
 	}
 	word := func(i int) string { return fmt.Sprintf("%c%c%c%c", 'a'+i%26, 'a'+i/26%26, 'a'+i/676%26, 'a'+i/17576) }
-	for i := range maxWorked { // with other requests, it is remembered
+	for i := range maxWorked / 3 { // with other requests, it is remembered
 		a.ask(visitor, "GET", "/", word(i), 200)
 	}
 	if !a.ask(visitor, "POST", "/graphql", page, 500) {
-		t.Errorf("forgotten after %d others", maxWorked)
+		t.Errorf("forgotten after %d others", maxWorked/3)
 	}
 	for i := range 2 * maxWorked {
 		a.ask(visitor, "GET", "/more", word(i), 200)
@@ -142,7 +143,7 @@ func TestOnlyKnownRequestsAreCompared(t *testing.T) {
 		rc := brokenRequest("203.0.113.1", "POST", "/graphql", body)
 		c.change(rc)
 		b.note(rc, 200, time.Now())
-		if got := b.note(rc, 500, time.Now()); got != c.want {
+		if got, _ := b.note(rc, 500, time.Now()); got != c.want {
 			t.Errorf("%s: %t", name, got)
 		}
 	}
@@ -196,4 +197,70 @@ func TestAttackerWithServerErrorsIsHeld(t *testing.T) {
 		time.Sleep(20 * time.Millisecond) // observed in the background
 	}
 	t.Error("60 payloads in a row that all failed, and nothing happens")
+}
+
+// Some errors among answers tell somebody what a database holds. Nothing but
+// errors, whatever the numbers, tell of an outage.
+func TestBrokenWithNumbersToCalculateWith(t *testing.T) {
+	a := &brokenAsk{now: time.Now()}
+	order := func(i int) string { return fmt.Sprintf(`{"query":"{ order(id: %d) { total } }"}`, 1000+i) }
+	const visitor = "203.0.113.1"
+	for i := range 20 {
+		a.ask(visitor, "POST", "/graphql", order(i), 200)
+	}
+	for i := range 12 {
+		if got := a.ask(visitor, "POST", "/graphql", order(100+i), 500); got != (i >= inARow) {
+			t.Errorf("error %d in a row: %t", i+1, got)
+		}
+	}
+	if !a.ask(visitor, "POST", "/graphql", order(3), 500) {
+		t.Error("what worked is to blame")
+	}
+	a.ask(visitor, "POST", "/graphql", order(200), 200)
+	for i := range 40 { // two of three
+		status := 500
+		if i%3 == 0 {
+			status = 200
+		}
+		if a.ask(visitor, "POST", "/graphql", order(300+i), status) {
+			t.Errorf("error %d among others is not to blame", i)
+		}
+	}
+	if a.ask("198.51.100.2", "POST", "/other", order(1), 500) {
+		t.Error("nothing has worked there")
+	}
+	for i := range maxFailing + 100 {
+		word := fmt.Sprintf(`{"q":"%c%c%c (1)"}`, 'a'+i%26, 'a'+i/26%26, 'a'+i/676)
+		a.ask(visitor, "POST", "/graphql", word, 200)
+		a.ask(visitor, "POST", "/graphql", strings.Replace(word, "1", "2", 1), 500)
+	}
+	if n := len(a.b.rows); n > maxFailing {
+		t.Errorf("%d rows remembered", n)
+	}
+}
+
+// An outage is one if exactly what worked before fails, but for times.
+func TestSignOfAnOutage(t *testing.T) {
+	var b brokenRequests
+	send := func(ip, target string, status int) bool {
+		_, outage := b.note(brokenRequest(ip, "GET", target, ""), status, time.Now())
+		return outage
+	}
+	const visitor, other = "203.0.113.1", "198.51.100.2"
+	for _, target := range []string{"/orders?page=1", "/report?from=2026-12-26", "/chart?from=1798272008626"} {
+		send(visitor, target, 200)
+	}
+	for target, want := range map[string]bool{
+		"/orders?page=1": true, "/orders?page=99999999999999999999": false, "/report?from=2026-12-27": true, "/report?from=2026-99-99": false,
+		"/chart?from=1798275608626": true, "/chart?from=9999999999999": false, "/orders?page=1'": false,
+	} {
+		for _, ip := range []string{visitor, other, "192.0.2.1", "192.0.2.77", "10.0.0.1"} { // that it fails for many is no sign
+			if got := send(ip, target, 500); got != want {
+				t.Errorf("%s: %t", target, got)
+			}
+		}
+	}
+	if send(visitor, "/orders?page=1", 400) || send(visitor, "/orders?page=1", 502) || send(visitor, "/orders?page=1", 200) {
+		t.Error("only an error of the application is a sign")
+	}
 }

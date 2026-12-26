@@ -20,7 +20,7 @@ func TestOnePasswordForManyUsers(t *testing.T) {
 			x.Method, x.ContentType, x.BrowserLike, x.Client.CorrelationKey = "POST", asForm, true, fmt.Sprint("browser", i)
 			x.SetText("/wp-login.php", "", fmt.Appendf(nil, "log=%s%d&pwd=summer&wp-submit=Log+In", kitchen[i%24], i))
 			x.SetStatus(c.status)
-			x.SetAnswer("text/html; charset=UTF-8")
+			x.SetAnswer("text/html; charset=UTF-8", map[int]string{302: "/wp-admin/"}[c.status])
 			for _, m := range e.Process(x, 0) {
 				if m.Action != "log" && first == 0 {
 					first, by = i+1, m.Scenario

@@ -6,6 +6,20 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
+)
+
+// Likeness is how much two requests have to have in common for the same shape.
+type Likeness uint8
+
+const (
+	// ShapeUsual is what Shape describes.
+	ShapeUsual Likeness = iota
+	// ShapeWords leaves out all numbers, also those to calculate with. Without
+	// any of the latter it is the same as ShapeUsual.
+	ShapeWords
+	// ShapeExact leaves out times, and what only numbers requests.
+	ShapeExact
 )
 
 // Shape hashes a request with everything that is in it, except which numbers
@@ -18,44 +32,52 @@ import (
 // with: whoever reads a password letter by letter asks the same question again
 // and again, each time with other numbers, and only some of them fail. kind is
 // what else has to be the same.
-func Shape(seed maphash.Seed, method, path, rawQuery, body, kind string, form bool) uint64 {
-	var h maphash.Hash
+func Shape(seed maphash.Seed, like Likeness, method, path, rawQuery, body, kind string, form bool) uint64 {
+	h := shaper{like: like}
 	h.SetSeed(seed)
+	if like == ShapeExact {
+		_ = h.WriteByte(1)
+	}
 	_, _ = h.WriteString(method)
 	_ = h.WriteByte(0)
 	_, _ = h.WriteString(kind)
 	_ = h.WriteByte(0)
-	shapeValue(&h, path, keyInPath.ReplaceAllString(path, ""))
+	h.value(path, keyInPath.ReplaceAllString(path, ""))
 	_ = h.WriteByte(0)
-	shapeForm(&h, rawQuery)
+	h.form(rawQuery)
 	_ = h.WriteByte(0)
 	if form {
-		shapeForm(&h, body)
+		h.form(body)
 	} else {
-		shapeBody(&h, body)
+		h.body(body)
 	}
 	return h.Sum64()
+}
+
+type shaper struct {
+	maphash.Hash
+	like Likeness
 }
 
 // keyInPath matches the key of an entity as OData has it: /Orders(7).
 var keyInPath = regexp.MustCompile(`\((?:[0-9]+|'[A-Za-z0-9 _-]*')\)`)
 
-// shapeBody hashes a body value by value, the strings of JSON and the texts of
+// body hashes a body value by value, the strings of JSON and the texts of
 // XML, and any other all at once.
-func shapeBody(h *maphash.Hash, s string) {
+func (h *shaper) body(s string) {
 	text := strings.TrimLeft(s, " \t\r\n")
 	switch {
-	case text == "":
+	case text == "" || h.like == ShapeExact:
 	case isJSON(text):
-		eachString(s, func(part string) { shapeValue(h, part, part) })
+		eachString(s, func(part string) { h.value(part, part) })
 		return
 	case text[0] == '<' && !strings.Contains(s, "<![CDATA["): // where a text may have one, too
 		for part := range strings.SplitAfterSeq(s, "<") {
-			shapeValue(h, part, part)
+			h.value(part, part)
 		}
 		return
 	}
-	shapeValue(h, s, s)
+	h.value(s, s)
 }
 
 func isJSON(text string) bool {
@@ -77,15 +99,53 @@ func eachString(s string, f func(string)) {
 	f(s[start:])
 }
 
-// shapeValue hashes a value as it is if part, which is most of it, may tell a
+// value hashes a value as it is if part, which is most of it, may tell a
 // program to calculate something, and else like any text.
-func shapeValue(h *maphash.Hash, s, part string) {
-	if mayCalculate(part) {
+func (h *shaper) value(s, part string) {
+	switch {
+	case h.like == ShapeExact:
+		h.exact(s)
+	case h.like == ShapeUsual && mayCalculate(part):
 		_ = h.WriteByte(7)
-		shapeLiteral(h, s)
-		return
+		h.literal(s)
+	default:
+		h.text(s)
 	}
-	shapeText(h, s)
+}
+
+// exact hashes a value as it is, apart from times and from what only numbers
+// requests. A page may ask for the last hour again, but no visitor for page
+// 99999999999999999999.
+func (h *shaper) exact(s string) {
+	last, clock := "", false
+	end := eachToken(s, func(w word) bool {
+		h.literal(w.before)
+		clock = clock && (w.before == ":" || w.before == "T" || w.before == " ") && len(w.text) >= 2 && w.text[:2] < "60" || isDate(w.text)
+		switch {
+		case clock, w.value() && numbersRequests[lowerASCII(last)]:
+			_ = h.WriteByte(3)
+		case isInt(w.text) && w.text[0] == '1' && (len(w.text) == 10 || len(w.text) == 13 || len(w.text) == 16 || len(w.text) == 19):
+			_ = h.WriteByte(3)
+		default:
+			h.literal(w.text)
+		}
+		last = w.text
+		return true
+	})
+	h.literal(s[end:])
+}
+
+// isDate reports a day that there is, maybe with the hour after it: 2026-12-27,
+// 2026-12-27T08.
+func isDate(s string) bool {
+	if len(s) < len(time.DateOnly) {
+		return false
+	}
+	if _, err := time.Parse(time.DateOnly, s[:len(time.DateOnly)]); err != nil {
+		return false
+	}
+	rest := s[len(time.DateOnly):]
+	return rest == "" || len(rest) == 3 && rest[0] == 'T' && isInt(rest[1:]) && rest[1:] < "24"
 }
 
 // mayCalculate reports whether a text has what it takes for a function, a
@@ -108,9 +168,16 @@ func mayCalculate(s string) bool {
 	return false
 }
 
-// shapeForm hashes names and values that are escaped. What separates them is
+// form hashes names and values that are escaped. What separates them is
 // kept apart from the same characters inside them.
-func shapeForm(h *maphash.Hash, raw string) {
+func (h *shaper) form(raw string) {
+	if h.like == ShapeExact {
+		if s, err := url.QueryUnescape(raw); err == nil {
+			raw = s
+		}
+		h.exact(raw)
+		return
+	}
 	for pair := range strings.SplitSeq(raw, "&") {
 		for part := range strings.SplitSeq(pair, "=") {
 			if s, err := url.QueryUnescape(part); err == nil {
@@ -118,16 +185,16 @@ func shapeForm(h *maphash.Hash, raw string) {
 			} else {
 				_ = h.WriteByte(6) // as it is
 			}
-			shapeValue(h, part, part)
+			h.value(part, part)
 			_ = h.WriteByte(1)
 		}
 		_ = h.WriteByte(2)
 	}
 }
 
-// shapeText hashes text with the numbers and ids in it replaced by a byte less
+// text hashes text with the numbers and ids in it replaced by a byte less
 // than 8. Such a byte in the text itself gets another one in front.
-func shapeText(h *maphash.Hash, s string) {
+func (h *shaper) text(s string) {
 	start := 0
 	for i := 0; i <= len(s); i++ {
 		if i < len(s) && (isAlnum(s[i]) || s[i] == '-' || s[i] == '_' || s[i] == '.' || s[i] == '+') {
@@ -139,13 +206,13 @@ func shapeText(h *maphash.Hash, s string) {
 			for end < len(s) && !strings.ContainsRune(" \t\r\n\"'<>&", rune(s[end])) {
 				end++
 			}
-			shapeLiteral(h, s[start:end])
+			h.literal(s[start:end])
 			i = end
 		} else {
-			shapeWord(h, w)
+			h.word(w)
 		}
 		if i < len(s) {
-			shapeLiteral(h, s[i:i+1])
+			h.literal(s[i : i+1])
 		}
 		start = i + 1
 	}
@@ -162,7 +229,7 @@ func isDotted(w string) bool {
 	return w != "" && w[0] >= '0' && w[0] <= '9' && strings.Count(w, ".") > 1
 }
 
-func shapeLiteral(h *maphash.Hash, s string) {
+func (h *shaper) literal(s string) {
 	for i := range len(s) {
 		if s[i] < 8 {
 			_ = h.WriteByte(5)
@@ -171,7 +238,7 @@ func shapeLiteral(h *maphash.Hash, s string) {
 	}
 }
 
-func shapeWord(h *maphash.Hash, w string) {
+func (h *shaper) word(w string) {
 	switch {
 	case isUUID(w) || len(w) >= 16 && len(w) <= 64 && isHexRun(w) && !isInt(w):
 		_ = h.WriteByte(4)

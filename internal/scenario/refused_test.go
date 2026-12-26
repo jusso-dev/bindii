@@ -266,7 +266,7 @@ func TestAnOutageIsNoRotation(t *testing.T) {
 		send := func(at time.Duration, visitor int, path string, query, status int, broken bool) {
 			x := ev(fmt.Sprintf("203.0.%d.7", visitor), at, "/", status)
 			x.Method, x.ContentType, x.BrowserLike, x.Client.CorrelationKey, x.Took = "POST", asJSON, true, "browser", 40*time.Millisecond
-			x.Broken = broken
+			x.Broken, x.Outage = broken, broken
 			x.SetText(path, "", fmt.Appendf(nil, `{"query":"query { %s { %s } }","page":"%s"}`, kitchen[query%24], kitchen[(query*7+3)%24], kitchen[(query/3)%24]))
 			for _, m := range e.Process(x, 0) {
 				held[m.Scenario] = true
@@ -343,7 +343,7 @@ func TestCrowdInAnOutage(t *testing.T) {
 						if failedFor[body] == nil {
 							failedFor[body] = map[int]bool{}
 						}
-						x.Broken = worked[body] || len(failedFor[body]) >= 2
+						x.Broken, x.Outage = worked[body] || len(failedFor[body]) >= 2, worked[body]
 						failedFor[body][p.who] = true
 					}
 					if got := acted(run(e, x)); len(got) > 0 {

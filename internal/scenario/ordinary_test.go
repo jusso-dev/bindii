@@ -3,6 +3,7 @@ package scenario
 import (
 	"fmt"
 	"math/rand/v2"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -436,9 +437,10 @@ func TestGuessingAtAFormMatches(t *testing.T) {
 		"back to where the client says it was": {"/login", form, "", "https://shop.example/x", 302, time.Second, func(i int) string {
 			return "email=a%40example.com&password=" + word(i)
 		}, true},
+		// Nothing tells that from somebody who fills a password manager.
 		"a program that answers with 200 and an error": {"/api/login", "application/json", "application/json", "", 200, time.Second, func(i int) string {
 			return `{"user":"cook","password":"` + word(i) + `"}`
-		}, true},
+		}, false},
 	} {
 		if !c.want { // nor if everybody has an address of their own
 			e := bundled(t)
@@ -456,8 +458,9 @@ func TestGuessingAtAFormMatches(t *testing.T) {
 		for i := range 60 {
 			x := ev("203.0.113.4", time.Duration(i)*c.gap, "/", c.status)
 			x.Method, x.ContentType, x.BrowserLike, x.Client.CorrelationKey = "POST", scoring.MediaType(c.requestType), true, "browser"
+			x.SetHeaders(http.Header{"Referer": {"https://shop.example/x"}})
 			x.SetText(c.path, "", []byte(c.body(i)))
-			x.SetAnswer(c.answerType)
+			x.SetAnswer(c.answerType, c.location)
 			if got := acted(run(e, x)); len(got) > 0 && first == 0 {
 				first = i + 1
 			}

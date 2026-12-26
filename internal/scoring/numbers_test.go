@@ -20,6 +20,10 @@ func TestNumbersToCalculateWith(t *testing.T) {
 		"in the path":            {"", "/items/1'%20and%20ascii(pw)%3E64", "", "", "/items/1'%20and%20ascii(pw)%3E96", "", "", Different},
 		"how many columns":       {"", "/items", "id=1'+order+by+7--+-", "", "", "id=1'+order+by+8--+-", "", Different},
 		"with zeros before":      {"", "/items", "id=1'+and+ascii(pw)>00000000064", "", "", "id=1'+and+ascii(pw)>00000000096", "", Different},
+		"with a point":           {"", "/items", "id=1'+and+ascii(pw)>64.0", "", "", "id=1'+and+ascii(pw)>96.0", "", Different},
+		"before a comment":       {"", "/items", "id=1'+and+ascii(pw)>64--+-", "", "", "id=1'+and+ascii(pw)>96--+-", "", Different},
+		"in hexadecimal":         {"", "/items", "id=1'+and+ascii(pw)>0x40", "", "", "id=1'+and+ascii(pw)>0x60", "", Different},
+		"a period of time":       {js, "/api/ds/query", "", `{"expr":"rate(cups_total[5m])"}`, "", "", `{"expr":"rate(cups_total[15m])"}`, Similar},
 		"the same":               {js, "/items", "", `{"id":"1' and ascii(pw)>64"}`, "", "", `{"id":"1' and ascii(pw)>64"}`, Same},
 		"a page":                 {"", "/items", "q=blue+cups&page=2", "", "", "q=blue+cups&page=3", "", Same},
 		"a page of what is said": {js, "/items", "", `{"q":"cups (blue)","page":2}`, "", "", `{"q":"cups (blue)","page":3}`, Similar},
@@ -38,11 +42,21 @@ func TestNumbersToCalculateWith(t *testing.T) {
 			ev.SetStatus(500)
 			return ev.PayloadID()
 		}
-		if got := event(c.path, c.query, c.body).Change(event(c.path2, c.query2, c.body2)); got != c.want {
+		if got := event(c.path, c.query, c.body).Change(event(c.path2, c.query2, c.body2)).Tells(0.5); got != c.want {
 			t.Errorf("%s: %d, want %d", name, got, c.want)
 		}
 	}
 	if n := numbers("/odata/Orders(7)/Items('A-7')", "", nil, ""); n != 0 {
 		t.Error("the key of an entity is something to calculate with")
+	}
+	// Where nothing but errors come, the numbers tell nothing.
+	for _, c := range []struct {
+		change   Change
+		rejected float64
+		want     Change
+	}{{OtherNumbers, 0, Different}, {OtherNumbers, 0.6, Different}, {OtherNumbers, 0.8, Similar}, {Different, 1, Different}, {Similar, 0, Similar}, {Same, 1, Same}} {
+		if got := c.change.Tells(c.rejected); got != c.want {
+			t.Errorf("%d with %.1f rejected: %d", c.change, c.rejected, got)
+		}
 	}
 }

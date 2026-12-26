@@ -23,7 +23,7 @@ func FuzzPayload(f *testing.F) {
 			ev.SetText(path, query, []byte(body))
 			ev.SetStatus(int(status))
 			ev.SearchGuess(query, []byte(body), status%2 == 0)
-			ev.SetAnswer(answer)
+			ev.SetAnswer(answer, "")
 			_ = ev.Rejected()
 			return ev
 		}

@@ -96,7 +96,7 @@ func (e *sigEntry) seen(ev *scoring.Event, endpoint uint64, rejected bool) (h hi
 	share := float32(0)
 	if i >= 0 {
 		share = e.last[i].rejected
-		change := e.last[i].payload.Change(payload)
+		change := e.last[i].payload.Change(payload).Tells(float64(share))
 		h = history{changed: change != scoring.Same, similar: change == scoring.Similar, rejected: share >= oftenRejected, served: e.last[i].served}
 	}
 	switch {
@@ -154,9 +154,8 @@ func plainName(seg string) bool {
 	return true
 }
 
-// failing holds where and when an application last failed for requests that are
-// not to blame: they worked before, or fail for others as well. See
-// scoring.Event.Broken.
+// failing holds where and when an application last failed for what had worked
+// before. See scoring.Event.Outage.
 type failing [failingEndpoints]struct {
 	endpoint uint64
 	at       time.Time
@@ -172,9 +171,9 @@ const (
 	maxFailing = 1024
 )
 
-// noteFailing remembers a request that is not to blame for its error.
+// noteFailing remembers a request that worked before and does not any more.
 func (s *sigStore) noteFailing(ev *scoring.Event) {
-	if !ev.Broken {
+	if !ev.Outage {
 		return
 	}
 	f := s.failing[ev.Host]
@@ -201,9 +200,10 @@ func (s *sigStore) noteFailing(ev *scoring.Event) {
 	f[oldest].endpoint, f[oldest].at = endpoint, ev.Time
 }
 
-// outage reports whether the application has failed there lately for requests
-// that are not to blame, or in several other places. Without that, its errors
-// are what somebody gets who tries things out, from however many addresses.
+// outage reports whether the application has failed there lately for what had
+// worked, or in several other places. Without that, its errors are what somebody
+// gets who tries things out, from however many addresses. That others get errors
+// for the same is no sign: they may all be one.
 func (s *sigStore) outage(ev *scoring.Event) bool {
 	f := s.failing[ev.Host]
 	if f == nil {
