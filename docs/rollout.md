@@ -184,7 +184,7 @@ rollback:
 The breaker tracks the would-be enforcement rate (challenge, tarpit and block) against total requests, in 10-second buckets. Would-be enforcement means what enforce mode would act on: every detection on a non-allowlisted client. The measure does not depend on the current mode or on forced shadow:
 
 - **enforce:** it is the enforced rate.
-- **canary:** it is an unbiased estimate of the rate that canary clients experience, so `max_block_rate` means the same thing in canary as in enforce.
+- **canary:** it is an estimate of the rate that canary clients experience, so `max_block_rate` means the same thing in canary as in enforce.
 - **shadow:** it builds the baseline.
 
 The consequence for canary: a site whose detection rate is above `max_block_rate` trips in canary just as it would in enforce, even though only the canary share of clients is actually enforced. Canary cannot get past a detection rate that enforce would reject, which is intended: canary rehearses enforce on a sample. The alert includes the mode, the would-be rate, the baseline and `canary_percent`.
@@ -193,9 +193,14 @@ Because the measure is the same in every mode, the 24-hour baseline stays compar
 
 Stored shadow decisions from an earlier shadow period are never enforced, so they count only while new decisions are themselves shadow decisions. Manual decisions are operator intent rather than detection behaviour, so they never count.
 
-A client (an address, or the /64 of an IPv6 host) counts with at most ten requests in a `window` that would be stopped. What it sends beyond that counts neither as stopped nor as a request. Visitors who are stopped by mistake give up soon, and an attacker does not: without this, one that goes on for long enough would have everybody's protection switched off. An attack from many addresses can still trip the breaker, if they are many compared with the visitors: on a site with 10,000 requests in ten minutes, it takes more than fifty. Raise `max_block_rate` if you expect that.
+A client counts with at most ten requests in a `window` that would be stopped. What it sends beyond that counts neither as stopped nor as a request. Visitors who are stopped by mistake give up soon, and an attacker does not: without this, one that goes on for long enough would have everybody's protection switched off.
 
-The breaker is evaluated every 5 seconds. It trips when, over `window` and with at least `min_requests`, either of these holds:
+- **What a client is:** an IPv4 address, or a /48 of IPv6 addresses, because a home connection often has a /56 and anybody can get a /48.
+- **Internal addresses count without a limit** when they connect directly. That may be a load balancer that `server.trusted_proxies` does not list, and then it is the address of everybody. A single attacker in your own network can therefore still trip the breaker. So that your visitors have their own addresses, list your load balancer in `server.trusted_proxies`, above all if it has a public address: the breaker would hardly notice that all of them are stopped.
+- **Attacks from many addresses** can still trip the breaker, if they are many compared with the visitors: on a site with 10,000 requests in ten minutes, it takes more than fifty. Raise `max_block_rate` if you expect that.
+- **The rate is lower than the share of stopped requests** if clients go on although they are stopped, such as programs that poll. It tells how many visitors are affected rather than how many requests.
+
+The breaker is evaluated every 5 seconds. It trips when, over `window` and with at least `min_requests`, either of these holds. Requests that do not count because their client has had its ten are included in `min_requests` only where more than half of those that count are stopped, and at least `max_block_rate` times `min_requests` of them (50 by default):
 
 - the would-be enforcement rate exceeds `max_block_rate`;
 - the rate exceeds `max_block_rate_multiplier` times the trailing 24-hour baseline (the 24 hours before the window). This check needs at least an hour of traffic and `min_requests` in the baseline. It also applies only when the rate is above `max_block_rate / max_block_rate_multiplier`, so a site with almost no enforcement does not trip on a handful of blocks.
@@ -221,8 +226,8 @@ Buckets recorded while tripped are kept out of the baseline, so the spike does n
 
 Recovery:
 
-- **Operator:** `bindii rollout resume`. The rates restart from a fresh window, so the spike that caused the trip cannot immediately trip the breaker again.
-- **Automatic:** only with `auto_resume: true`, after `cooldown`, and only when the window holds at least `min_requests` and its rate is below half of both thresholds. This hysteresis stops the breaker flapping. A quiet period or a restart is not evidence of recovery, so it never resumes automatically.
+- **Operator:** `bindii rollout resume`. The rates restart from a fresh window, so the spike that caused the trip cannot immediately trip the breaker again. If nothing has changed, it does trip again.
+- **Automatic:** only with `auto_resume: true`, after `cooldown`, and only when the window holds at least `min_requests` and its rate is below half of both thresholds. This hysteresis stops the breaker flapping. If the clients that are stopped keep sending requests all the time, the rate is low although they are still affected (see above), so it can resume too early; it then trips again. A quiet period or a restart is not evidence of recovery, so it never resumes automatically.
 
 ## Commands
 

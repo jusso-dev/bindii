@@ -1053,3 +1053,45 @@ func TestBreakerCountsAClientOnlySoOften(t *testing.T) {
 		t.Errorf("%d clients remembered", n)
 	}
 }
+
+// Where everybody is stopped, nobody sends a request that counts after the
+// first ten. That must not look like too little traffic to judge by. Only it is
+// no reason to give up a quiet site for a few attackers.
+func TestBreakerTripsWhereEverybodyIsStopped(t *testing.T) {
+	for name, c := range map[string]struct {
+		visitors, stopped int           // clients
+		each              time.Duration // between two requests of one of them
+		want              bool
+	}{
+		"twenty visitors, all stopped":             {0, 20, 10 * time.Second, true},
+		"sixty visitors, all stopped":              {0, 60, 10 * time.Second, true},
+		"twenty, and one is not":                   {1, 20, 10 * time.Second, true},
+		"one attacker while nobody else is there":  {0, 1, 100 * time.Millisecond, false},
+		"five attackers while nobody else is":      {0, 5, 500 * time.Millisecond, false},
+		"twenty attackers on a quiet site":         {10, 20, 10 * time.Second, false},
+		"thirty attackers, and half of the people": {15, 30, 15 * time.Second, false},
+	} {
+		clock := &fakeClock{t: time.Date(2026, 12, 27, 0, 0, 0, 0, time.UTC)}
+		b := NewBreaker(BreakerSettings{Enabled: true, Window: 10 * time.Minute, MaxRate: 0.05, Multiplier: 5, MinRequests: 1000, Cooldown: time.Hour, ScenarioShare: .8}, clock.now)
+		run := func(d time.Duration) {
+			for end := clock.now().Add(d); clock.now().Before(end) && !b.Tripped(); clock.add(c.each) {
+				for i := range c.visitors + c.stopped {
+					b.Record(i >= c.visitors, "s", netip.PrefixFrom(netip.AddrFrom4([4]byte{203, 0, 113, byte(i)}), 32)) // #nosec G115 -- few
+				}
+				b.Evaluate(true)
+			}
+		}
+		if run(30 * time.Minute); b.Tripped() != c.want {
+			t.Errorf("%s: protection is off: %t (%+v)", name, b.Tripped(), b.Rates())
+			continue
+		}
+		if !c.want {
+			continue
+		}
+		// Switched on again although nothing has changed: the same again.
+		b.Resume()
+		if run(12 * time.Minute); !b.Tripped() {
+			t.Errorf("%s: protection stays on after a resume (%+v)", name, b.Rates())
+		}
+	}
+}

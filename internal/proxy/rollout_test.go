@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -36,7 +37,11 @@ func gateEngine(t *testing.T, cfg config.Config, persist bool) (*Engine, *Rollou
 	e := newTestEngine(Settings{})
 	e.SetResolver(func(r *http.Request) identity.Client {
 		ip := netip.MustParseAddr(r.Header.Get("X-Test-IP"))
-		return identity.Client{IP: ip, CorrelationKey: "corr-" + ip.String(), UserAgent: r.UserAgent(), IPSource: identity.SourceRemoteAddr}
+		source := identity.SourceRemoteAddr
+		if strings.HasPrefix(ip.String(), "10.1.") { // a proxy that is trusted says so
+			source = identity.SourceXForwardedFor
+		}
+		return identity.Client{IP: ip, CorrelationKey: "corr-" + ip.String(), UserAgent: r.UserAgent(), IPSource: source}
 	})
 	e.SetStages([]Stage{StageFunc{N: "detect", F: func(_ context.Context, rc *RequestContext) (Action, error) {
 		switch rc.Request.Header.Get("X-Test-Action") {
@@ -854,14 +859,21 @@ func TestReloadToShadowNeverBlocksAtBouncers(t *testing.T) {
 // stopped is one.
 func TestLoudClientsDoNotSwitchProtectionOff(t *testing.T) {
 	for name, c := range map[string]struct {
-		stopped, each int // clients, and requests of each
+		stopped, each int    // clients, and requests of each
+		from          string // address of a client
 		want          bool
 	}{
-		"nobody":                       {0, 0, false},
-		"one attacker who goes on":     {1, 5000, false},
-		"five attackers who go on":     {5, 1000, false},
-		"a tenth of the visitors":      {20, 6, true},
-		"a tenth who load pages again": {20, 30, true},
+		"nobody":                       {0, 0, "203.0.113.%d", false},
+		"one attacker who goes on":     {1, 5000, "203.0.113.%d", false},
+		"five attackers who go on":     {5, 1000, "203.0.113.%d", false},
+		"a tenth of the visitors":      {20, 6, "203.0.113.%d", true},
+		"a tenth who load pages again": {20, 30, "203.0.113.%d", true},
+		"one home with 256 networks":   {256, 20, "2001:db8:7:1%02x::1", false},
+		"a tenth who have IPv6":        {20, 30, "2001:db8:%x::1", true},
+		// server.trusted_proxies is not set, so that everybody has one address.
+		"everybody behind a load balancer":     {1, 500, "10.0.0.%d", true},
+		"everybody behind one on this machine": {1, 500, "127.0.0.%d", true},
+		"one attacker in the internal network": {1, 5000, "10.1.0.%d", false},
 	} {
 		cfg := testDefaults()
 		cfg.Mode = config.ModeEnforce
@@ -874,7 +886,7 @@ func TestLoudClientsDoNotSwitchProtectionOff(t *testing.T) {
 		}
 		for i := range c.each {
 			for n := range c.stopped {
-				if got := send(h, fmt.Sprintf("203.0.113.%d", n), "block", "/"); got != http.StatusForbidden && i < 2 {
+				if got := send(h, fmt.Sprintf(c.from, n), "block", "/"); got != http.StatusForbidden && i < 2 {
 					t.Fatalf("%s: not stopped: %d", name, got)
 				}
 			}

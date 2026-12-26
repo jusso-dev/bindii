@@ -384,6 +384,23 @@ func (g *RolloutGate) ShadowForClient(a netip.Addr, correlationKey string, t tim
 	return g.ShadowForKey(scoring.Key{Kind: scoring.KeyIP, Val: a.Unmap().String()}, t)
 }
 
+// visitor returns the addresses that count as one client for the breaker. A home
+// connection often has a /56 of IPv6 addresses, and anybody can have a /48, so
+// that is one, like an IPv4 address that many people share. It returns none for
+// a connection from an internal address, which counts without a limit: this may
+// be a load balancer that server.trusted_proxies does not list, and then it is
+// the address of everybody.
+func visitor(c *identity.Client) netip.Prefix {
+	p := identity.HostNet(c.IP)
+	switch ip := p.Addr(); {
+	case p.Bits() == 64:
+		p, _ = ip.Prefix(48)
+	case c.IPSource == identity.SourceRemoteAddr && (ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast()):
+		return netip.Prefix{}
+	}
+	return p
+}
+
 // Apply implements Gate. Every request passes through it (so the breaker
 // sees the total); only enforcing and decoy actions are gated. A panic here
 // is recovered by the engine, which fails safe to shadow.
@@ -455,7 +472,7 @@ func (g *RolloutGate) Apply(rc *RequestContext, a Action) Action {
 	// The breaker counts the would-be enforcement rate on non-allowlisted
 	// traffic, independent of the mode: what enforce mode would block. In
 	// enforce mode it is the enforced rate; in canary mode it is an
-	// unbiased estimate of the rate canary clients experience; in shadow
+	// estimate of the rate canary clients experience; in shadow
 	// mode it builds the baseline. Because it does not depend on the mode,
 	// the 24 hour baseline stays valid across promotions. Stored shadow
 	// decisions from an earlier shadow period are never enforced, so they
@@ -473,11 +490,11 @@ func (g *RolloutGate) Apply(rc *RequestContext, a Action) Action {
 	if !would && rc.live.Kind.Enforcing() && counts(rc.live, askedOutcome) {
 		would, scenario = true, rc.live.Scenario
 	}
-	g.Breaker.Record(would, scenario, identity.HostNet(rc.Client.IP))
+	g.Breaker.Record(would, scenario, visitor(&rc.Client))
 	// The staging judge adds these to the live rate, so a request that is
 	// in that already does not count again.
 	if asked.Staged && askedOutcome != OutcomeAllowlisted && !would {
-		g.Breaker.RecordStaged(asked.Scenario, identity.HostNet(rc.Client.IP))
+		g.Breaker.RecordStaged(asked.Scenario, visitor(&rc.Client))
 	}
 	// The report records every detection, whatever the outcome. Manual
 	// decisions are not detections, but one may have replaced one.

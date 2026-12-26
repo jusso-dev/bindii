@@ -35,7 +35,8 @@ type bucket struct {
 	epoch    atomic.Int64 // bucket index since the Unix epoch, plus one
 	total    atomic.Uint64
 	would    atomic.Uint64
-	excluded atomic.Bool // recorded while tripped: kept out of the baseline
+	over     atomic.Uint64 // of clients that have had their share, and in neither
+	excluded atomic.Bool   // recorded while tripped: kept out of the baseline
 
 	mu        sync.Mutex
 	scenarios map[string]uint64
@@ -91,6 +92,13 @@ func (c *clients) loud(client netip.Prefix, now time.Time, window time.Duration)
 	return x.n > maxPerClient
 }
 
+// forget gives all clients their share again.
+func (c *clients) forget() {
+	c.mu.Lock()
+	c.seen = nil
+	c.mu.Unlock()
+}
+
 // State is the breaker state.
 type State struct {
 	Tripped   bool      `json:"tripped"`
@@ -108,6 +116,8 @@ type Rates struct {
 	BaselineTotal uint64  `json:"baseline_requests"`
 	BaselineRate  float64 `json:"baseline_rate"`
 	BaselineValid bool    `json:"baseline_valid"`
+
+	over uint64 // see bucket
 }
 
 // Event reports a breaker transition.
@@ -129,7 +139,7 @@ type update struct {
 // The caller records, for every request, whether enforce mode would
 // enforce on it (non-allowlisted detections), independent of the current
 // mode and of forced shadow. The rate is therefore the enforced rate in
-// enforce mode and an unbiased estimate of what canary clients experience
+// enforce mode and an estimate of what canary clients experience
 // in canary mode, and the baseline stays comparable across promotions.
 type Breaker struct {
 	now  func() time.Time
@@ -220,6 +230,7 @@ func (b *Breaker) slot(t time.Time) *bucket {
 		if bk.epoch.Load() != want {
 			bk.total.Store(0)
 			bk.would.Store(0)
+			bk.over.Store(0)
 			bk.excluded.Store(false)
 			bk.scenarios = nil
 			bk.staged = nil
@@ -238,10 +249,11 @@ func (b *Breaker) slot(t time.Time) *bucket {
 // which only affects counting accuracy marginally.
 func (b *Breaker) Record(would bool, scenario string, client netip.Prefix) {
 	now := b.now()
+	bk := b.slot(now)
 	if would && b.live.loud(client, now, b.Window()) {
+		bk.over.Add(1)
 		return
 	}
-	bk := b.slot(now)
 	bk.total.Add(1)
 	if !would {
 		return
@@ -272,7 +284,7 @@ func (b *Breaker) Share(names []string) float64 {
 	b.mu.Lock()
 	w := b.settings.Window
 	b.mu.Unlock()
-	_, would, attributed := b.sum(now.Add(-w+bucketWidth), now, set)
+	_, would, _, attributed := b.sum(now.Add(-w+bucketWidth), now, set)
 	if would == 0 {
 		return 0
 	}
@@ -326,7 +338,7 @@ func (b *Breaker) StagedClean(names []string, since time.Time) (bool, string) {
 		from   time.Time
 		factor float64
 	}{{since, 0.5}, {last, 1}} {
-		total, would, _ := b.sum(span.from, now, nil)
+		total, would, _, _ := b.sum(span.from, now, nil)
 		staged := b.sumStaged(span.from, now, set)
 		if total < uint64(max(s.MinRequests, 1)) || staged == 0 {
 			continue
@@ -396,7 +408,7 @@ func afterBucket(t time.Time) time.Time {
 }
 
 // sum adds the buckets covering [from, to].
-func (b *Breaker) sum(from, to time.Time, names map[string]bool) (total, would, attributed uint64) {
+func (b *Breaker) sum(from, to time.Time, names map[string]bool) (total, would, over, attributed uint64) {
 	start := from.UnixNano() / int64(bucketWidth)
 	end := to.UnixNano() / int64(bucketWidth)
 	if end-start >= int64(ringSize) {
@@ -409,6 +421,7 @@ func (b *Breaker) sum(from, to time.Time, names map[string]bool) (total, would, 
 		}
 		total += bk.total.Load()
 		would += bk.would.Load()
+		over += bk.over.Load()
 		if names != nil {
 			bk.mu.Lock()
 			for n, c := range bk.scenarios {
@@ -419,7 +432,17 @@ func (b *Breaker) sum(from, to time.Time, names map[string]bool) (total, would, 
 			bk.mu.Unlock()
 		}
 	}
-	return total, would, attributed
+	return total, would, over, attributed
+}
+
+// enough reports whether there was enough traffic to judge by. Where nearly
+// everybody is stopped, hardly a request counts any more, because nobody counts
+// with more than maxPerClient. So those beyond that are traffic, too, if most of
+// what counts is stopped, and as much of it as would trip the breaker at
+// min_requests: a few attackers on a quiet site are no reason.
+func (s BreakerSettings) enough(total, would, over uint64) bool {
+	least := uint64(max(s.MinRequests, 1))
+	return total >= least || total+over >= least && 2*would > total && float64(would) > s.MaxRate*float64(least)
 }
 
 // Rates computes the window and baseline rates at now.
@@ -439,7 +462,7 @@ func (b *Breaker) rates(now, since time.Time, s BreakerSettings) Rates {
 	if since.After(from) {
 		from = since
 	}
-	r.WindowTotal, r.WindowWould, _ = b.sum(from, now, nil)
+	r.WindowTotal, r.WindowWould, r.over, _ = b.sum(from, now, nil)
 	if r.WindowTotal > 0 {
 		r.WindowRate = float64(r.WindowWould) / float64(r.WindowTotal)
 	}
@@ -516,7 +539,7 @@ func (b *Breaker) Evaluate(enforcing bool) {
 		if !enforcing {
 			return
 		}
-		if r.WindowTotal >= minReq {
+		if s.enough(r.WindowTotal, r.WindowWould, r.over) {
 			if bad, why := abnormal(r.WindowRate, r, s, 1); bad {
 				b.trip(now, why+fmt.Sprintf(" (%d of %d in %s)", r.WindowWould, r.WindowTotal, s.Window), r)
 				return
@@ -530,8 +553,8 @@ func (b *Breaker) Evaluate(enforcing bool) {
 			if fresh.After(from) {
 				from = fresh
 			}
-			total, would, attributed := b.sum(from, now, u.names)
-			if total < minReq || would == 0 {
+			total, would, over, attributed := b.sum(from, now, u.names)
+			if !s.enough(total, would, over) || would == 0 {
 				continue
 			}
 			share := float64(attributed) / float64(would)
@@ -601,8 +624,10 @@ func (b *Breaker) resume(now time.Time, by string, r Rates) bool {
 	b.state = State{ResumedAt: now, ResumedBy: by}
 	b.fresh = afterBucket(now)
 	b.tripped.Store(false)
-	// Updates seen before the resume no longer count.
+	// Updates seen before the resume no longer count, and all clients have
+	// their share again.
 	b.updates = nil
+	b.live.forget()
 	cbs := append([](func(Event))(nil), b.onChange...)
 	b.mu.Unlock()
 	for _, f := range cbs {
