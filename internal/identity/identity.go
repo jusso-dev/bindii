@@ -81,7 +81,7 @@ func embedded(r *http.Request) bool {
 	case "cross-site":
 		return !opened
 	case "none": // Chromium says so for what a page of another site has it load in advance
-		return !opened && strings.HasPrefix(h.Get("Sec-Purpose"), "prefetch")
+		return strings.HasPrefix(h.Get("Sec-Purpose"), "prefetch")
 	case "": // and for a WebSocket only where the page is from, or null for a frame with a sandbox
 		origin := h.Get("Origin")
 		_, from, _ := strings.Cut(origin, "://")

@@ -531,7 +531,7 @@ func TestFormsNobodyCanRead(t *testing.T) {
 
 // Programs name character sets that do not exist. What they send can be read.
 func TestFormsWithAWrongCharset(t *testing.T) {
-	for _, form := range []string{"q=kettle", "q=%E6%97%A9&page=2", "%E5%90%8D=%E6%97%A9", "search%5Bq%5D=tea", "a%20b=1"} {
+	for _, form := range []string{"q=kettle", "q=%E6%97%A9&page=2", "%E5%90%8D=%E6%97%A9", "search%5Bq%5D=tea", "a%20b=1", "gr%94%E1e=12"} {
 		for _, name := range []string{"undefined", "utf_8", "ansi", "cp437", "ibm037"} {
 			ev := req(client("203.0.113.9", "x"), "POST", "/search", "", "", 200)
 			ev.ContentType = asForm
@@ -540,6 +540,16 @@ func TestFormsWithAWrongCharset(t *testing.T) {
 				t.Errorf("%q in %s is a password", form, name)
 			}
 		}
+	}
+}
+
+// Two bytes for each letter: the names are the same with nothing in between.
+func TestFormInUTF16(t *testing.T) {
+	ev := req(client("203.0.113.9", "x"), "POST", "/login", "", "", 200)
+	ev.ContentType = asForm
+	ev.SetHeaders(http.Header{"Content-Type": {asForm + "; charset=utf-16be"}})
+	if ev.SetText("/login", "", []byte("%00l%00o%00g=%00m%00e&%00p%00w%00d=%00t%00e%00a")); !ev.Credentials {
+		t.Error("a password in UTF-16 is none")
 	}
 }
 

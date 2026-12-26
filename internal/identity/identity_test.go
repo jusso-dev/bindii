@@ -538,7 +538,7 @@ func TestEmbedded(t *testing.T) {
 		if got := resolve("same-origin", "no-cors", dest); got.Part() != Pictures || got.CorrelationKey != own {
 			t.Errorf("%s: %q, key %s", dest, got.Part(), got.CorrelationKey)
 		}
-		if got := resolve("cross-site", "no-cors", dest); got.Part() != Embedded {
+		if got := resolve("cross-site", "no-cors", dest); got.Part() != Embedded || got.Picture {
 			t.Errorf("%s of another site: %q", dest, got.Part())
 		}
 	}
@@ -559,7 +559,7 @@ func TestEmbeddedWithoutTheMark(t *testing.T) {
 		"a WebSocket of this site":       {map[string]string{"Upgrade": "websocket", "Origin": "https://shop.example"}, false},
 		"with a port":                    {map[string]string{"Upgrade": "WebSocket", "Origin": "http://SHOP.example"}, false},
 		"a WebSocket of another site":    {map[string]string{"Upgrade": "websocket", "Origin": "https://kittens.example"}, true},
-		"from a frame with a sandbox":    {map[string]string{"Upgrade": "websocket", "Origin": "null"}, true},
+		"from a frame with a sandbox":    {map[string]string{"Upgrade": "WebSocket", "Origin": "null"}, true},
 		"a program without an origin":    {map[string]string{"Upgrade": "websocket"}, false},
 		"a WebSocket that says so":       {map[string]string{"Upgrade": "websocket", "Origin": "https://shop.example", "Sec-Fetch-Site": "same-origin"}, false},
 		"a form from another site":       {map[string]string{"Origin": "https://kittens.example"}, false}, // an API that programs of others use

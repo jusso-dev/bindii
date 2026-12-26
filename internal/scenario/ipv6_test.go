@@ -72,6 +72,20 @@ func TestForgottenNeighbour(t *testing.T) {
 	}
 }
 
+// Nor is that two of them took turns long ago.
+func TestForgottenChange(t *testing.T) {
+	e, got := engineWith(t, mustParse(t, perAddressYAML)), ""
+	run(e, ev("2001:470:7:7::1", 0, "/typo", 404), ev("2001:470:7:7::2", time.Second, "/tpyo", 404), ev("2001:470:7:7::1", 2*time.Second, "/tyop", 404))
+	for i := range 5 {
+		for _, m := range run(e, ev("2001:470:7:7::1", 40*time.Hour+time.Duration(i)*time.Second, fmt.Sprintf("/x%c", 'a'+i), 404)) {
+			got = m.Key.Val
+		}
+	}
+	if got != "2001:470:7:7::1" {
+		t.Errorf("a decision for %q", got)
+	}
+}
+
 // The bundled scenarios that count by address hold somebody who pretends to be
 // another browser each time, whether or not they change their address as well.
 func TestNewAddressAndBrowserEachTime(t *testing.T) {
