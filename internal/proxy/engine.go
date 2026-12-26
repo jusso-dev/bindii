@@ -388,12 +388,15 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request, next http.Handler
 		// the upstream as one. No HTTP client sends this.
 		rc.InspectErr = errBadTarget
 	}
+	body := r.Body
 	e.inspect(r.Context(), s, rc)
 	r = rc.Request // a stage may have replaced the body
 
 	// The writer is allocated per request, not pooled, because frameworks
 	// (and handlers) may keep a reference to it after serve returns.
 	rw := &respWriter{w: w}
+	rw.body, _ = body.(*timedBody)
+	rc.timed = rw.body
 	if leavesForGood(r, rc.Client) {
 		rw.client = r.Context()
 	}

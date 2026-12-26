@@ -81,7 +81,8 @@ What HTTP lets a proxy change may change: reason phrases, the case of header nam
 | Setting | Value | Why |
 | --- | --- | --- |
 | `ReadHeaderTimeout` | 5 s | Slowloris protection |
-| `ReadTimeout` | 60 s | Bounds slow request bodies. Uploads that take longer than 60 s are cut off. Hijacked (WebSocket) connections are not affected because Go clears connection deadlines on hijack; `TestWebSocketOutlivesReadTimeout` covers this |
+| `ReadTimeout` | 60 s | Bounds the time to read a request without its body. Hijacked (WebSocket) connections are not affected because Go clears connection deadlines on hijack; `TestWebSocketOutlivesReadTimeout` covers this |
+| Request bodies | 60 s | How long Bindii waits for the next part of a body, and in all, unless the client keeps up 1 KiB per second. Only time spent waiting for the client counts, so an upload may take as long as it needs, also if the application is slow. A client that stops, or only keeps the connection busy, gets a 408. Once the application has begun to answer, a client may be silent, as in a gRPC stream |
 | `WriteTimeout` | 0 | A write timeout would cut off server-sent events, long downloads and streaming APIs. WebSocket connections are hijacked and have deadlines cleared. Slow clients are bounded by the upstream and idle timeouts instead |
 | `IdleTimeout` | 120 s | Keep-alive reuse |
 | `MaxHeaderBytes` | 32 KiB | Header size limit |

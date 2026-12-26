@@ -301,11 +301,11 @@ func (s *Server) Failed() <-chan error { return s.failed }
 // is resolved per request so reloads apply to new requests while in-flight
 // requests keep the router they started with.
 func (s *Server) Handler() http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return limitBodies(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Capture the router on entry so a reload during a slow upload does
 		// not retarget a request that has already started.
 		s.engine.serve(w, r, s.router.Load())
-	})
+	}), bodyIdle, bodyRate)
 }
 
 // ReopenLogs reopens the decision log (after log rotation; SIGHUP).

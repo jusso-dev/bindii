@@ -106,8 +106,10 @@ type RequestContext struct {
 
 	// writer is where the response goes, while it is being served.
 	writer http.ResponseWriter
-	// body is the request's body, once it has been inspected.
-	body *bodySource
+	// body is the request's body, once it has been inspected, and timed what
+	// it is read from, if that has a limit.
+	body  *bodySource
+	timed *timedBody
 	// Route is the matched route template ("host/prefix" from the
 	// configuration), set when the request reaches the router.
 	Route string

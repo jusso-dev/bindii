@@ -22,11 +22,16 @@ type respWriter struct {
 	// reports that it was when the response began.
 	client context.Context
 	unseen bool
+	// body, if set, is told that the response has begun.
+	body *timedBody
 }
 
 // begin notes that the response begins, with this status unless one is set.
 func (rw *respWriter) begin(status int) {
 	rw.unseen = rw.clientGone()
+	if rw.body != nil {
+		rw.body.answered()
+	}
 	rw.wroteHeader = true
 	if rw.status == 0 {
 		rw.status = status

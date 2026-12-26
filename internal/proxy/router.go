@@ -205,6 +205,10 @@ func newReverseProxy(target *url.URL, tr *http.Transport, preserveHost bool, o R
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			if rc, ok := FromContext(r.Context()); ok && rc.timed != nil && rc.timed.tooSlow() {
+				writeGeneric(w, http.StatusRequestTimeout) // the upstream is not at fault
+				return
+			}
 			if errors.Is(r.Context().Err(), context.Canceled) {
 				// The client went away while the upstream was at work, as
 				// browsers do when their user moves on. Nothing failed. The
