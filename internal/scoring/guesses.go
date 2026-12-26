@@ -18,10 +18,13 @@ type credentials struct {
 	all      uint64           // of the user names and all that is secret, or 0 if nothing is
 	password uint32           // of the passwords alone, or 0: a code is new each time
 	users    [maxUsers]uint32 // of every field with a user name, up to the first 0
-	// cuts are hashes of the password without its last letter, without the last
-	// two and so on: a page may send a password while somebody types it.
-	cuts [12]uint32
-	rest uint32 // of all that is not secret in the request
+	// typed is of the password, or else of a code. cuts are hashes of it without
+	// its last letter, without the last two and so on: a page may send it while
+	// somebody types it.
+	typed uint32
+	cuts  [12]uint32
+	rest  uint32 // of all that is not secret in the request
+	marks uint64 // of what is between the words, whether there is a password or not
 }
 
 // maxUsers is how many fields for a user name are looked at.
@@ -46,9 +49,9 @@ type Guesses struct {
 }
 
 type typedPassword struct {
-	others, password uint32 // others is of all else in the request
-	cuts             [12]uint32
-	shorter          bool // it was made shorter, or sent before
+	others, value uint32 // others is of all else in the request
+	cuts          [12]uint32
+	shorter       bool // it was made shorter, or sent before
 }
 
 // goesOn reports whether somebody goes on typing a password, or takes letters
@@ -57,22 +60,22 @@ type typedPassword struct {
 // would do. Nothing else in the request changes meanwhile.
 func (t *typedPassword) goesOn(ev *Event, known bool) bool {
 	last, c := *t, ev.credentials
-	*t = typedPassword{others: hash32(fmt.Sprint(c.rest, ev.tricks)), password: c.password, cuts: c.cuts, shorter: known || last.password == c.password}
+	*t = typedPassword{others: hash32(fmt.Sprint(c.rest, ev.tricks)), value: c.typed, cuts: c.cuts, shorter: known || last.value == c.typed}
 	switch {
-	case last.password == 0 || last.others != t.others:
+	case last.value == 0 || last.others != t.others:
 		return false
-	case slices.Contains(last.cuts[:], c.password):
+	case slices.Contains(last.cuts[:], c.typed):
 		t.shorter = true
 		return true
 	}
-	return !last.shorter && slices.Contains(c.cuts[:], last.password)
+	return !last.shorter && slices.Contains(c.cuts[:], last.value)
 }
 
-// Typing reports whether a password is that of somebody who still types it, in a
-// form that is checked at each key. The answer is 400 or 422 as long as the
+// Typing reports whether a password, a code or a card number is that of somebody
+// who still types it, in a form that is checked at each key. The answer is 400 or 422 as long as the
 // password is not good enough, and that is no guess at another one's.
 func (g *Guesses) Typing(ev *Event) bool {
-	if ev.Status != 400 && ev.Status != 422 || ev.ByBindii || ev.credentials.password == 0 {
+	if ev.Status != 400 && ev.Status != 422 || ev.ByBindii || ev.credentials.typed == 0 {
 		return false
 	}
 	return g.checked.goesOn(ev, false)
@@ -131,7 +134,7 @@ func (g *Guesses) Note(ev *Event) Verdict {
 			continue
 		}
 		added[i] = user
-		longer = longer || latest != 0 && latest != g.typed.password && slices.Contains(c.cuts[:], latest)
+		longer = longer || latest != 0 && latest != g.typed.value && slices.Contains(c.cuts[:], latest)
 	}
 	typing := g.typed.goesOn(ev, known)
 	for _, user := range added {
@@ -272,6 +275,17 @@ func (r *credentialReader) credentials() (c credentials) {
 	}
 	c.all = max(maphash.String(basicSeed, secret+"\x02"+string(bytes.Join(users, []byte{1}))), 1)
 	password, letters := joinValues(r.passwords)
+	typed := password
+	if letters < minSecret {
+		typed = secret
+	}
+	c.typed = hash32(typed)
+	for i := range c.cuts {
+		if len(typed)-i-1 < minSecret {
+			break
+		}
+		c.cuts[i] = hash32(typed[:len(typed)-i-1])
+	}
 	if letters < minSecret {
 		return c
 	}
@@ -291,12 +305,6 @@ func (r *credentialReader) credentials() (c credentials) {
 		}
 		c.users[n] = h
 		n++
-	}
-	for i := range c.cuts {
-		if len(password)-i-1 < minSecret {
-			break
-		}
-		c.cuts[i] = hash32(password[:len(password)-i-1])
 	}
 	return c
 }
@@ -457,7 +465,7 @@ func (ev *Event) SearchGuess(rawQuery string, body []byte, cut bool) {
 		return
 	}
 	if c := r.credentials(); c.all != 0 {
-		c.rest = ev.credentials.rest
+		c.rest, c.marks = ev.credentials.rest, ev.credentials.marks
 		ev.credentials, ev.passwordField, ev.Credentials = c, true, true
 		ev.SetStatus(ev.Status)
 	}

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -274,9 +275,12 @@ func TestEmbeddedRollbackCanBeResumed(t *testing.T) {
 		return proxy.Action{Kind: proxy.ActionBlock}, nil
 	}}})
 	h := b.Handler(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	get := func() int {
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", http.NoBody))
+	visitor := 0
+	get := func() int { // each from another address: a client counts only so often
+		visitor++
+		rec, req := httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", http.NoBody)
+		req.RemoteAddr = fmt.Sprintf("198.51.100.%d:4711", visitor)
+		h.ServeHTTP(rec, req)
 		return rec.Code
 	}
 	if mode, forced, _ := b.RolloutStatus(); mode != "enforce" || forced || b.RolloutResume() {
@@ -288,7 +292,10 @@ func TestEmbeddedRollbackCanBeResumed(t *testing.T) {
 	for range 100 {
 		get()
 	}
-	for {
+	for deadline := time.Now().Add(time.Minute); ; {
+		if time.Now().After(deadline) {
+			t.Fatal("no rollback")
+		}
 		if mode, forced, reason := b.RolloutStatus(); forced {
 			if mode != "enforce" || reason == "" {
 				t.Fatalf("mode %q, reason %q", mode, reason)

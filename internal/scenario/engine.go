@@ -232,6 +232,9 @@ type hit struct {
 	host   uint64 // a hash of the host asked, for Def.ClearedBy
 	first  int64  // when the value first came, for Def.Burst
 	weight int
+	// similar tells that it weighs little for being like the one before it, and
+	// not for coming together with others. See group.reweigh.
+	similar bool
 	// payload is that of the request, if the value is one.
 	payload scoring.PayloadID
 }
@@ -382,38 +385,52 @@ func (g *group) blameless(s *Scenario, now time.Time) bool {
 	return g.inOutage(s, now) && !slices.ContainsFunc(g.from, func(x source) bool { return x.at >= since && x.doubt < x.n })
 }
 
-// weightWithin adds a distinct value when it first comes, because a repetition
-// is no reaction to anything, and
+// weightWithin adds a weight, which a repetition has none of, because it is no
+// reaction to anything, and
 // returns the largest weight of a window that holds it. There can be more
 // values than are remembered, so their weight is kept by time.
-func (g *group) weightWithin(s *Scenario, x hit) int {
+func (g *group) weightWithin(s *Scenario, at time.Time, weight int) int {
 	if g.ring == nil {
 		g.ring = newCounterRing(time.Duration(s.Window))
 	}
-	if !containsHash(g.hits, x.h) {
-		g.ring.add(x.at, x.weight)
+	if weight > 0 {
+		g.ring.add(at, weight)
 	}
-	return g.ring.most(x.at)
+	return g.ring.most(at)
 }
 
-// weigh returns the weight of a new distinct value.
-func (g *group) weigh(s *Scenario, ev *scoring.Event, e *Evt) int {
-	if s.Burst > 0 && (e.PayloadSimilar || s.Distinct == payloadField && g.hasAlmost(ev.PayloadID())) {
-		return weightBurst
-	}
+// weigh returns the weight of a distinct value, and whether it is less than that
+// of others for being similar to one of them.
+func (g *group) weigh(s *Scenario, ev *scoring.Event, e *Evt) (weight int, similar bool) {
 	if s.Burst > 0 && !g.counted.IsZero() && ev.Together(g.counted, g.countedTook, time.Duration(s.Burst)) {
-		return weightBurst
+		return weightBurst, false
+	}
+	if s.Burst > 0 && (e.PayloadSimilar || s.Distinct == payloadField && g.hasAlmost(ev.PayloadID())) {
+		return weightBurst, true
 	}
 	g.counted, g.countedTook = ev.Time, ev.Took
-	return weightFull
+	return weightFull, false
+}
+
+// reweigh returns what is added for a value that is there already. One that came
+// after a similar one weighed little. If it comes again after another, that was
+// chance: somebody goes through a list in another order.
+func (g *group) reweigh(s *Scenario, ev *scoring.Event, e *Evt, x *hit) int {
+	if !x.similar {
+		return 0
+	}
+	weight, similar := g.weigh(s, ev, e)
+	added := weight - x.weight
+	x.weight, x.similar = weight, similar
+	return added
 }
 
 // hasAlmost reports whether a payload has the words of one that counted, and only
-// numbers and what is between the words differ. The queries of a page take turns,
+// numbers differ. The queries of a page take turns,
 // so the last payload is not enough to compare with. But among many short ones
 // there is nearly always one that is similar by chance.
 func (g *group) hasAlmost(id scoring.PayloadID) bool {
-	return slices.ContainsFunc(g.hits, func(h hit) bool { return h.payload.Sig == id.Sig && h.payload.Change(id) == scoring.Similar })
+	return slices.ContainsFunc(g.hits, func(h hit) bool { return h.weight == weightFull && h.payload.OnlyNumbers(id) })
 }
 
 func (g *group) source(host netip.Prefix) int {
@@ -473,8 +490,8 @@ func (st *scenState) get(key string, now time.Time) *group {
 
 // hitCap bounds the distinct hashes kept per group: enough to reach the
 // distinct threshold or minimum and never more than MaxHitsPerGroup, so
-// memory per scenario is at most max_keys * MaxHitsPerGroup * 72 bytes
-// (about 180 MiB at the default 10,000 keys), and the per-event scan is
+// memory per scenario is at most max_keys * MaxHitsPerGroup * 88 bytes
+// (about 215 MiB at the default 10,000 keys), and the per-event scan is
 // bounded by the same constant.
 func hitCap(s *Scenario) int {
 	n := s.MinDistinct
@@ -648,10 +665,15 @@ func (st *scenState) process(s *Scenario, ev *scoring.Event, in input) (Match, b
 				if now.After(g.hits[i].at) {
 					g.hits[i].at = now
 				}
-				return Match{}, false
+				if weight = g.reweigh(s, ev, in.evt, &g.hits[i]); weight <= 0 {
+					return Match{}, false
+				}
+			} else {
+				x := hit{at: now, h: dh, payload: ev.PayloadID()}
+				x.weight, x.similar = g.weigh(s, ev, in.evt)
+				weight = x.weight
+				g.hits = appendCapped(g.hits, x, limit)
 			}
-			weight = g.weigh(s, ev, in.evt)
-			g.hits = appendCapped(g.hits, hit{at: now, h: dh, payload: ev.PayloadID()}, limit)
 		}
 		g.took(s, in.evt, ev.Client.IP, now, weight)
 		g.level += float64(weight) / weightFull
@@ -668,13 +690,19 @@ func (st *scenState) process(s *Scenario, ev *scoring.Event, in input) (Match, b
 			if s.cleared != nil {
 				x.host = maphash.String(st.seed, ev.Host)
 			}
-			fresh := !containsHash(g.hits, dh)
+			i, added := indexHash(g.hits, dh), 0
+			fresh := i < 0
 			if fresh {
-				x.weight = g.weigh(s, ev, in.evt)
-				g.took(s, in.evt, ev.Client.IP, now, x.weight)
+				x.weight, x.similar = g.weigh(s, ev, in.evt)
+				added = x.weight
+			} else {
+				added = g.reweigh(s, ev, in.evt, &g.hits[i])
+			}
+			if added > 0 {
+				g.took(s, in.evt, ev.Client.IP, now, added)
 			}
 			if s.Burst > 0 {
-				count = g.weightWithin(s, x) / weightFull
+				count = g.weightWithin(s, now, added) / weightFull
 			} else {
 				count = mostWithin(g.hits, x, time.Duration(s.Window))
 			}

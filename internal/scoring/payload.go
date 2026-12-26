@@ -14,6 +14,14 @@ type PayloadID struct {
 	hash    uint32 // of Event.PayloadHash
 	guess   uint16 // of Event.Guess
 	numbers uint16 // of Event.numbers
+	marks   uint16 // of what is between the words
+}
+
+// OnlyNumbers reports whether two payloads are the same but for numbers, as those
+// of a dashboard that shows another hour. The words are the same as well if only
+// a bracket is new, and that is what somebody tries out.
+func (p PayloadID) OnlyNumbers(q PayloadID) bool {
+	return p.Sig == q.Sig && p.marks == q.marks && p.Change(q) == Similar
 }
 
 // Change is how much a payload differs from another.
@@ -57,7 +65,7 @@ func (ev *Event) PayloadID() PayloadID {
 		}
 		return uint16(fold(h)) | 1 // #nosec G115 -- a part of a hash
 	}
-	return PayloadID{Sig: ev.PayloadSig, hash: fold(ev.PayloadHash), guess: short(ev.Guess()), numbers: short(ev.numbers)}
+	return PayloadID{Sig: ev.PayloadSig, hash: fold(ev.PayloadHash), guess: short(ev.Guess()), numbers: short(ev.numbers), marks: short(ev.credentials.marks)}
 }
 
 // Change compares two payloads. Another password, or the same one for another
@@ -476,6 +484,9 @@ func payload(normPath, params, rawQuery string, body []byte, basic uint64, conte
 	// changes nothing else.
 	var rest maphash.Hash
 	rest.SetSeed(basicSeed)
+	// marks is of what is between the words.
+	var marks maphash.Hash
+	marks.SetSeed(basicSeed)
 	add("p:", normPath, 2)
 	_, _ = h.WriteString(normPath)
 	if basic != 0 {
@@ -530,6 +541,8 @@ func payload(normPath, params, rawQuery string, body []byte, basic uint64, conte
 				_, _ = rest.WriteString(t)
 				_ = rest.WriteByte(1)
 			}
+			_, _ = marks.WriteString(w.before)
+			_ = marks.WriteByte(1)
 			_, _ = h.WriteString(w.before)
 			_ = h.WriteByte(1)
 			_, _ = h.WriteString(t)
@@ -576,7 +589,7 @@ func payload(normPath, params, rawQuery string, body []byte, basic uint64, conte
 		}
 	}
 	c = r.credentials()
-	c.rest = uint32(rest.Sum64()) // #nosec G115 -- a part of a hash
+	c.rest, c.marks = uint32(rest.Sum64()), marks.Sum64() // #nosec G115 -- a part of a hash
 	return sig, max(h.Sum64(), 1), c
 }
 

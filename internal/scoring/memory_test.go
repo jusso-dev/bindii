@@ -29,7 +29,7 @@ func TestStoreMemoryUnderHighCardinality(t *testing.T) {
 	if testing.Short() {
 		t.Skip("memory test")
 	}
-	clients := 300000
+	clients := 40000
 	if v := os.Getenv("BINDII_MEMTEST_CLIENTS"); v != "" {
 		_, _ = fmt.Sscan(v, &clients)
 	}

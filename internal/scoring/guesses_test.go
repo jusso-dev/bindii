@@ -475,6 +475,7 @@ func TestTypingChangesNothingElse(t *testing.T) {
 	for name, list := range map[string][]sent{
 		"typing":                {{"", "email=a&password=kett", "", false}, {"", "email=a&password=kettl", "", true}, {"", "email=a&password=kettle", "", true}},
 		"with the time":         {{"at=1798272008", "password=kett", "", false}, {"at=1798272009", "password=kettl", "", true}},
+		"a card number":         {{"", "cardNumber=4111&name=a", "", false}, {"", "cardNumber=41111&name=a", "", true}, {"", "cardNumber=4111+11&name=a", "", true}, {"", "cardNumber=4111+12&name=a", "", false}},
 		"in two fields":         {{"", "password=kett&again_password=kett", "", false}, {"", "password=kettl&again_password=kettl", "", true}},
 		"an attack beside":      {{"", "q=1'+or+a&password=kett", "", false}, {"", "q=1'+or+b&password=kettl", "", false}},
 		"numbers of an attack":  {{"", "q=1'+and+ascii(pw)>64&password=kett", "", false}, {"", "q=1'+and+ascii(pw)>96&password=kettl", "", false}},
