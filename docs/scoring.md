@@ -15,7 +15,7 @@ Events are timestamped when the request arrives and recorded when its response c
 
 | Field | Notes |
 | --- | --- |
-| `Path` | Normalised: percent-encoding is decoded once, path parameters (`;...`) are dropped, empty and dot segments are resolved, and numeric segments become `{int}`, UUIDs `{uuid}`, hex of 16+ characters `{hex}`, long base64-like tokens `{b64}`, also in the digest of a container image (`sha256:{hex}`) and in file names (`{b64}.narinfo`). `/users/123` and `/users/456` both map to `/users/{int}`. Truncated to 512 bytes and 32 segments |
+| `Path` | Normalised: percent-encoding is decoded once, path parameters (`;...`) are dropped, empty and dot segments are resolved, and numeric segments become `{int}`, UUIDs `{uuid}`, hex of 16+ characters `{hex}`, long base64-like tokens `{b64}`, also in the digest of a container image (`sha256:{hex}`) and in file names (`{b64}.narinfo`). Directories of one or two hex digits in front of a digest belong to it, as in a git repository (`/objects/3f/2b9c...` is `/objects/{hex}/{hex}`). `/users/123` and `/users/456` both map to `/users/{int}`. Truncated to 512 bytes and 32 segments |
 | `RawPath` | Truncated to 512 bytes |
 | `QueryKeys` | Sorted, de-duplicated names, at most 32 |
 | `PayloadSig` | 64-bit simhash of the normalised path, query tokens and body prefix. Id-like tokens (timestamps, cache busters) are normalised so they do not count as mutations. Hamming distance of 4 or more counts as a different payload |

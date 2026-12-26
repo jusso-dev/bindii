@@ -66,6 +66,11 @@ func TestMachineClientsMatchNothing(t *testing.T) {
 			return "GET " + p + "/info/refs?service=git-upload-pack 401, GET " + p + "/info/refs?service=git-upload-pack 200, " +
 				"POST " + p + "/git-upload-pack 200 application/x-git-upload-pack-request"
 		}},
+		// Files on a static host: git asks for every object before it looks
+		// for packs.
+		"git without a git server": {10 * time.Millisecond, false, func(i int) string {
+			return "GET /app.git/objects/" + sum(i)[:2] + "/" + sum(i)[2:40] + " 404"
+		}},
 		"apt with a password": {50 * time.Millisecond, false, func(i int) string {
 			p := "/debian/pool/" + slug(i) + "_1.2_amd64.deb"
 			return "GET " + p + " 401, GET " + p + " 200"

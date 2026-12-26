@@ -527,9 +527,15 @@ func cleanPath(p string) (clean, params string) {
 	return c, strings.Join(dropped, "&")
 }
 
+// maxShards is how many directories in front of a digest belong to it.
+const maxShards = 3
+
 // NormalisePath cleans a path (see CleanPath) and replaces numeric, UUID, long
 // hex and base64-like segments with placeholders, so "/users/123" and
-// "/users/456" both become "/users/{int}". It also returns the value of the last numeric segment.
+// "/users/456" both become "/users/{int}". Git, PyPI and many caches keep files
+// that are named after a digest in directories named after its first letters,
+// as in "/objects/3f/2b9c...", which belong to it. It also returns the value of
+// the last numeric segment.
 // The input is truncated to MaxRawPath bytes and at most 32 segments are
 // kept.
 func NormalisePath(p string) (string, int64) {
@@ -544,14 +550,27 @@ func NormalisePath(p string) (string, int64) {
 		segs = segs[:33]
 	}
 	var id int64
-	for i, s := range segs {
-		if ph := placeholder(s); ph != "" {
-			if ph == "{int}" {
-				if v, err := strconv.ParseInt(s, 10, 64); err == nil {
-					id = v
-				}
+	numbered := false
+	shards := 0 // how many directories may still belong to the digest after them
+	for i := len(segs) - 1; i >= 0; i-- {
+		s := segs[i]
+		ph := placeholder(s)
+		if ph == "{int}" && !numbered {
+			if v, err := strconv.ParseInt(s, 10, 64); err == nil {
+				id, numbered = v, true
 			}
+		}
+		if shards > 0 && (len(s) == 1 || len(s) == 2) && isHexRun(s) {
+			segs[i] = "{hex}"
+			shards--
+			continue
+		}
+		shards = 0
+		if ph != "" {
 			segs[i] = ph
+			if strings.HasPrefix(ph, "{hex}") {
+				shards = maxShards
+			}
 		}
 	}
 	out := strings.Join(segs, "/")
