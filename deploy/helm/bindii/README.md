@@ -39,7 +39,8 @@ See `values.yaml` for every option, with comments. The main ones:
 | `networkPolicy.enabled` | `false` | Restrict ingress to the proxy port and egress to DNS and the upstream (an upstream selector or CIDR is required; add `extraEgress` for feeds and telemetry) |
 | `metrics.enabled` | `false` | Metrics port with a bearer token (`metrics.bearerTokenSecretKey` in `existingSecret`) |
 | `metrics.serviceMonitor.enabled` | `false` | Prometheus Operator ServiceMonitor |
-| `autoscaling.enabled` | `false` | HPA; needs per-replica state |
+| `replicaCount` | `1` | See [Several replicas](#several-replicas) |
+| `autoscaling.enabled` | `false` | HPA; see [Several replicas](#several-replicas) |
 | `proxy.enabled` | `true` | Set `false` to install only the bouncer |
 | `adminService.enabled` | `false` | Expose the admin listener (Decision API, for bouncers) in the cluster with TLS from `adminService.tlsSecret` |
 | `nftBouncer.enabled` | `false` | nftables bouncer DaemonSet (host network, `NET_ADMIN`) |
@@ -53,6 +54,20 @@ config:
   server:
     trusted_proxies: ["10.244.0.0/16"]   # your ingress controller pods
 ```
+
+## Several replicas
+
+Each pod keeps its own state, so `replicaCount` above 1 and `autoscaling.enabled` need `persistence.enabled=false`. The pods also need one secret in common, with which they sign the pass of a visitor who has solved the challenge, and derive correlation keys and canary buckets. Without it, a visitor who has passed at one pod gets the challenge again from the next. The chart refuses that in `canary` and `enforce` mode:
+
+```sh
+kubectl create secret generic bindii-secrets --from-literal=correlation.key="$(openssl rand -hex 32)"
+helm upgrade --install bindii deploy/helm/bindii --set upstream.url=http://my-app:8080 \
+  --set replicaCount=2 --set persistence.enabled=false \
+  --set existingSecret=bindii-secrets \
+  --set config.identity.correlation.secret_file=/etc/bindii/secrets/correlation.key
+```
+
+The same goes for a `DaemonSet` whose pods serve the same visitors. What the pods do not share: [operator guide](../../../docs/operator-guide.md), More than one Bindii.
 
 ## nftables bouncer
 

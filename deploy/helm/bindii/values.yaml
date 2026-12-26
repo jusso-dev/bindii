@@ -21,6 +21,8 @@ proxy:
 # Deployment (in front of a Service) or DaemonSet (one per node, for
 # node-level deployments, usually with hostNetwork via the nft bouncer).
 kind: Deployment
+# More than one needs persistence.enabled: false and, to challenge visitors,
+# config.identity.correlation.secret_file (Several replicas in README.md).
 replicaCount: 1
 
 # The upstream Bindii protects (required).
@@ -66,10 +68,10 @@ httpRoute:
   annotations: {}
 
 # State: decisions, keys, the admin token and feeds. Without persistence
-# they are lost when the pod restarts. A ReadWriteOnce volume ties a
-# Deployment to one replica; scale with one Bindii per node (DaemonSet)
-# or accept per-replica state. Only a Deployment uses this: a DaemonSet's
-# pods always keep their state in an emptyDir, and lose it when replaced.
+# they are lost when the pod restarts. Pods cannot share a volume, so a
+# Deployment with more than one replica needs enabled: false. Only a
+# Deployment uses this: a DaemonSet's pods always keep their state in an
+# emptyDir, and lose it when replaced.
 persistence:
   enabled: true
   storageClass: ""

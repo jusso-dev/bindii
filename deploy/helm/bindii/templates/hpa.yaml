@@ -1,8 +1,5 @@
 {{- if .Values.proxy.enabled }}
 {{- if and .Values.autoscaling.enabled (eq .Values.kind "Deployment") }}
-{{- if and .Values.persistence.enabled (has "ReadWriteOnce" .Values.persistence.accessModes) (not .Values.persistence.existingClaim) }}
-{{- fail "autoscaling needs per-replica state: set persistence.enabled=false (state in emptyDir) or provide a ReadWriteMany existingClaim" }}
-{{- end }}
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:

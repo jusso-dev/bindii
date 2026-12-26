@@ -8,6 +8,12 @@
 {{- if and (eq .Values.kind "DaemonSet") .Values.persistence.existingClaim }}
 {{- fail "persistence.existingClaim cannot be used with kind=DaemonSet: its pods cannot share one state volume. They keep state in an emptyDir" }}
 {{- end }}
+{{- if and (include "bindii.severalReplicas" .) .Values.persistence.enabled }}
+{{- fail "more than one replica needs persistence.enabled=false: each pod keeps its own state, and must not share a volume with another" }}
+{{- end }}
+{{- if and (include "bindii.severalReplicas" .) (ne (fromYaml (include "bindii.config" .)).mode "shadow") (not (include "bindii.sharedSecret" .)) }}
+{{- fail "more than one replica needs config.identity.correlation.secret_file in canary and enforce mode, for example a file in existingSecret: without it, a visitor who has passed the challenge at one replica gets it again from the next (see Several replicas in the chart's README)" }}
+{{- end }}
 {{- if and .Values.adminService.enabled (not .Values.adminService.tlsSecret) }}
 {{- fail "adminService.enabled needs adminService.tlsSecret: the admin listener is only exposed with TLS" }}
 {{- end }}
@@ -26,8 +32,8 @@ spec:
   {{- end }}
   {{- if eq .Values.kind "Deployment" }}
   strategy:
-    # One pod owns the ReadWriteOnce state volume at a time.
-    type: {{ ternary "Recreate" "RollingUpdate" (and .Values.persistence.enabled (has "ReadWriteOnce" .Values.persistence.accessModes)) }}
+    # One pod owns the state volume at a time.
+    type: {{ ternary "Recreate" "RollingUpdate" .Values.persistence.enabled }}
   {{- end }}
   selector:
     matchLabels:

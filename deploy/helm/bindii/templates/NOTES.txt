@@ -14,4 +14,10 @@ Check status and shadow decisions (the CLI talks to the daemon's socket):
 Stay in shadow mode for at least 72 hours and review the rollout report
 before moving to canary (--set mode=canary) and then enforce.
 {{- end }}
+{{- if and (or (eq .Values.kind "DaemonSet") (include "bindii.severalReplicas" .)) (not (include "bindii.sharedSecret" .)) }}
+
+WARNING: the pods have no secret in common. In canary and enforce mode, a
+visitor who has passed the challenge at one gets it again from the next. Set
+config.identity.correlation.secret_file (Several replicas in the README).
+{{- end }}
 {{- end }}

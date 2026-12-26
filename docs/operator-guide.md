@@ -122,7 +122,7 @@ Key values:
 | `metrics.enabled`, `metrics.serviceMonitor.enabled` | `false` | A separate metrics port with a bearer token from `existingSecret`; a ServiceMonitor for the Prometheus Operator |
 | `ingress.enabled`, `httpRoute.enabled` | `false` | Put Bindii's Service behind your Ingress controller or Gateway |
 | `networkPolicy.enabled` | `false` | Ingress to the proxy port only; egress to DNS and the upstream. Requires an upstream selector or CIDR. Add `extraEgress` for feeds, OTLP, webhooks or the collaboration service |
-| `autoscaling.enabled` | `false` | Needs per-replica state (`persistence.enabled=false`) or a ReadWriteMany claim; the chart refuses otherwise |
+| `replicaCount`, `autoscaling.enabled` | `1`, `false` | More than one replica needs `persistence.enabled=false` and a common secret ([More than one Bindii](#more-than-one-bindii)); the chart refuses otherwise |
 | `adminService.enabled` | `false` | Exposes the admin listener (Decision API) in the cluster with TLS from `adminService.tlsSecret`, for bouncers |
 | `nftBouncer.enabled` | `false` | The nftables bouncer as a DaemonSet on the host network |
 
@@ -155,6 +155,26 @@ Key values:
    ```
 
 The bouncer runs as root inside its container, holding only `NET_ADMIN`, with a read-only root filesystem and no privilege escalation. It blocks traffic to every workload on the node, not only Bindii.
+
+### More than one Bindii
+
+Several instances can stand behind one load balancer. Give them the same secret:
+
+```sh
+openssl rand -hex 32 > correlation.key   # one file for all, readable by the service user only
+```
+
+```yaml
+identity:
+  correlation:
+    secret_file: /etc/bindii/correlation.key
+```
+
+With it they accept each other's challenge passes, recognise each other's canary values, and agree on correlation keys and on who is in the canary share. Otherwise each creates a secret of its own in `state.data_dir`, and a visitor who has passed the challenge at one gets it again from the next.
+
+Everything else is separate. Each instance sees only the requests it gets, makes its own decisions and scores, and has its own `bindii status` and rollout report. It takes longer to notice an attacker whose requests go to all of them, and a decision made by hand has to be made at each. If the load balancer can send a client to the same instance each time (by source address, for example), that helps with both.
+
+Do not let instances share a `state.data_dir`. The decision database is SQLite, which does not support use by several machines over a network file system.
 
 ## Safe rollout
 

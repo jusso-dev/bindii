@@ -247,7 +247,11 @@ jobs:
           helm template t deploy/helm/bindii > /dev/null
           helm template t deploy/helm/bindii --set kind=DaemonSet > /dev/null
           helm template t deploy/helm/bindii --set existingSecret=s,metrics.enabled=true,metrics.serviceMonitor.enabled=true,networkPolicy.enabled=true,ingress.enabled=true,httpRoute.enabled=true,podDisruptionBudget.enabled=true,nftBouncer.enabled=true,nftBouncer.keySecret=k,nftBouncer.apiURL=https://bindii:9876,adminService.enabled=true,adminService.tlsSecret=t,adminService.allowedFrom[0].ipBlock.cidr=10.0.0.0/16,networkPolicy.upstreamCIDRs[0]=10.0.0.0/8 > /dev/null
+          helm template t deploy/helm/bindii --set replicaCount=2,persistence.enabled=false > /dev/null
+          helm template t deploy/helm/bindii --set mode=enforce,autoscaling.enabled=true,persistence.enabled=false,existingSecret=s,config.identity.correlation.secret_file=/etc/bindii/secrets/correlation.key > /dev/null
           # Unsafe combinations must fail to render.
+          if helm template t deploy/helm/bindii --set replicaCount=2 >/dev/null 2>&1; then exit 1; fi
+          if helm template t deploy/helm/bindii --set mode=enforce,replicaCount=2,persistence.enabled=false >/dev/null 2>&1; then exit 1; fi
           if helm template t deploy/helm/bindii --set metrics.enabled=true >/dev/null 2>&1; then exit 1; fi
           if helm template t deploy/helm/bindii --set autoscaling.enabled=true >/dev/null 2>&1; then exit 1; fi
           if helm template t deploy/helm/bindii --set networkPolicy.enabled=true >/dev/null 2>&1; then exit 1; fi

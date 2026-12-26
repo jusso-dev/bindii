@@ -53,6 +53,16 @@ app.kubernetes.io/component: proxy
 {{- end }}
 {{- end }}
 
+{{/* severalReplicas is not empty if a Deployment may have more than one pod. */}}
+{{- define "bindii.severalReplicas" -}}
+{{- if and (eq .Values.kind "Deployment") (or .Values.autoscaling.enabled (gt (int .Values.replicaCount) 1)) }}yes{{ end }}
+{{- end }}
+
+{{/* sharedSecret is the file with the secret that all pods have, if there is one. */}}
+{{- define "bindii.sharedSecret" -}}
+{{- dig "identity" "correlation" "secret_file" "" (fromYaml (include "bindii.config" .)) }}
+{{- end }}
+
 {{/* config renders the bindii.yaml the pod loads. */}}
 {{- define "bindii.config" -}}
 {{- $base := dict
