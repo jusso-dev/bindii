@@ -250,3 +250,35 @@ func TestCanaryWithoutALengthIsReuse(t *testing.T) {
 		}
 	}
 }
+
+// A planted key in UTF-16, which many applications read as well.
+func TestCanaryInWideTextIsReuse(t *testing.T) {
+	up := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(up.Close)
+	srv, _ := startServer(t, deceptionConfig(t, up.URL, config.ModeShadow))
+	base := "http://" + srv.Addrs()[0].String()
+	_, page := getAs(t, base, "/.env", "203.0.113.50", nil)
+	planted := srv.Deception().Svc.Canaries.Find(page)
+	if len(planted) == 0 {
+		t.Fatal("no canary in the decoy")
+	}
+	wide := strings.Join(strings.Split(`{"key":"`+planted[0]+`"}`, ""), "\x00") + "\x00"
+	for i, body := range []io.Reader{strings.NewReader(wide), struct{ io.Reader }{strings.NewReader(wide)}} {
+		req, _ := http.NewRequest(http.MethodPost, base+"/api/keys/check", body)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Forwarded-For", fmt.Sprintf("198.51.100.%d", 60+i))
+		req.Header.Set("User-Agent", fmt.Sprint("agent-", i))
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		until := time.Now().Add(2 * time.Second)
+		for srv.Deception().Svc.Stats().CanaryReuse != uint64(i+1) && time.Now().Before(until) { // #nosec G115 -- 0 and 1
+			time.Sleep(5 * time.Millisecond)
+		}
+		if n := srv.Deception().Svc.Stats().CanaryReuse; n != uint64(i+1) { // #nosec G115 -- 0 and 1
+			t.Errorf("request %d: %d reuses", i, n)
+		}
+	}
+}

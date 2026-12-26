@@ -374,6 +374,7 @@ func inName(c byte) bool {
 // path, the raw query and the inspected body prefix. Its cost is bounded
 // whatever their size.
 func (ev *Event) SetText(rawPath, rawQuery string, body []byte) {
+	body = Text(body)
 	ev.bodyBytes, ev.searched = len(body), false
 	ev.Path, ev.IDValue = NormalisePath(rawPath)
 	ev.RawPath = rawPath[:min(len(rawPath), MaxRawPath)]

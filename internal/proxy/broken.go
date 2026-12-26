@@ -78,8 +78,9 @@ func (b *brokenRequests) note(rc *RequestContext, status int, now time.Time) (br
 	})
 	r := rc.Request
 	kind, form := kindOf(r.Header), scoring.MediaType(r.Header.Get("Content-Type")) == "application/x-www-form-urlencoded"
+	body := string(scoring.Text(rc.bodyPrefix))
 	shape := func(like scoring.Likeness) uint64 {
-		return scoring.Shape(b.seed, like, truncMethod(r.Method), rc.Route+" "+scoring.RequestPath(r.URL), r.URL.RawQuery, string(rc.bodyPrefix), kind, form)
+		return scoring.Shape(b.seed, like, truncMethod(r.Method), rc.Route+" "+scoring.RequestPath(r.URL), r.URL.RawQuery, body, kind, form)
 	}
 	k, loose, exact := shape(scoring.ShapeUsual), shape(scoring.ShapeWords), shape(scoring.ShapeExact)
 	b.mu.Lock()

@@ -708,7 +708,7 @@ func (s *deceptionStage) Process(_ context.Context, rc *RequestContext) (Action,
 		parts = append(parts, user, password)
 	}
 	if len(rc.bodyPrefix) > 0 {
-		parts = append(parts, string(rc.bodyPrefix))
+		parts = append(parts, string(scoring.Text(rc.bodyPrefix)))
 	}
 	if d.presentsCanary(rc, keys, parts...) {
 		return d.hitAction("canary_reuse"), nil
@@ -751,7 +751,7 @@ func (d *DeceptionService) checkKeptBody(rc *RequestContext) {
 	if rc.late == nil || len(rc.bodyPrefix) == 0 || !d.enabled.Load() || rc.Annotations[annotationDecoy] != nil {
 		return
 	}
-	if !d.presentsCanary(rc, d.clientKeys(rc.Client), string(rc.bodyPrefix)) {
+	if !d.presentsCanary(rc, d.clientKeys(rc.Client), string(scoring.Text(rc.bodyPrefix))) {
 		return
 	}
 	if ev, ok := rc.Annotations[annotationEvent].(*scoring.Event); ok {
