@@ -4,6 +4,7 @@
 package scoring
 
 import (
+	"hash/maphash"
 	"math/bits"
 	"net/url"
 	"path"
@@ -60,6 +61,8 @@ type Event struct {
 	MatchedRule        string // upstream WAF or app rule id if exposed
 	Decoy              bool   // request hit a decoy route
 	ByBindii           bool   // answered by Bindii (a decoy, tarpit or block), not the application
+	Credentials        bool   // carried a password: basic authentication, or a field for one
+	basic              uint64 // a hash of the user name and password of basic authentication
 
 	// Derived attributes used by detectors.
 	Encoding    EncodingFlags // encoding indicators seen in path, query and body
@@ -68,6 +71,34 @@ type Event struct {
 	IsAsset     bool          // static asset by extension
 	AcceptsHTML bool          // Accept header prefers text/html
 	BrowserLike bool          // user agent looks like a browser
+}
+
+// basicSeed keys the hash of basic credentials, so that nothing about them can
+// be learned from a payload signature.
+var basicSeed = maphash.MakeSeed()
+
+// SetBasicAuth makes basic credentials part of the payload, which they are to
+// someone who guesses them. Call it before SetText.
+func (ev *Event) SetBasicAuth(user, password string) {
+	ev.Credentials = true
+	ev.basic = maphash.String(basicSeed, user+"\x00"+password)
+}
+
+// passwordFields are parts of the names that fields for a password or a code
+// have, in several languages.
+var passwordFields = []string{"passw", "passcode", "passphrase", "pwd", "mot_de_passe", "motdepasse", "kennwort", "contrase", "senha",
+	"wachtwoord", "haslo", "heslo", "parola", "salasana", "losenord", "lozinka", "\"pin", "pin=", "\"otp", "otp=", "\"totp", "totp="}
+
+// maxSignInText is how much of a request is searched for such a field. Forms
+// to sign in are short.
+const maxSignInText = 4 << 10
+
+func hasPasswordField(text string) bool {
+	if text == "" {
+		return false
+	}
+	text = strings.ToLower(text[:min(len(text), maxSignInText)])
+	return slices.ContainsFunc(passwordFields, func(name string) bool { return strings.Contains(text, name) })
 }
 
 // SetText fills the fields derived from the request's text: the escaped
@@ -79,7 +110,8 @@ func (ev *Event) SetText(rawPath, rawQuery string, body []byte) {
 	ev.IsAsset = IsAssetPath(ev.Path)
 	q := sampleQuery(rawQuery)
 	ev.QueryKeys = QueryKeys(q)
-	ev.PayloadSig, ev.PayloadHash = payload(ev.Path, pathParams(rawPath), q, body)
+	ev.PayloadSig, ev.PayloadHash = payload(ev.Path, pathParams(rawPath), q, body, ev.basic)
+	ev.Credentials = ev.Credentials || hasPasswordField(q) || hasPasswordField(string(body[:min(len(body), maxSignInText)]))
 	ev.Encoding = EncodingIndicators(ev.RawPath, q, body)
 	if len(q) < len(rawQuery) {
 		// The sample cuts parameters short; read the start in full too.
@@ -87,12 +119,14 @@ func (ev *Event) SetText(rawPath, rawQuery string, body []byte) {
 	}
 }
 
-// signIn matches the paths where a 401 judges what was sent.
-var signIn = regexp.MustCompile(`(?i)(log-?in|sign-?in|auth|session|token|passw)`)
+// signIn matches the paths where a 401 judges what was sent, whatever that
+// was.
+var signIn = regexp.MustCompile(`(?i)(log-?[io]n|sign-?[io]n|auth|session|token|passw|connexion|anmeld|acceso|ingres|entrar|accedi|inlogg|2fa|mfa|otp|sso)`)
 
 // Rejected reports that the application turned the request down for what it
 // asked, so that a client can learn from the answer. It cannot when its
-// session has expired (401, except where people sign in), when it was too
+// session has expired (401, unless it sent a password or people sign in there),
+// when it was too
 // slow or too fast (408, 429), when a gateway answers because the
 // application is down (from 502), or when Bindii answered.
 func (ev *Event) Rejected() bool {
@@ -100,7 +134,7 @@ func (ev *Event) Rejected() bool {
 	case ev.ByBindii || ev.Status < 400 || ev.Status >= 502 || ev.Status == 408 || ev.Status == 429:
 		return false
 	case ev.Status == 401:
-		return signIn.MatchString(ev.Path)
+		return ev.Credentials || signIn.MatchString(ev.Path)
 	}
 	return true
 }
@@ -721,13 +755,14 @@ func normToken(t string) string {
 // Hamming distance measures how different two payloads are. hash is exact:
 // any other change gives a new value, for distinct counting.
 func Payload(normPath, rawQuery string, body []byte) (sig, hash uint64) {
-	return payload(normPath, "", rawQuery, body)
+	return payload(normPath, "", rawQuery, body, 0)
 }
 
 // payload is Payload with the path parameters that Path leaves out. They
 // have a section and limits of their own, like the query and the body, so
-// that filling one does not push out another.
-func payload(normPath, params, rawQuery string, body []byte) (sig, hash uint64) {
+// that filling one does not push out another. basic is a hash of basic
+// credentials, or 0.
+func payload(normPath, params, rawQuery string, body []byte, basic uint64) (sig, hash uint64) {
 	var v [64]int32
 	add := func(prefix, tok string, weight int32) {
 		x := fnvString(fnvString(fnvOffset, prefix), tok)
@@ -737,6 +772,10 @@ func payload(normPath, params, rawQuery string, body []byte) (sig, hash uint64) 
 	}
 	add("p:", normPath, 2)
 	hash = fnvString(fnvOffset, normPath)
+	if basic != 0 {
+		add("a:", strconv.FormatUint(basic, 36), 3) // more than the path: often nothing else differs
+		hash = (hash ^ basic) * fnvPrime
+	}
 	if params != "" {
 		hash = fnvByte(hash, 2)
 		for _, t := range tokens(params) {

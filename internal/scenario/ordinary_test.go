@@ -121,3 +121,46 @@ func TestProbingMatchesAmongAcceptedRequests(t *testing.T) {
 		}
 	}
 }
+
+// Someone who guesses passwords gets a 401 each time, like a page whose
+// session has expired. What tells them apart is that a password was sent,
+// whatever the page to sign in is called.
+func TestPasswordGuessingMatches(t *testing.T) {
+	words := strings.Fields("password letmein qwerty dragon monkey sunshine princess football shadow master welcome batman trustno iloveyou")
+	word := func(i int) string { return words[i%14] + words[(i*5+i/14)%14] }
+	for name, c := range map[string]struct {
+		request func(x *scoring.Event, i int)
+		want    bool
+	}{
+		"form to log in": {func(x *scoring.Event, i int) { x.SetText("/api/login", "", []byte(`{"u":"admin","p":"`+word(i)+`"}`)) }, true},
+		"another name": {func(x *scoring.Event, i int) {
+			x.SetText("/konto/zugang", "", []byte(`{"name":"admin","kennwort":"`+word(i)+`"}`))
+		}, true},
+		"password in a form": {func(x *scoring.Event, i int) { x.SetText("/account/enter", "", []byte("user=admin&Password="+word(i))) }, true},
+		"codes":              {func(x *scoring.Event, i int) { x.SetText("/check", "", []byte(fmt.Sprintf(`{"otp":"%s"}`, word(i)))) }, true},
+		"basic authentication": {func(x *scoring.Event, i int) {
+			x.SetBasicAuth("admin", word(i))
+			x.SetText("/manager/html", "", nil)
+		}, true},
+		"the same basic credentials": {func(x *scoring.Event, _ int) {
+			x.SetBasicAuth("backup", "expired")
+			x.SetText("/dav/calendar", "", nil)
+		}, false},
+		"a page without a session": {func(x *scoring.Event, i int) {
+			x.SetText("/graphql", "", []byte(fmt.Sprintf(`{"query":"{ part%c%c { id name } }"}`, 'a'+i%26, 'a'+i/26)))
+		}, false},
+	} {
+		for _, addresses := range []int{1, 20} {
+			e, matched := bundled(t), 0
+			for i := range 100 {
+				x := ev(fmt.Sprintf("203.0.%d.4", i%addresses), time.Duration(i)*400*time.Millisecond, "/", 401)
+				x.Method, x.ContentType, x.Client.CorrelationKey = "POST", "application/json", "agent"
+				c.request(x, i)
+				matched += len(acted(e.Process(x, 0)))
+			}
+			if (matched > 0) != c.want {
+				t.Errorf("%s from %d addresses: %d matches, want any: %t", name, addresses, matched, c.want)
+			}
+		}
+	}
+}

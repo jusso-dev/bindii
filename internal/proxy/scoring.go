@@ -166,6 +166,9 @@ func buildEvent(rc *RequestContext, sessionKey func(*RequestContext) string, apa
 		AcceptsHTML: scoring.AcceptsHTML(r.Header.Get("Accept")),
 		BrowserLike: scoring.IsBrowserLike(rc.Client.UserAgent),
 	}
+	if user, password, ok := r.BasicAuth(); ok {
+		ev.SetBasicAuth(user, password)
+	}
 	// The body prefix was read before the budget by the engine.
 	ev.SetText(scoring.RequestPath(r.URL), r.URL.RawQuery, rc.bodyPrefix)
 	ev.SessionKey = sessionKey(rc)
