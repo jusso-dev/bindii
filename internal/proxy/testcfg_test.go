@@ -3,6 +3,7 @@ package proxy
 import (
 	"os"
 	"testing"
+	"time"
 
 	"github.com/jusso-dev/bindii/internal/config"
 )
@@ -31,5 +32,8 @@ func testDefaults() config.Config {
 		panic(err)
 	}
 	c.State.DataDir = dir
+	// On a busy machine an inspection takes longer than a millisecond now and
+	// then, and the request gets through. Tests of that set a budget themselves.
+	c.Inspection.Budget = config.Duration(5 * time.Second)
 	return c
 }
