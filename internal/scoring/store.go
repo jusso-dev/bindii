@@ -9,6 +9,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/jusso-dev/bindii/internal/identity"
 )
 
 // KeyKind is an identity dimension behaviour is tracked under.
@@ -391,7 +393,7 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, fingerprint bo
 		w.queryKeys.add(maphash.String(seed, k), gen)
 	}
 	if ev.Client.IP.IsValid() {
-		b := ev.Client.IP.As16()
+		b := identity.HostNet(ev.Client.IP).Addr().As16() // an IPv6 host has a /64
 		h := maphash.Bytes(seed, b[:])
 		w.ips.add(h, gen)
 		if fingerprint && (rejected || ev.Decoy) {

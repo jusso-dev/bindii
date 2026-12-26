@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jusso-dev/bindii/internal/identity"
 )
 
 // Busy applications send many requests, each with something new in it, and
@@ -144,5 +146,63 @@ func TestVisitorsWithTheFingerprintOfAnAttacker(t *testing.T) {
 	}
 	if r := s.step(req(client("203.0.113.80", "same"), "GET", "/", "", "", 200), 100*time.Millisecond); r.Score < th.Challenge {
 		t.Errorf("the attacker among visitors scores %.1f", r.Score)
+	}
+}
+
+// Nothing that is added to the score of a fingerprint, for its network or
+// its TLS stack, takes a visitor over the threshold for a tarpit either.
+func TestFingerprintSafeguardIsFinal(t *testing.T) {
+	const ja4 = "t13d1516h2_8daaf6152771_b0da82dd1658"
+	for name, c := range map[string]struct {
+		visitor string
+		keys    []KeyKind
+	}{
+		"in the network of the attacker": {"203.0.113.7", DefaultSettings().Keys},
+		"with its TLS stack":             {"198.51.100.7", []KeyKind{KeyIP, KeyJA4, KeyCorrelation, KeySession, KeyPrefix}},
+	} {
+		s := newSim(t)
+		set := DefaultSettings()
+		set.Keys = c.keys
+		s.e.Apply(set)
+		from := func(ip string) identity.Client {
+			cl := client(ip, "same")
+			cl.JA4 = ja4
+			return cl
+		}
+		for i := range 60 {
+			s.step(req(from("203.0.113.80"), "POST", "/api/search", "", fuzzPayloads[i%len(fuzzPayloads)]+fmt.Sprint("v", i), 400), 300*time.Millisecond)
+		}
+		if r := s.step(req(from(c.visitor), "GET", "/", "", "", 200), 100*time.Millisecond); r.Score >= set.Thresholds.Tarpit || r.Score < set.Thresholds.Challenge {
+			t.Errorf("a visitor %s scores %.1f: %+v", name, r.Score, r.Reasons)
+		}
+	}
+	// An operator may weigh what an address does by itself without having
+	// anything rejected, and that is not limited.
+	s := newSim(t)
+	set := DefaultSettings()
+	set.Weights.Enumeration = 90
+	s.e.Apply(set)
+	var peak float64
+	for i := range 200 {
+		peak = max(peak, s.step(req(client("203.0.113.90", "copier"), "GET", fmt.Sprintf("/article/%c%c", 'a'+i/26, 'a'+i%26), "", "", 200), 100*time.Millisecond).Score)
+	}
+	if peak < set.Thresholds.Block {
+		t.Errorf("a client that copies the site scores %.1f with a weight of 90 for that", peak)
+	}
+}
+
+// An IPv6 host has a /64, and does not pass for many visitors with it.
+func TestAddressesOfOneHostAreNoVisitors(t *testing.T) {
+	s := newSim(t)
+	for i := range 60 {
+		s.step(req(client(fmt.Sprintf("2001:470:1:1::a:%x", i+1), "agent"), "GET", "/", "", "", 200), 20*time.Millisecond)
+	}
+	peak := 0.0
+	for i := range 50 {
+		ev := req(client(fmt.Sprintf("2001:470:1:1::b:%x", i+1), "agent"), "POST", "/api/search", "", fuzzPayloads[i%len(fuzzPayloads)]+fmt.Sprint("v", i), 400)
+		peak = max(peak, s.step(ev, 300*time.Millisecond).Score)
+	}
+	if peak < DefaultSettings().Thresholds.Challenge {
+		t.Errorf("50 rejected probes from one /64 score %.1f at most", peak)
 	}
 }

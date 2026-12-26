@@ -421,6 +421,7 @@ func (e *Engine) Score(ev *Event) Result {
 	var actor, shared, context Result
 	var corrSummary *Summary
 	tookPart := true // unless the address is tracked and has done nothing
+	own := 0.0       // the best score of a key other than the fingerprint and context
 
 	sums := summaryPool.Get().(*[maxKinds]Summary)
 	defer summaryPool.Put(sums)
@@ -438,11 +439,6 @@ func (e *Engine) Score(ev *Event) Result {
 			tookPart = ev.Decoy || sum.ShortRejected > 0 || sum.ShortDecoy > 0
 		case KeyCorrelation:
 			corrSummary = sum
-			if limit := s.Thresholds.Tarpit - 0.1; !tookPart && score > limit && limit > 0 {
-				score = limit
-				reasons = append(reasons, Reason{Detector: "shared_fingerprint_safeguard", KeyKind: "correlation",
-					Detail: "other addresses with this fingerprint did this; capped below a tarpit"})
-			}
 		}
 		r := Result{Score: score, Reasons: reasons, TopKey: k}
 		switch {
@@ -450,6 +446,7 @@ func (e *Engine) Score(ev *Event) Result {
 			if score > shared.Score {
 				shared = r
 			}
+			own = max(own, math.Min(score, s.IPOnlyCap))
 		case aggregate(sum, ev, s):
 			if score > context.Score {
 				context = r
@@ -457,6 +454,9 @@ func (e *Engine) Score(ev *Event) Result {
 		default:
 			if score > actor.Score {
 				actor = r
+			}
+			if k.Kind != KeyCorrelation {
+				own = max(own, score)
 			}
 		}
 	}
@@ -499,6 +499,11 @@ func (e *Engine) Score(ev *Event) Result {
 			best.Reasons = append(best.Reasons, Reason{Detector: DetCrossIP, Contribution: round1(bonus), KeyKind: "correlation",
 				Detail: strconv.Itoa(corrSummary.DistinctIPs) + " IPs share this fingerprint"})
 		}
+	}
+	if limit := s.Thresholds.Tarpit - 0.1; !tookPart && own <= limit && best.Score > limit && limit > 0 {
+		best.Score = limit
+		best.Reasons = append(best.Reasons, Reason{Detector: "shared_fingerprint_safeguard", KeyKind: "correlation",
+			Detail: "other addresses with this fingerprint did this; capped below a tarpit"})
 	}
 	best.Score = round1(best.Score)
 	return best
