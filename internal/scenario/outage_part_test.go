@@ -70,7 +70,10 @@ decision: { action: tarpit, duration: 1m, scope: ip }
 `))
 	send := func(ip, host string, status int, broken bool) bool {
 		x := ev(ip, 0, "/", 0)
-		x.Broken, x.Outage, x.Host = broken, broken, host
+		x.Broken, x.Host = broken, host
+		if broken {
+			x.Worked = 2
+		}
 		x.SetText("/api/search", "q=kettle", nil)
 		x.SetStatus(status)
 		return len(run(e, x)) > 0
@@ -100,9 +103,37 @@ decision: { action: tarpit, duration: 1m, scope: ip }
 	// Whoever asks for many hosts does not fill the memory.
 	s := newSigStore(10)
 	for i := range 2 * maxFailing {
-		s.noteFailing(&scoring.Event{Outage: true, Host: string(rune('a'+i%26)) + string(rune('a'+i/26%26)) + string(rune('a'+i/676)), Time: t0})
+		s.noteFailing(&scoring.Event{Worked: 2, Host: string(rune('a'+i%26)) + string(rune('a'+i/26%26)) + string(rune('a'+i/676)), Time: t0})
 	}
 	if n := len(s.failing); n != maxFailing {
 		t.Errorf("%d hosts remembered", n)
+	}
+}
+
+// One request that worked once and then fails is no sign of an outage, because
+// creating the same thing twice does that. Three different ones are, also if
+// other endpoints fail meanwhile.
+func TestDifferentRequestsTellOfAnOutage(t *testing.T) {
+	s := newSigStore(10)
+	event := func(path, query string, worked int) *scoring.Event {
+		x := ev("203.0.113.1", 0, "/", 0)
+		x.Worked = worked
+		x.SetText(path, query, nil)
+		x.SetStatus(500)
+		return x
+	}
+	for i, c := range []struct {
+		path, query string
+		worked      int
+		want        bool
+	}{
+		{"/a", "q=kettle", 1, false}, {"/a", "q=kettle", 1, false}, {"/a", "q=kettle", 1, false}, {"/a", "q=teapot", 1, false}, {"/b", "q=cup", 1, false},
+		{"/a", "q=saucer", 0, false}, {"/a", "q=mug", 1, true}, {"/a", "q=beans", 0, true}, {"/b", "q=cup", 0, false}, {"/c", "q=cup", 2, true}, {"/d", "q=cup", 0, false},
+		{"/e", "q=cup", 2, true}, {"/d", "q=cup", 0, true}, // three endpoints fail
+	} {
+		x := event(c.path, c.query, c.worked)
+		if s.noteFailing(x); s.outage(x) != c.want {
+			t.Errorf("%d: %+v: an outage %t", i, c, !c.want)
+		}
 	}
 }

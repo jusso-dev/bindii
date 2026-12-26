@@ -2,11 +2,12 @@ name: bindii/agentic-proxy-rotation
 description: The same non-common client fingerprint seen from many IP addresses, each with requests of its own that fail (the IP rotation companion to the behaviour scenarios above). Visitors who share a fingerprint and run into the same few errors do not count.
 type: counter
 version: 5
-# During an outage every page may answer 500. So there it takes a changed payload,
-# and an address that the application has not served there before. A password that
+# During an outage every page may answer 500, and some have a part that never
+# worked. So there it takes a changed payload, errors for much of what is sent, and
+# an address that the application has not served there before. A password that
 # is not refused with an error may be right, and visitors at many addresses who
 # mistype theirs are no attack.
-filter: "!evt.IsAsset && !evt.Client.CommonKey && evt.Client.CorrelationKey != '' && evt.Rejected && evt.Status >= 400 && (evt.Status < 500 || evt.PayloadChanged && !evt.Outage) && !evt.PayloadSimilar"
+filter: "!evt.IsAsset && !evt.Client.CommonKey && evt.Client.CorrelationKey != '' && evt.Rejected && evt.Status >= 400 && (evt.Status < 500 || evt.PayloadChanged && evt.OftenRejected && !evt.Outage) && !evt.PayloadSimilar"
 groupby: evt.Client.CorrelationKey
 distinct: evt.PayloadSig
 spread: evt.Client.IP

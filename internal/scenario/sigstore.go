@@ -177,16 +177,21 @@ func plainName(seg string) bool {
 }
 
 // failing holds where and when an application last failed for what had worked
-// before. See scoring.Event.Outage.
-type failing [failingEndpoints]struct {
-	endpoint uint64
-	at       time.Time
+// before. See scoring.Event.Worked.
+type failing [failingKept]struct {
+	endpoint    uint64
+	at, touched time.Time // when it last failed for sure, and when it was last looked at
+	// once are requests that had worked only once. Creating the same thing twice
+	// fails as well, so a single one is no sign, but three different ones are.
+	once [2]uint64
 }
 
 const (
 	// failingEndpoints is how many have to fail for the whole application to
 	// have an outage. One page may be broken for years.
 	failingEndpoints = 3
+	// failingKept is how many are remembered.
+	failingKept = 8
 	// failingFor is how long that is remembered.
 	failingFor = 10 * time.Minute
 	// maxFailing bounds the hosts remembered.
@@ -195,7 +200,7 @@ const (
 
 // noteFailing remembers a request that worked before and does not any more.
 func (s *sigStore) noteFailing(ev *scoring.Event) {
-	if !ev.Outage {
+	if ev.Worked == 0 {
 		return
 	}
 	f := s.failing[ev.Host]
@@ -209,17 +214,32 @@ func (s *sigStore) noteFailing(ev *scoring.Event) {
 		f = &failing{}
 		s.failing[ev.Host] = f
 	}
-	endpoint, oldest := s.endpoint(ev), 0
+	endpoint, x := s.endpoint(ev), &f[0]
 	for i := range f {
 		if f[i].endpoint == endpoint {
-			f[i].at = ev.Time
-			return
+			x = &f[i]
+			break
 		}
-		if f[i].at.Before(f[oldest].at) {
-			oldest = i
+		if f[i].touched.Before(x.touched) {
+			x = &f[i]
 		}
 	}
-	f[oldest].endpoint, f[oldest].at = endpoint, ev.Time
+	if x.endpoint != endpoint {
+		x.endpoint, x.at, x.once = endpoint, time.Time{}, [2]uint64{}
+	}
+	x.touched = ev.Time
+	if ev.Worked == 1 && x.at.IsZero() {
+		for i, h := range x.once {
+			if h == ev.PayloadHash {
+				return
+			}
+			if h == 0 {
+				x.once[i] = ev.PayloadHash
+				return
+			}
+		}
+	}
+	x.at = ev.Time
 }
 
 // outage reports whether the application has failed there lately for what had
@@ -240,7 +260,7 @@ func (s *sigStore) outage(ev *scoring.Event) bool {
 			return true
 		}
 	}
-	return n == failingEndpoints
+	return n >= failingEndpoints
 }
 
 func newSigStore(max int) *sigStore {

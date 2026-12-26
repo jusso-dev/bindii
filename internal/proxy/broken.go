@@ -64,14 +64,14 @@ type failing struct {
 }
 
 // note records an answer of the application, and reports whether it is a server
-// error for which the request is not to blame, and whether exactly the same
-// request, but for times, worked twice before. The latter is a sign of an outage.
-// The former is none: somebody can ask for page 1 first, and then for page
-// 99999999999999999999, or create the same thing twice.
-func (b *brokenRequests) note(rc *RequestContext, status int, now time.Time) (broken, outage bool) {
+// error for which the request is not to blame, and how often exactly the same
+// request, but for times, worked before: 1 is once, and 2 more often. The latter
+// is a sign of an outage. That a request like it worked is none: somebody can ask
+// for page 1 first, and then for page 99999999999999999999.
+func (b *brokenRequests) note(rc *RequestContext, status int, now time.Time) (broken bool, worked int) {
 	failed := status == http.StatusInternalServerError || status == http.StatusNotImplemented // from 502 on, it is a gateway's
 	if !failed && (status < 200 || status >= 300) && status != http.StatusNotModified || !allKnown(rc) {
-		return false, false
+		return false, 0
 	}
 	b.once.Do(func() {
 		b.seed, b.failed, b.rows = maphash.MakeSeed(), map[uint64]*failing{}, map[uint64]int{}
@@ -94,9 +94,14 @@ func (b *brokenRequests) note(rc *RequestContext, status int, now time.Time) (br
 			b.worked.add(loose, maxWorked)
 			delete(b.rows, loose)
 		}
-		return false, false
+		return false, 0
 	}
-	broken, outage = b.others(k, identity.HostNet(rc.Client.IP), now) >= failingHosts || b.worked.has(k), b.worked.has(exact+1)
+	broken = b.others(k, identity.HostNet(rc.Client.IP), now) >= failingHosts || b.worked.has(k)
+	if b.worked.has(exact + 1) {
+		worked = 2
+	} else if b.worked.has(exact) {
+		worked = 1
+	}
 	// Whoever reads a database letter by letter is told by errors that come now
 	// and then. In an outage, pages that ask for one thing after another get
 	// nothing else.
@@ -110,7 +115,7 @@ func (b *brokenRequests) note(rc *RequestContext, status int, now time.Time) (br
 		b.rows[loose]++
 		broken = broken || b.rows[loose] > inARow
 	}
-	return broken, outage
+	return broken, worked
 }
 
 // kindOf returns what has to be the same besides the text of two requests: how

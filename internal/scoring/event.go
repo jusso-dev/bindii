@@ -64,7 +64,7 @@ type Event struct {
 	MatchedRule        string // upstream WAF or app rule id if exposed
 	Decoy              bool   // request hit a decoy route
 	Broken             bool   // a server error for which the request is not to blame: it worked before, or fails for others, too
-	Outage             bool   // a server error for exactly what worked before, but for times
+	Worked             int    // of a server error: how often exactly the same, but for times, worked before (2 is more than once)
 	Known              bool   // the application is known to have the endpoint, whatever it answers now
 	ByBindii           bool   // answered by Bindii (a decoy, tarpit or block), not the application
 	Credentials        bool   // carried a password: basic authentication, or a field for one

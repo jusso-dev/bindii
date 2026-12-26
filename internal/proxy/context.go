@@ -83,8 +83,9 @@ type ResponseMeta struct {
 	// Broken reports a server error for which the request is not to blame (see
 	// brokenRequests).
 	Broken bool
-	// Outage reports a server error for exactly what worked before.
-	Outage bool
+	// Worked tells, of a server error, how often exactly the same request worked
+	// before: 0, 1 or more often.
+	Worked int
 	// Known reports that the application has this endpoint (see
 	// knownEndpoints).
 	Known bool

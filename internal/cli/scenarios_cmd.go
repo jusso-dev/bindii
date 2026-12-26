@@ -256,7 +256,10 @@ func (r *replayEvent) toEvent() (scoring.Event, error) {
 	ev := scoring.Event{
 		Time: r.Time, Took: time.Duration(r.TookMS * float64(time.Millisecond)), Client: c, Method: r.Method, Host: r.Host, Status: r.Status, SessionKey: r.SessionKey, Decoy: r.Decoy, ByBindii: r.ByBindii,
 		ContentType: scoring.MediaType(r.ContentType), BrowserLike: scoring.IsBrowserLike(r.UserAgent), AcceptsHTML: scoring.AcceptsHTML(h.Get("Accept")),
-		Broken: r.Broken, Outage: r.Outage, Known: r.Known,
+		Broken: r.Broken, Known: r.Known,
+	}
+	if r.Outage {
+		ev.Worked = 2
 	}
 	// In the order of the service, see buildEvent and completeEvent in the proxy.
 	if user, password, ok := (&http.Request{Header: h}).BasicAuth(); ok {

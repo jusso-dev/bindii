@@ -439,7 +439,7 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request, next http.Handler
 		rc.resp = ResponseMeta{Status: status, Bytes: rw.bytes, Duration: e.now().Sub(start), Type: rw.Header().Get("Content-Type"), Location: rw.Header().Get("Location")}
 		if rc.FromApp {
 			rc.useKeptBody()
-			rc.resp.Broken, rc.resp.Outage = e.broken.note(rc, status, start)
+			rc.resp.Broken, rc.resp.Worked = e.broken.note(rc, status, start)
 			rc.resp.Known = e.known.note(rc, status)
 		}
 		if rw.bytes == 0 {

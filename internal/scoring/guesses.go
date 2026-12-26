@@ -20,7 +20,7 @@ type credentials struct {
 	users    [maxUsers]uint32 // of every field with a user name, up to the first 0
 	// cuts are hashes of the password without its last letter, without the last
 	// two and so on: a page may send a password while somebody types it.
-	cuts [12]uint16
+	cuts [12]uint32
 	rest uint32 // of all that is not secret in the request
 }
 
@@ -47,7 +47,7 @@ type Guesses struct {
 
 type typedPassword struct {
 	others, password uint32 // others is of all else in the request
-	cuts             [12]uint16
+	cuts             [12]uint32
 	shorter          bool // it was made shorter, or sent before
 }
 
@@ -61,11 +61,11 @@ func (t *typedPassword) goesOn(ev *Event, known bool) bool {
 	switch {
 	case last.password == 0 || last.others != t.others:
 		return false
-	case slices.Contains(last.cuts[:], uint16(c.password)): // #nosec G115 -- a part of a hash
+	case slices.Contains(last.cuts[:], c.password):
 		t.shorter = true
 		return true
 	}
-	return !last.shorter && slices.Contains(c.cuts[:], uint16(last.password)) // #nosec G115 -- a part of a hash
+	return !last.shorter && slices.Contains(c.cuts[:], last.password)
 }
 
 // Typing reports whether a password is that of somebody who still types it, in a
@@ -131,7 +131,7 @@ func (g *Guesses) Note(ev *Event) Verdict {
 			continue
 		}
 		added[i] = user
-		longer = longer || latest != 0 && latest != g.typed.password && slices.Contains(c.cuts[:], uint16(latest)) // #nosec G115 -- a part of a hash
+		longer = longer || latest != 0 && latest != g.typed.password && slices.Contains(c.cuts[:], latest)
 	}
 	typing := g.typed.goesOn(ev, known)
 	for _, user := range added {
@@ -296,7 +296,7 @@ func (r *credentialReader) credentials() (c credentials) {
 		if len(password)-i-1 < minSecret {
 			break
 		}
-		c.cuts[i] = uint16(hash32(password[:len(password)-i-1])) // #nosec G115 -- a part of a hash
+		c.cuts[i] = hash32(password[:len(password)-i-1])
 	}
 	return c
 }

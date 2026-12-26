@@ -241,32 +241,32 @@ func TestBrokenWithNumbersToCalculateWith(t *testing.T) {
 	}
 }
 
-// An outage is one if exactly what worked before fails, but for times.
+// A sign of an outage is that exactly what worked before fails, but for times.
 func TestSignOfAnOutage(t *testing.T) {
 	var b brokenRequests
-	send := func(ip, target string, status int) bool {
-		_, outage := b.note(brokenRequest(ip, "GET", target, ""), status, time.Now())
-		return outage
+	send := func(ip, target string, status int) int {
+		_, worked := b.note(brokenRequest(ip, "GET", target, ""), status, time.Now())
+		return worked
 	}
 	const visitor, other = "203.0.113.1", "198.51.100.2"
 	for _, target := range []string{"/orders?page=1", "/report?from=2026-12-26", "/chart?from=1798272008626"} {
 		send(visitor, target, 200)
-		if send(visitor, target, 500) {
-			t.Errorf("%s: once is no sign", target) // creating the same thing twice fails, too
+		if got := send(visitor, target, 500); got != 1 {
+			t.Errorf("%s: worked %d times", target, got)
 		}
 		send(visitor, target, 200)
 	}
-	for target, want := range map[string]bool{
-		"/orders?page=1": true, "/orders?page=99999999999999999999": false, "/report?from=2026-12-27": true, "/report?from=2026-99-99": false,
-		"/chart?from=1798275608626": true, "/chart?from=9999999999999": false, "/orders?page=1'": false,
+	for target, want := range map[string]int{
+		"/orders?page=1": 2, "/orders?page=99999999999999999999": 0, "/report?from=2026-12-27": 2, "/report?from=2026-99-99": 0,
+		"/chart?from=1798275608626": 2, "/chart?from=9999999999999": 0, "/orders?page=1'": 0,
 	} {
 		for _, ip := range []string{visitor, other, "192.0.2.1", "192.0.2.77", "10.0.0.1"} { // that it fails for many is no sign
 			if got := send(ip, target, 500); got != want {
-				t.Errorf("%s: %t", target, got)
+				t.Errorf("%s: %d", target, got)
 			}
 		}
 	}
-	if send(visitor, "/orders?page=1", 400) || send(visitor, "/orders?page=1", 502) || send(visitor, "/orders?page=1", 200) {
+	if send(visitor, "/orders?page=1", 400)+send(visitor, "/orders?page=1", 502)+send(visitor, "/orders?page=1", 200) != 0 {
 		t.Error("only an error of the application is a sign")
 	}
 }
