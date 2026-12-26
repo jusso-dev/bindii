@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/jusso-dev/bindii/internal/identity"
-	"github.com/jusso-dev/bindii/internal/scoring"
 )
 
 type brokenAsk struct {
@@ -18,14 +17,16 @@ type brokenAsk struct {
 	now time.Time
 }
 
+// brokenRequest is a request whose body has been inspected.
+func brokenRequest(ip, method, target, body string) *RequestContext {
+	r := httptest.NewRequest(method, target, strings.NewReader(body))
+	return &RequestContext{Request: r, Route: "default", Client: identity.Client{IP: netip.MustParseAddr(ip)}, bodyRead: true, bodyPrefix: []byte(body), maxBody: 64 << 10}
+}
+
 // ask is one request a second later than the last.
 func (a *brokenAsk) ask(ip, method, target, body string, status int) bool {
 	a.now = a.now.Add(time.Second)
-	r := httptest.NewRequest(method, target, nil)
-	ev := &scoring.Event{Method: method}
-	ev.SetText(r.URL.Path, r.URL.RawQuery, []byte(body))
-	return a.b.note(&RequestContext{Request: r, Route: "default", Annotations: map[string]any{annotationEvent: ev},
-		Client: identity.Client{IP: netip.MustParseAddr(ip)}}, status, a.now)
+	return a.b.note(brokenRequest(ip, method, target, body), status, a.now)
 }
 
 // Visitors of a page whose backend is down get the same errors for the same
@@ -58,10 +59,16 @@ func TestBrokenRequests(t *testing.T) {
 	if a.ask("203.0.113.1", "POST", "/graphql", `{"query":"orders","user":7}`, 500) {
 		t.Error("what was long ago still counts")
 	}
+	site := brokenRequest("203.0.113.1", "GET", "/", "")
+	site.Route = "other.example/"
+	a.ask("203.0.113.1", "GET", "/", "", 200)
+	if a.b.note(site, 500, a.now) {
+		t.Error("another site is the same request")
+	}
 	for i := range maxFailing + 100 {
 		a.ask("203.0.113.1", "GET", "/", fmt.Sprintf("%c%c%c", 'a'+i%26, 'a'+i/26%26, 'a'+i/676), 500)
 	}
-	if n := len(a.b.m); n != maxFailing {
+	if n := len(a.b.failed); n != maxFailing {
 		t.Errorf("%d requests remembered", n)
 	}
 	for i := range 3*maxFailingHosts + 1 {
@@ -70,13 +77,72 @@ func TestBrokenRequests(t *testing.T) {
 	if !a.ask("10.0.1.1", "GET", "/full", "", 500) {
 		t.Error("many hosts, and not known to fail")
 	}
-	for _, f := range a.b.m {
+	for _, f := range a.b.failed {
 		if len(f.hosts) > maxFailingHosts {
 			t.Fatalf("%d hosts remembered", len(f.hosts))
 		}
 	}
-	if (&brokenRequests{}).note(&RequestContext{Request: httptest.NewRequest("GET", "/", nil)}, 500, a.now) {
-		t.Error("broken, without an event")
+}
+
+// What worked before is not to blame when it fails, for whoever sends it: the
+// first visitor of an outage has nobody to compare with.
+func TestRequestsThatWorkedBefore(t *testing.T) {
+	a := &brokenAsk{now: time.Now()}
+	const page, visitor = `{"query":"orders","user":7}`, "203.0.113.1"
+	a.ask("198.51.100.2", "POST", "/graphql", `{"query":"orders","user":12}`, 200)
+	if !a.ask(visitor, "POST", "/graphql", page, 500) || !a.ask(visitor, "POST", "/graphql", page, 500) {
+		t.Error("what worked for another visitor counts")
+	}
+	if a.ask(visitor, "POST", "/graphql", page, 400) {
+		t.Error("a request that is refused is let off")
+	}
+	for name, body := range map[string]string{"another request": `{"query":"orders' or","user":7}`, "with a quote": `{"query":"orders'","user":7}`, "refused before": `{"query":"profile"}`} {
+		a.ask("198.51.100.2", "POST", "/graphql", `{"query":"profile"}`, 422)
+		a.ask("198.51.100.2", "POST", "/graphql", `{"query":"profile"}`, 0)
+		if a.ask(visitor, "POST", "/graphql", body, 500) {
+			t.Errorf("%s has worked", name)
+		}
+	}
+	word := func(i int) string { return fmt.Sprintf("%c%c%c%c", 'a'+i%26, 'a'+i/26%26, 'a'+i/676%26, 'a'+i/17576) }
+	for i := range maxWorked { // with other requests, it is remembered
+		a.ask(visitor, "GET", "/", word(i), 200)
+	}
+	if !a.ask(visitor, "POST", "/graphql", page, 500) {
+		t.Errorf("forgotten after %d others", maxWorked)
+	}
+	for i := range 2 * maxWorked {
+		a.ask(visitor, "GET", "/more", word(i), 200)
+	}
+	if n := len(a.b.worked) + len(a.b.old); n > 2*maxWorked {
+		t.Errorf("%d remembered", n)
+	}
+}
+
+// What has not been looked at could be anything.
+func TestOnlyKnownRequestsAreCompared(t *testing.T) {
+	const body = `{"query":"orders"}`
+	long := strings.Repeat("a", maxCompared+1)
+	for name, c := range map[string]struct {
+		change func(*RequestContext)
+		want   bool
+	}{
+		"as it is":         {func(*RequestContext) {}, true},
+		"chunked":          {func(rc *RequestContext) { rc.Request.ContentLength = -1 }, true},
+		"not inspected":    {func(rc *RequestContext) { rc.bodyRead, rc.bodyPrefix = false, nil }, false},
+		"has no body":      {func(rc *RequestContext) { rc.bodyRead, rc.bodyPrefix, rc.Request.ContentLength = false, nil, 0 }, true},
+		"goes on":          {func(rc *RequestContext) { rc.Request.ContentLength++ }, false},
+		"goes on, chunked": {func(rc *RequestContext) { rc.Request.ContentLength, rc.maxBody = -1, int64(len(body)) }, false},
+		"long":             {func(rc *RequestContext) { rc.bodyPrefix, rc.Request.ContentLength = []byte(long), int64(len(long)) }, false},
+		"long query":       {func(rc *RequestContext) { rc.Request.URL.RawQuery = long }, false},
+		"cut off":          {func(rc *RequestContext) { rc.bodyErr = ErrClientBody }, false},
+	} {
+		var b brokenRequests
+		rc := brokenRequest("203.0.113.1", "POST", "/graphql", body)
+		c.change(rc)
+		b.note(rc, 200, time.Now())
+		if got := b.note(rc, 500, time.Now()); got != c.want {
+			t.Errorf("%s: %t", name, got)
+		}
 	}
 }
 

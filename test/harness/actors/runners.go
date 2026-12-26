@@ -296,18 +296,23 @@ func runFileSync(ctx context.Context, a *Actor, env *Env) {
 	}
 }
 
-// runBrokenPage reads pages with parts that are broken: whatever they ask for
-// together, the answer is an error.
+// runBrokenPage opens one page or another of an application whose backend goes
+// down after a while: whatever the parts ask for together, the answer is an
+// error then. One of them has never worked.
 func runBrokenPage(ctx context.Context, a *Actor, env *Env) {
 	if !pause(ctx, env, a.jittered(10*time.Second, 10*time.Second)) {
 		return
 	}
-	for i := 0; ctx.Err() == nil; i++ {
+	for ctx.Err() == nil {
 		a.loadPage(ctx, env, 0, pages[a.rng.IntN(len(pages))])
+		i := a.rng.IntN(len(parts))
 		var wg sync.WaitGroup
-		for n := range 6 {
+		for n := range 7 {
 			tab := &Actor{ID: a.ID, Type: a.Type, Label: a.Label, IPs: a.IPs, UA: a.UA, AcceptLang: a.AcceptLang, seq: a.seqPtr(), client: a.httpClient(env)}
-			q := queries[(i*6+n)%len(queries)]
+			q := "recommendations { slug }"
+			if n < 6 {
+				q = queries[(i*6+n)%len(queries)]
+			}
 			wg.Go(func() {
 				tab.do(ctx, env, tab.ip(0), "POST", "/broken/graphql", "application/json", fmt.Sprintf(`{"query": "query { %s }", "page": "%s"}`, q, parts[i%len(parts)]), nil)
 			})

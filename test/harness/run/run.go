@@ -320,7 +320,7 @@ func Execute(ctx context.Context, p *Profile, o Options) (*Result, error) {
 	}
 
 	// Upstream.
-	app := upstream.New(upstream.Options{VerboseErrors: p.Upstream.VerboseErrors, RateLimit: p.Upstream.RateLimit})
+	app := upstream.New(upstream.Options{VerboseErrors: p.Upstream.VerboseErrors, RateLimit: p.Upstream.RateLimit, Outage: dur / 3})
 	var lc net.ListenConfig
 	upLn, err := lc.Listen(ctx, "tcp", "127.0.0.1:0")
 	if err != nil {

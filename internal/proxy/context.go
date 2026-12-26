@@ -78,7 +78,7 @@ type ResponseMeta struct {
 	Status   int
 	Bytes    int64
 	Duration time.Duration
-	// Broken reports a server error that others get for the same request (see
+	// Broken reports a server error for which the request is not to blame (see
 	// brokenRequests).
 	Broken bool
 }

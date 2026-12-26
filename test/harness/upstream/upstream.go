@@ -27,6 +27,9 @@ type Options struct {
 	RateLimit int
 	// Items is how many objects exist at /api/items/{1..Items}.
 	Items int
+	// Outage is when, after the first request to it, the backend of
+	// /broken/graphql goes down and does not come back.
+	Outage time.Duration
 }
 
 // App is the dummy upstream.
@@ -36,6 +39,8 @@ type App struct {
 	rl map[string]*bucket
 	// shared are the names of the files on the share.
 	shared map[string]bool
+	// firstAsked is when the backend that breaks had its first request.
+	firstAsked time.Time
 }
 
 type bucket struct {
@@ -71,12 +76,26 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("GET /api/suggest", a.suggest)
 	mux.HandleFunc("GET /files/{name...}", a.files)
 	mux.HandleFunc("PUT /files/{name...}", a.files)
-	mux.HandleFunc("POST /broken/graphql", func(w http.ResponseWriter, _ *http.Request) {
-		time.Sleep(60 * time.Millisecond)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "something went wrong"})
-	})
+	mux.HandleFunc("POST /broken/graphql", a.breaks)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok") })
 	return a.limit(mux)
+}
+
+// breaks works until the outage. One part of the pages never has.
+func (a *App) breaks(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(io.LimitReader(r.Body, 64<<10))
+	a.mu.Lock()
+	if a.firstAsked.IsZero() {
+		a.firstAsked = time.Now()
+	}
+	down := time.Since(a.firstAsked) >= a.o.Outage
+	a.mu.Unlock()
+	time.Sleep(60 * time.Millisecond)
+	if down || strings.Contains(string(body), "recommendations") {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "something went wrong"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": map[string]string{}})
 }
 
 // client identifies the caller for rate limiting: the original client
