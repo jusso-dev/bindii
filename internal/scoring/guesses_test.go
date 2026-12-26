@@ -50,6 +50,12 @@ func TestGuesses(t *testing.T) {
 			{"user=a&password=correct+horse+battery", no}, {"user=a&password=correct+horse+battery+s", no}, {"user=a&password=correct+horse+battery+st", no},
 			{"user=a&password=correct, horse, battery", guess}, {"user=a&password=correct, horse, battery s", no},
 		}},
+		"made shorter, and longer again": {"POST", "/login", asForm, 200, json, false, []sent{
+			{"user=cook&password=Company1", no}, {"user=cook&password=Company", no}, {"user=cook&password=Company2", guess},
+		}},
+		"both at once": {"POST", "/login", asForm, 200, page, false, []sent{
+			{"user=ann&password=summer", no}, {"user=ben&password=winter", no}, {"user=ann&password=winter", guess},
+		}},
 		"typing it twice": {"POST", "/signup/check", asForm, 200, json, false, []sent{
 			{"user=a&password=kettle12&again_password=", no}, {"user=a&password=kettle12&again_password=ke", no}, {"user=a&password=kettle12&again_password=kettl", no},
 			{"user=a&password=kettle12&again_password=kettle12", no},
@@ -60,6 +66,7 @@ func TestGuesses(t *testing.T) {
 		}},
 		"a password that begins like that of somebody else": {"POST", "/login", asForm, 200, page, false, []sent{
 			{"user=ann&password=kett", no}, {"user=ben&password=kettle", no}, {"user=ben&password=saucer", guess},
+			{"user=ann&password=sauc", guess}, {"user=ben&password=saucier", guess},
 		}},
 		"the user after the password": {"POST", "/api/login", json, 200, json, false, []sent{
 			{`{"password":"kettle","user":"cook","at":"noon"}`, no}, {`{"password":"teapot","user":"cook","at":"one"}`, guess},
@@ -174,6 +181,17 @@ func TestSecretNames(t *testing.T) {
 	}
 }
 
+func TestKindsOfSecrets(t *testing.T) {
+	for name, want := range map[string]fieldKind{
+		"password": fieldPassword, "pwd": fieldPassword, "pass": fieldPassword, "user[pass]": fieldPassword, "userPw": fieldPassword, "passphrase": fieldPassword,
+		"passcode": fieldCode, "pin": fieldCode, "otp_attempt": fieldCode, "cvv": fieldCode, "cardNumber": fieldCode, "smsCode": fieldCode,
+	} {
+		if got := kindOf(name, true); got != want {
+			t.Errorf("%q: %d, want %d", name, got, want)
+		}
+	}
+}
+
 func TestPathsToSignIn(t *testing.T) {
 	for path, want := range map[string]bool{
 		"/login": true, "/wp-login.php": true, "/Account/LogOn": true, "/log-in": true, "/users/sign_in": true, "/sign-in": true, "/signin": true,
@@ -207,7 +225,7 @@ func TestSearchGuess(t *testing.T) {
 		"after another one":                   {func(p string) string { return "pass=aaaa&" + form(1200, 600, p) }, 401, false, true},
 		"after a lot of them":                 {func(p string) string { return strings.Repeat("pass=aaaa&", 3000) + form(1200, 600, p) }, 200, false, true},
 		"after another one and what is known": {func(string) string { return "pass=aaaa&" + strings.Repeat("a=b&", 16000) }, 401, true, true},
-		"after more than is searched":         {func(p string) string { return form(70000, 0, p) }, 401, false, true},
+		"after more than is searched":         {func(p string) string { return form(70000, 600, p) }, 401, false, true},
 	} {
 		event := func(password string, at int64) *Event {
 			ev := &Event{Method: "POST", ContentType: asForm, Time: time.Unix(at, 0)}
