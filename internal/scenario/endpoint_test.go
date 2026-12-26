@@ -76,3 +76,33 @@ func TestPayloadChangedIsPerEndpoint(t *testing.T) {
 		}
 	}
 }
+
+// Rejections count per endpoint, and only if they are frequent.
+func TestOftenRejected(t *testing.T) {
+	for name, c := range map[string]struct {
+		statuses string // of requests to one endpoint: r is rejected, a accepted
+		want     string // for which of them the field holds
+	}{
+		"all":              {"rrrrr", "..xxx"},
+		"every other one":  {"rararararararara", "...x.xxxxxxxxxxx"},
+		"one in ten":       {"aaaaaaaaaraaaaaaaaaraaaaaaaaar", ".............................."},
+		"two in a row":     {"aaaarraaaaaa", "......x....."},
+		"recovers":         {"rrrraaaaaaaa", "..xxxxxx...."},
+		"sign-in required": {"uuuuuuuu", "........"},
+	} {
+		e := engineWith(t, mustParse(t, "name: t/o\ntype: trigger\nversion: 1\nfilter: 'evt.OftenRejected'\ndecision: {action: log}\n"))
+		got := ""
+		for i, s := range c.statuses {
+			x := ev("192.0.2.12", time.Duration(i)*time.Second, "/", map[rune]int{'r': 400, 'a': 200, 'u': 401}[s])
+			x.SetText("/api/cells", "", nil)
+			holds := len(e.Process(x, 0)) == 1
+			got += map[bool]string{true: "x", false: "."}[holds]
+			other := ev("192.0.2.12", time.Duration(i)*time.Second, "/", 400) // rejected elsewhere
+			other.SetText(fmt.Sprintf("/api/other-%c", 'a'+i%4), "", nil)
+			e.Process(other, 0)
+		}
+		if got != c.want {
+			t.Errorf("%s: %s holds for %s, want %s", name, c.statuses, got, c.want)
+		}
+	}
+}

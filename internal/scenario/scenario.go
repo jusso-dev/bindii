@@ -374,14 +374,14 @@ func compileNode(file string, n *yaml.Node) (*Scenario, Errors) {
 		}
 		s.steps = append(s.steps, Step{Name: st.Name, Filter: cf, Count: count, Window: time.Duration(st.Window), MaxGap: time.Duration(st.MaxGap)})
 	}
-	usesPC := s.filter != nil && s.filter.UsesPayloadChanged
+	usesHistory := s.filter != nil && s.filter.UsesHistory
 	markExact(s.steps)
 	for _, st := range s.steps {
-		usesPC = usesPC || (st.Filter != nil && st.Filter.UsesPayloadChanged)
+		usesHistory = usesHistory || (st.Filter != nil && st.Filter.UsesHistory)
 	}
-	if usesPC {
-		if !payloadGroupable(def.GroupBy) {
-			add("filter", "evt.PayloadChanged needs groupby on evt.Client.IP, evt.Client.CorrelationKey, evt.SessionKey, evt.Client.Prefix or evt.Client.JA4")
+	if usesHistory {
+		if !historyGroupable(def.GroupBy) {
+			add("filter", "evt.PayloadChanged and evt.OftenRejected need groupby on evt.Client.IP, evt.Client.CorrelationKey, evt.SessionKey, evt.Client.Prefix or evt.Client.JA4")
 		}
 	}
 	if len(def.Labels) > MaxLabels {
@@ -418,7 +418,7 @@ func compileNode(file string, n *yaml.Node) (*Scenario, Errors) {
 	return s, nil
 }
 
-func payloadGroupable(groupBy string) bool {
+func historyGroupable(groupBy string) bool {
 	if groupBy == "" {
 		return true // defaults to evt.Client.IP
 	}

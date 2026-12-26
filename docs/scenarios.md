@@ -9,7 +9,7 @@ name: bindii/agentic-probe-mutate-retry   # namespace/name
 description: Client repeatedly retries the same endpoint with mutated payloads after error responses.
 type: leaky            # trigger | leaky | counter | sequence
 version: 1
-filter: "evt.Rejected && evt.Status != 404 && evt.PayloadChanged"
+filter: "evt.Rejected && evt.OftenRejected && evt.Status != 404 && evt.PayloadChanged"
 groupby: evt.Client.CorrelationKey
 distinct: evt.PayloadSig
 capacity: 8            # leaky: bucket size
@@ -80,6 +80,7 @@ Filters are compiled at load time with [expr](https://github.com/expr-lang/expr)
 | `evt.QueryKeys` | []string | Sorted parameter names |
 | `evt.Status`, `evt.RespBytes`, `evt.PayloadSig` | int | `evt.Status` is 0 when the client went away before the application answered |
 | `evt.PayloadChanged` | bool | Payload differs materially from the previous one that the group sent to the same endpoint (method and path; ids, and path segments that do not look like a name, count as payload). False for the first request to an endpoint, and after requests to 16 others. Needs `groupby` on IP, correlation key, session key, prefix or JA4 (enforced at load) |
+| `evt.OftenRejected` | bool | The application has rejected (`evt.Rejected`) a good part of the latest requests that the group sent to the same endpoint before this one: the last two, for example, or every other one, but not one in ten. An application that sends everything to one endpoint, an import or a spreadsheet for example, has something new in every request, and now and then one is refused. Needs the same `groupby` as `evt.PayloadChanged` |
 | `evt.SessionKey`, `evt.ContentType` | string | |
 | `evt.MatchedRule` | string | Rule id from an upstream WAF or application when one is exposed; empty unless an integration sets it |
 | `evt.IDValue` | int | Last numeric path segment (the object id in `/orders/1042`), 0 when none. Useful for id walks; the behavioural engine's `enumeration` detector also scores sequential walks |
@@ -116,7 +117,7 @@ Safety limits, enforced at load time because scenarios can come from feeds:
   Memory per scenario is therefore at most about `max_keys` × 6 KiB (60 MiB at the default; up to 16 KiB per key for a sequence of 16 steps with large counts), and the work per event per scenario is bounded by the same constants, which keeps the per-event budget enforceable.
 - Idle state is swept.
 - Hits expire by timestamp regardless of arrival order, so late events (responses complete out of order) cannot pin counts.
-- `evt.PayloadChanged` is computed once per event from a shared, bounded store of the previous payload signatures per group, not by every scenario.
+- `evt.PayloadChanged` and `evt.OftenRejected` are computed once per event from a shared, bounded store of what each group sent to its latest 16 endpoints, not by every scenario.
 - Matches whose decision scope has no value (for example `scope: session` on a request without a session) are dropped.
 - Each event is evaluated against every enabled scenario within `scenarios.budget` (default 200 microseconds). When the budget is exceeded the remaining scenarios are skipped for that event and counted (`bindii_scenario_budget_exceeded_total` with issue #12). The starting scenario rotates per event so that, under sustained pressure, skipping is spread across all scenarios rather than always hitting the same ones. Engine counters are logged every five minutes until metrics are exported.
 - Scenarios receive every request whether or not behavioural scoring is enabled.
@@ -176,11 +177,11 @@ Several open-source projects describe themselves as autonomous or agent-driven p
 
 By their own descriptions these projects drive conventional scanners and HTTP tools from an agent loop: the agent issues a request, reads the result (status code, error body, tool output), decides on the next step and repeats. Over HTTP that loop produces the patterns the ruleset looks for: bursts of failures on one endpoint with a changed payload each time, encoding variants of a similar payload, many distinct paths or object ids in a short time, probes for secrets and for MCP or LLM endpoints, and the same client fingerprint from several addresses. The scenarios target those observable behaviours rather than any one tool, so they also catch scripted attackers who are not using an LLM. No claim is made about the internals of any project beyond its public description.
 
-Three of them ask whether a client learns from the errors it gets: `agentic-probe-mutate-retry`, `agentic-error-feedback-chase` and `agentic-proxy-rotation`. They count only answers that say something about the request (`evt.Rejected`). During an outage in which every page answers 500, visitors with the same browser are not taken for one rotating client either.
+Three of them ask whether a client learns from the errors it gets: `agentic-probe-mutate-retry`, `agentic-error-feedback-chase` and `agentic-proxy-rotation`. They count only answers that say something about the request (`evt.Rejected`), and the first two, like `agentic-api-schema-fuzzing`, only where the client is refused often (`evt.OftenRejected`). During an outage in which every page answers 500, visitors with the same browser are not taken for one rotating client either.
 
 | Scenario | Type | Catches | Expected false positives | Tuning |
 | --- | --- | --- | --- | --- |
-| `agentic-probe-mutate-retry` | leaky, correlation | Repeated failures on the same endpoint, each followed by a materially different payload (at least 6 distinct payloads overflowing a bucket of 8 that leaks every 10 s) | Developers debugging an API by hand-editing requests; integration tests that send invalid inputs on purpose; import jobs with a bug that has every row refused | Raise `capacity`/`min_distinct`; allowlist test runners (issue #7) |
+| `agentic-probe-mutate-retry` | leaky, correlation | Repeated failures on the same endpoint, each followed by a materially different payload (at least 6 distinct payloads overflowing a bucket of 8 that leaks every 10 s) | Developers debugging an API by hand-editing requests; integration tests that send invalid inputs on purpose; import jobs with a bug that has every row refused; a page that keeps sending something new to an endpoint that is broken | Raise `capacity`/`min_distinct`; allowlist test runners (issue #7) |
 | `agentic-encoding-rotation` | counter, correlation | Four or more distinct tricks or combinations of them (`evt.Evasion`: double encoding, needless unicode escapes, case toggling, SQL comments, HTML entities) within 2 minutes | Security scanners you run yourself; rarely, apps that legitimately submit HTML entities | Allowlist your scanner; raise `threshold` |
 | `agentic-error-feedback-chase` | counter, correlation | Fifteen distinct mutated payloads drawing 4xx errors within a minute | Form-heavy apps where users repeatedly fail validation (usually far slower) | Raise `threshold`; set `action: log` while tuning |
 | `agentic-rapid-enumeration` | counter, IP | Thirty distinct normalised non-asset paths returning 401/403/404 within a minute. Sequential object-id walks (`/orders/1000`, `/orders/1001`) collapse to one normalised path; write a scenario with `distinct: evt.IDValue` for those, and the behavioural engine's `enumeration` detector scores them already | Broken links after a migration hit by crawlers; shared NAT with many users hitting stale bookmarks | Raise `threshold`; verified crawlers are allowlisted in issue #7 |

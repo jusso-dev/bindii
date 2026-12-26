@@ -2,7 +2,7 @@ name: bindii/agentic-probe-mutate-retry
 description: Client repeatedly retries the same endpoint with mutated payloads after error responses.
 type: leaky
 version: 2
-filter: "evt.Rejected && evt.Status != 404 && evt.PayloadChanged"
+filter: "evt.Rejected && evt.OftenRejected && evt.Status != 404 && evt.PayloadChanged"
 groupby: evt.Client.CorrelationKey
 distinct: evt.PayloadSig
 capacity: 8

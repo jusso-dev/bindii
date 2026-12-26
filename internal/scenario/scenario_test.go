@@ -302,7 +302,7 @@ func TestHelpers(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", src, err)
 		}
-		e := FromEvent(ev("192.0.2.9", 0, "/.env", 404), 0, false)
+		e := FromEvent(ev("192.0.2.9", 0, "/.env", 404), 0)
 		if got, err := f.Match(&e); err != nil || got != want {
 			t.Errorf("%s = %v (%v), want %v", src, got, err, want)
 		}
@@ -920,7 +920,7 @@ func TestLongInputsTruncated(t *testing.T) {
 	x := ev("192.0.2.40", 0, "/a", 200)
 	x.RawPath = "/" + strings.Repeat("a", 100000)
 	x.Client.UserAgent = strings.Repeat("b", 100000)
-	e := FromEvent(x, 0, false)
+	e := FromEvent(x, 0)
 	if ok, err := f.Match(&e); err != nil || !ok {
 		t.Fatalf("inputs not truncated: %v %v", ok, err)
 	}

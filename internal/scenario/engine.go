@@ -142,16 +142,15 @@ func (e *Engine) Process(ev *scoring.Event, score float64) []Match {
 		return nil
 	}
 	deadline := time.Now().Add(e.opts.Budget)
-	base := FromEvent(ev, score, false)
+	base := FromEvent(ev, score)
 	var out []Match
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	set := e.set.Load()
-	changed := e.sigs.changed(ev, &base)
-	// Scenarios differ only in PayloadChanged (it depends on the groupby
-	// field), so at most two inputs are built per event, not one each.
-	same := newInput(&base)
-	var differs input
+	past := e.sigs.history(ev, &base)
+	// Scenarios differ only in PayloadChanged and OftenRejected (they depend
+	// on the groupby field), so few inputs are built per event, not one each.
+	var inputs [4]input
 	k := len(set.list)
 	off := int(n % uint64(max(k, 1)))
 	for i := 0; i < k; i++ {
@@ -167,16 +166,14 @@ func (e *Engine) Process(ev *scoring.Event, score float64) []Match {
 			e.budgetExceeded.Add(1)
 			break
 		}
-		in := same
-		if changed[groupKind(s.GroupBy)] {
-			if differs.evt == nil {
-				evt := base
-				evt.PayloadChanged = true
-				differs = newInput(&evt)
-			}
-			in = differs
+		h := past[groupKind(s.GroupBy)]
+		in := &inputs[h.index()]
+		if in.evt == nil {
+			evt := base
+			evt.PayloadChanged, evt.OftenRejected = h.changed, h.rejected
+			*in = newInput(&evt)
 		}
-		m, ok := e.evalSafe(s, st, ev, in)
+		m, ok := e.evalSafe(s, st, ev, *in)
 		if ok {
 			st.matches++
 			e.matches.Add(1)

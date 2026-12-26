@@ -11,10 +11,10 @@ import (
 	"github.com/jusso-dev/bindii/internal/scoring"
 )
 
-// sigStore remembers the previous payload signatures per group value and
-// groupby field, shared by all scenarios, so evt.PayloadChanged does not
-// force every scenario to create per-group state for every event. It is
-// bounded by an LRU.
+// sigStore remembers per group value and groupby field what the group sent
+// to its endpoints and how it fared, shared by all scenarios, so
+// evt.PayloadChanged and evt.OftenRejected do not force every scenario to
+// create per-group state for every event. It is bounded by an LRU.
 type sigStore struct {
 	max  int
 	m    map[string]*list.Element
@@ -27,21 +27,53 @@ type sigEntry struct {
 	last []endpointSig // latest first, at most maxEndpoints
 }
 
-// endpointSig is the signature of the latest payload sent to an endpoint.
-type endpointSig struct{ endpoint, sig uint64 }
+// endpointSig is the signature of the latest payload sent to an endpoint, and
+// the share of the latest requests to it that the application rejected.
+type endpointSig struct {
+	endpoint, sig uint64
+	rejected      float32
+}
+
+// history is what an event looks like next to those of its group before it.
+type history struct {
+	changed  bool // the payload differs materially from the one before
+	rejected bool // the application often rejects the group here
+}
+
+// index numbers the four kinds of history.
+func (h history) index() (i int) {
+	if h.changed {
+		i |= 1
+	}
+	if h.rejected {
+		i |= 2
+	}
+	return i
+}
+
+const (
+	// rejectedWeight is that of the latest request in the share of rejected
+	// ones: about the last ten count.
+	rejectedWeight = 0.2
+	// oftenRejected is reached with the second rejection in a row, and by a
+	// client that has every other request rejected. One that has one in ten
+	// rejected does not get there.
+	oftenRejected = 0.3
+)
 
 // maxEndpoints bounds the endpoints remembered for a group. A page makes
 // requests to many at once, and a client that probes one goes back to it.
 const maxEndpoints = 16
 
-// seen records sig as the latest payload for the endpoint and reports
-// whether it differs materially from the one before. The first payload an
-// endpoint gets differs from none.
-func (e *sigEntry) seen(endpoint, sig uint64) (changed bool) {
+// seen records a request to the endpoint and compares it with those before
+// it. The first one that an endpoint gets differs from none.
+func (e *sigEntry) seen(endpoint, sig uint64, rejected bool) (h history) {
 	i := slices.IndexFunc(e.last, func(x endpointSig) bool { return x.endpoint == endpoint })
+	share := float32(0)
 	switch {
 	case i >= 0:
-		changed = scoring.SignaturesDiffer(e.last[i].sig, sig)
+		share = e.last[i].rejected
+		h = history{changed: scoring.SignaturesDiffer(e.last[i].sig, sig), rejected: share >= oftenRejected}
 	case len(e.last) < maxEndpoints:
 		e.last = append(e.last, endpointSig{})
 		i = len(e.last) - 1
@@ -49,8 +81,12 @@ func (e *sigEntry) seen(endpoint, sig uint64) (changed bool) {
 		i = maxEndpoints - 1
 	}
 	copy(e.last[1:i+1], e.last[:i])
-	e.last[0] = endpointSig{endpoint: endpoint, sig: sig}
-	return changed
+	share *= 1 - rejectedWeight
+	if rejected {
+		share += rejectedWeight
+	}
+	e.last[0] = endpointSig{endpoint: endpoint, sig: sig, rejected: share}
+	return h
 }
 
 // endpoint identifies what a request was sent to: the method and the path,
@@ -95,7 +131,7 @@ func newSigStore(max int) *sigStore {
 	return &sigStore{max: max, m: map[string]*list.Element{}, lru: list.New(), seed: maphash.MakeSeed()}
 }
 
-// groupKinds lists the groupby fields PayloadChanged is computed for.
+// groupKinds lists the groupby fields that history is kept for.
 var groupKinds = []string{"evt.Client.IP", "evt.Client.CorrelationKey", "evt.SessionKey", "evt.Client.Prefix", "evt.Client.JA4"}
 
 func groupKind(field string) string {
@@ -105,13 +141,12 @@ func groupKind(field string) string {
 	return field
 }
 
-// changed returns, per groupby field, whether this event's payload differs
-// materially from the previous one the same group sent to the same endpoint,
-// and records it. Requests to different endpoints always differ, so they are
-// not compared: a page that loads its data from ten of them has not changed
-// anything.
-func (s *sigStore) changed(ev *scoring.Event, e *Evt) map[string]bool {
-	out := make(map[string]bool, len(groupKinds))
+// history compares the event, per groupby field, with what the same group sent
+// to the same endpoint before, and records it. Requests to different
+// endpoints always differ, so they are not compared: a page that loads its
+// data from ten of them has not changed anything.
+func (s *sigStore) history(ev *scoring.Event, e *Evt) map[string]history {
+	out := make(map[string]history, len(groupKinds))
 	endpoint := s.endpoint(ev)
 	for _, k := range groupKinds {
 		v := groupFields[k](e)
@@ -121,7 +156,7 @@ func (s *sigStore) changed(ev *scoring.Event, e *Evt) map[string]bool {
 		key := k + "\x00" + v
 		if el, ok := s.m[key]; ok {
 			s.lru.MoveToFront(el)
-			out[k] = el.Value.(*sigEntry).seen(endpoint, ev.PayloadSig)
+			out[k] = el.Value.(*sigEntry).seen(endpoint, ev.PayloadSig, e.Rejected)
 			continue
 		}
 		for s.lru.Len() >= s.max {
@@ -129,7 +164,9 @@ func (s *sigStore) changed(ev *scoring.Event, e *Evt) map[string]bool {
 			delete(s.m, back.Value.(*sigEntry).key)
 			s.lru.Remove(back)
 		}
-		s.m[key] = s.lru.PushFront(&sigEntry{key: key, last: []endpointSig{{endpoint, ev.PayloadSig}}})
+		ent := &sigEntry{key: key}
+		ent.seen(endpoint, ev.PayloadSig, e.Rejected)
+		s.m[key] = s.lru.PushFront(ent)
 	}
 	return out
 }

@@ -63,6 +63,7 @@ type Evt struct {
 	RespBytes      int
 	PayloadSig     int
 	PayloadChanged bool // payload differs materially from the group's previous one to the same endpoint
+	OftenRejected  bool // the application often rejects what the group sends to the endpoint
 	SessionKey     string
 	MatchedRule    string
 	IDValue        int // last numeric path segment (object id), 0 when none
@@ -161,9 +162,9 @@ var vmPool = sync.Pool{New: func() any { return &vm.VM{} }}
 type Filter struct {
 	src  string
 	prog *vm.Program
-	// UsesPayloadChanged reports a reference to evt.PayloadChanged (found
-	// in the AST, so string literals do not count).
-	UsesPayloadChanged bool
+	// UsesHistory reports a reference to evt.PayloadChanged or
+	// evt.OftenRejected (found in the AST, so string literals do not count).
+	UsesHistory bool
 }
 
 // String returns the source.
@@ -198,7 +199,7 @@ func CompileFilter(src string) (*Filter, error) {
 	if v.err != nil {
 		return nil, v.err
 	}
-	return &Filter{src: src, prog: prog, UsesPayloadChanged: v.usesPC}, nil
+	return &Filter{src: src, prog: prog, UsesHistory: v.usesHistory}, nil
 }
 
 // rewriteHelpers maps helper calls such as lower(x) to the env methods.
@@ -253,9 +254,9 @@ func isIdentChar(c byte) bool  { return isIdentStart(c) || c >= '0' && c <= '9' 
 // guard rejects regex operators with non-constant or oversized patterns
 // and validates patterns as RE2 at load time.
 type guard struct {
-	err     error
-	regexes int
-	usesPC  bool // references evt.PayloadChanged
+	err         error
+	regexes     int
+	usesHistory bool // see Filter.UsesHistory
 }
 
 func (g *guard) Visit(node *ast.Node) {
@@ -263,8 +264,8 @@ func (g *guard) Visit(node *ast.Node) {
 		return
 	}
 	if m, ok := (*node).(*ast.MemberNode); ok {
-		if p, ok := m.Property.(*ast.StringNode); ok && p.Value == "PayloadChanged" {
-			g.usesPC = true
+		if p, ok := m.Property.(*ast.StringNode); ok && (p.Value == "PayloadChanged" || p.Value == "OftenRejected") {
+			g.usesHistory = true
 		}
 	}
 	b, ok := (*node).(*ast.BinaryNode)
@@ -327,8 +328,9 @@ func (f *Filter) match(in input) (bool, error) {
 	return b, nil
 }
 
-// FromEvent converts a scoring event to the expression event.
-func FromEvent(ev *scoring.Event, score float64, payloadChanged bool) Evt {
+// FromEvent converts a scoring event to the expression event, without what
+// depends on earlier ones (PayloadChanged and OftenRejected).
+func FromEvent(ev *scoring.Event, score float64) Evt {
 	c := ev.Client
 	// String inputs are truncated once here, so a filter's cost depends on
 	// the event shape rather than on attacker-chosen lengths.
@@ -341,7 +343,7 @@ func FromEvent(ev *scoring.Event, score float64, payloadChanged bool) Evt {
 	e := Evt{
 		Time: ev.Time.Unix(), TimeMs: ev.Time.UnixMilli(), Method: tr(ev.Method), Host: tr(ev.Host), Path: tr(ev.Path), RawPath: tr(ev.RawPath),
 		QueryKeys: ev.QueryKeys, Status: ev.Status, RespBytes: int(ev.RespBytes), PayloadSig: int(ev.PayloadSig),
-		PayloadChanged: payloadChanged, SessionKey: ev.SessionKey, MatchedRule: ev.MatchedRule, Decoy: ev.Decoy, Rejected: ev.Rejected(),
+		SessionKey: ev.SessionKey, MatchedRule: ev.MatchedRule, Decoy: ev.Decoy, Rejected: ev.Rejected(),
 		IDValue:  int(ev.IDValue),
 		Encoding: ev.Encoding.String(), Evasion: ev.Encoding.Evasion().String(), ContentType: ev.ContentType, IsAsset: ev.IsAsset, BrowserLike: ev.BrowserLike,
 		Score: score,
