@@ -56,7 +56,7 @@ type failing struct {
 // error for which the request is not to blame.
 func (b *brokenRequests) note(rc *RequestContext, status int, now time.Time) bool {
 	failed := status == http.StatusInternalServerError || status == http.StatusNotImplemented // from 502 on, it is a gateway's
-	if !failed && (status < 200 || status >= 400) || !comparable(rc) {
+	if !failed && (status < 200 || status >= 400) || !allKnown(rc) {
 		return false
 	}
 	b.once.Do(func() {
@@ -81,9 +81,9 @@ func (b *brokenRequests) note(rc *RequestContext, status int, now time.Time) boo
 	return b.others(k, identity.HostNet(rc.Client.IP), now) >= failingHosts || lately || before
 }
 
-// comparable reports whether all of a request is known, and not too much. What
+// allKnown reports whether all of a request is known, and not too much. What
 // has not been inspected could be anything.
-func comparable(rc *RequestContext) bool {
+func allKnown(rc *RequestContext) bool {
 	r, n := rc.Request, int64(len(rc.bodyPrefix))
 	switch {
 	case len(r.URL.Path)+len(r.URL.RawQuery) > maxCompared || n > maxCompared || rc.bodyErr != nil:

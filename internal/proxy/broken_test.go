@@ -90,8 +90,10 @@ func TestRequestsThatWorkedBefore(t *testing.T) {
 	a := &brokenAsk{now: time.Now()}
 	const page, visitor = `{"query":"orders","user":7}`, "203.0.113.1"
 	a.ask("198.51.100.2", "POST", "/graphql", `{"query":"orders","user":12}`, 200)
-	if !a.ask(visitor, "POST", "/graphql", page, 500) || !a.ask(visitor, "POST", "/graphql", page, 500) {
-		t.Error("what worked for another visitor counts")
+	for i := range 2 {
+		if !a.ask(visitor, "POST", "/graphql", page, 500) {
+			t.Errorf("what worked for another visitor counts, time %d", i+1)
+		}
 	}
 	if a.ask(visitor, "POST", "/graphql", page, 400) {
 		t.Error("a request that is refused is let off")
