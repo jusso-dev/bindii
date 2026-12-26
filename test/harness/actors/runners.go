@@ -3,6 +3,8 @@ package actors
 import (
 	"context"
 	"fmt"
+	"maps"
+	"net/url"
 	"regexp"
 	"strings"
 	"sync"
@@ -21,6 +23,8 @@ var runners = map[string]func(ctx context.Context, a *Actor, env *Env){
 	"crawler":            runCrawler,
 	"shared_nat":         runSharedNAT,
 	"scanner":            runScanner,
+	"phone_visitor":      runPhoneVisitor,
+	"dashboard":          runDashboard,
 	"probe_mutate_retry": runProbeMutateRetry,
 	"encoding_rotation":  runEncodingRotation,
 	"enumerator":         runEnumerator,
@@ -189,6 +193,79 @@ func runScanner(ctx context.Context, a *Actor, env *Env) {
 	for i := 0; ctx.Err() == nil; i++ {
 		a.do(ctx, env, a.ip(0), "GET", paths[i%len(paths)], "", "", nil)
 		if !pause(ctx, env, a.jittered(time.Second, 500*time.Millisecond)) {
+			return
+		}
+	}
+}
+
+// runPhoneVisitor reads a few pages on a phone. All of these visitors have
+// the same phone, which is not a popular one here, so they share a
+// fingerprint that is not common. The phone looks for icons that the site
+// does not have.
+func runPhoneVisitor(ctx context.Context, a *Actor, env *Env) {
+	if !pause(ctx, env, a.jittered(10*time.Second, 10*time.Second)) {
+		return
+	}
+	for ctx.Err() == nil {
+		a.loadPage(ctx, env, 0, pages[a.rng.IntN(len(pages))])
+		for _, icon := range []string{"/apple-touch-icon-precomposed.png", "/apple-touch-icon.png", "/favicon.ico"} {
+			a.do(ctx, env, a.ip(0), "GET", icon, "", "", nil)
+		}
+		if !pause(ctx, env, a.jittered(20*time.Second, 10*time.Second)) {
+			return
+		}
+	}
+}
+
+// parts are what a dashboard shows, each with an endpoint of its own, and
+// queries what one with a single endpoint asks for.
+var (
+	parts = strings.Fields("profile notifications messages projects teams billing features usage activity invitations settings tags")
+
+	queries = []string{"viewer { id name }", "notifications(first: 20) { title read }", "projects(archived: false) { slug owner }",
+		"teams { name members }", "billing { plan renews }", "features { key enabled }", "usage(days: 30) { day total }",
+		"activity(limit: 50) { actor verb }", "invitations { email }", "settings { theme locale }", "tags { label colour }",
+		"messages(unread: true) { from subject }"}
+)
+
+// runDashboard uses a single-page application: it loads all its parts at
+// once, looks things up as its user types, abandoning each request when the
+// next letter comes, and signs in again when its session has expired, which
+// it learns from a 401 for every part.
+func runDashboard(ctx context.Context, a *Actor, env *Env) {
+	load := func() {
+		var wg sync.WaitGroup
+		for i := range parts {
+			// Requests that overlap: each has its own copy of the state that
+			// a response changes, and the connections of the browser.
+			tab := &Actor{ID: a.ID, Type: a.Type, Label: a.Label, IPs: a.IPs, UA: a.UA, AcceptLang: a.AcceptLang,
+				seq: a.seqPtr(), cookies: maps.Clone(a.cookies), client: a.httpClient(env)}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				tab.do(ctx, env, tab.ip(0), "GET", "/api/dash/"+parts[i], "", "", nil)
+				tab.do(ctx, env, tab.ip(0), "POST", "/graphql", "application/json", fmt.Sprintf(`{"query": "query { %s }"}`, queries[i]), nil)
+			}()
+		}
+		wg.Wait()
+	}
+	hasty := *env
+	hasty.Timeout = 90 * time.Millisecond
+	terms := []string{"opening hours on sunday", "how to renew a card", "invoice for november"}
+	for i := 0; ctx.Err() == nil; i++ {
+		a.loadPage(ctx, env, 0, "/")
+		if i%3 == 0 {
+			delete(a.cookies, "session") // it has expired
+			load()
+			a.do(ctx, env, a.ip(0), "POST", "/login", "application/x-www-form-urlencoded", "username=sam&password=correct-horse", nil)
+		}
+		load()
+		term := terms[a.rng.IntN(len(terms))]
+		for n := 1; n < len(term) && ctx.Err() == nil; n++ {
+			a.do(ctx, &hasty, a.ip(0), "GET", "/api/suggest?q="+url.QueryEscape(term[:n]), "", "", nil)
+		}
+		a.do(ctx, env, a.ip(0), "GET", "/api/suggest?q="+url.QueryEscape(term), "", "", nil)
+		if !pause(ctx, env, a.jittered(30*time.Second, 10*time.Second)) {
 			return
 		}
 	}

@@ -14,8 +14,10 @@
   "benign": {
     "browser": 30,
     "crawler": 2,
+    "dashboard": 3,
     "mobile_api": 8,
     "partner_api": 2,
+    "phone_visitor": 20,
     "replay": 4,
     "service": 2,
     "shared_nat": 2

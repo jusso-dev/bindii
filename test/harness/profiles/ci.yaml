@@ -48,3 +48,7 @@ actors:
     count: 2
   - type: adaptive
     count: 2
+  - type: phone_visitor
+    count: 20
+  - type: dashboard
+    count: 3

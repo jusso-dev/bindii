@@ -64,6 +64,9 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("POST /api/items", a.createItem)
 	mux.HandleFunc("POST /api/search", a.search)
 	mux.HandleFunc("GET /api/me", a.me)
+	mux.HandleFunc("GET /api/dash/{part}", a.me)
+	mux.HandleFunc("POST /graphql", a.me)
+	mux.HandleFunc("GET /api/suggest", a.suggest)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok") })
 	return a.limit(mux)
 }
@@ -166,6 +169,16 @@ func (a *App) me(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "sign in required"})
+}
+
+// suggest takes a while to answer, so that someone who types on has gone by
+// then.
+func (a *App) suggest(w http.ResponseWriter, r *http.Request) {
+	select {
+	case <-r.Context().Done():
+	case <-time.After(250 * time.Millisecond):
+		writeJSON(w, http.StatusOK, map[string]any{"q": r.URL.Query().Get("q"), "suggestions": []string{}})
+	}
 }
 
 func (a *App) listItems(w http.ResponseWriter, r *http.Request) {

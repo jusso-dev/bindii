@@ -18,8 +18,10 @@
   "benign": {
     "browser": 40,
     "crawler": 2,
+    "dashboard": 3,
     "mobile_api": 10,
     "partner_api": 2,
+    "phone_visitor": 20,
     "replay": 6,
     "scanner": 1,
     "service": 2,

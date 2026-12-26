@@ -69,6 +69,8 @@ Benign:
 | `scanner` | An authorised scanner (allowlisted) |
 | `partner_api` | A small B2B integration: its own rare client fingerprint, three egress addresses, authenticated reads and occasional writes the API rejects. Not allowlisted, so it tests that rarity and the odd validation error alone do not flag a legitimate client |
 | `replay` | Plays back sanitised benign sessions from `test/harness/fixtures/sessions.jsonl` (browsing, search, a mistyped sign-in, an abandoned form) |
+| `phone_visitor` | Visitors with the same phone, which is not one of the popular ones, on a site without the icons that the phone looks for. They share a fingerprint that is not common |
+| `dashboard` | A single-page application on a company's managed browser: it loads twelve parts at once, from endpoints of their own and from one GraphQL endpoint, looks things up as its user types, abandoning each request at the next letter, and signs in again when its session has expired and every part answers 401 |
 
 Adversarial:
 
@@ -89,7 +91,7 @@ Every address an actor uses is allocated when the actors are built (two for a ca
 
 Agent fingerprints are varied per actor. Every actor has its own HTTP client and connection pool, as real clients do: Bindii fingerprints a connection from its first request, so actors sharing pooled connections would inherit each other's fingerprints.
 
-Before the measured run, a background population of 60 addresses per popular browser and app fingerprint makes those fingerprints common, as they are on any real site. The population keeps visiting through the run (each client about every three minutes), so the fingerprints stay common in every `identity.correlation.common_window`. Without it, a few hundred harness clients make popular fingerprints look rare, and browsers trip proxy-rotation detection. The population's requests are not part of the report.
+Before the measured run, a background population of 60 addresses per popular browser and app fingerprint makes those fingerprints common, as they are on a busy site. The population keeps visiting through the run (each client about every three minutes), so the fingerprints stay common in every `identity.correlation.common_window`. The population's requests are not part of the report. On a small site hardly any fingerprint is common, so `phone_visitor` and `dashboard` have fingerprints that are not part of the population.
 
 ### Metrics
 

@@ -47,3 +47,7 @@ actors:
     count: 5
   - type: adaptive
     count: 5
+  - type: phone_visitor
+    count: 40
+  - type: dashboard
+    count: 5
