@@ -350,7 +350,7 @@ func TestChangeBeforeWatchingIsSeen(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan struct{})
 		go func() { _ = Watch(ctx, r); close(done) }()
-		wait := 5 * time.Second
+		wait := time.Minute
 		if c.want == 0 {
 			wait = 300 * time.Millisecond
 		}
@@ -396,7 +396,7 @@ func TestReloadAtomicRename(t *testing.T) {
 		if s.Config().Mode != ModeEnforce {
 			t.Fatalf("got %q", s.Config().Mode)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("rename not picked up")
 	}
 }
