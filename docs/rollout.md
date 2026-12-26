@@ -203,7 +203,7 @@ A spike right after a scenario update also trips the breaker. For one `window` a
 - the updated scenarios account for more than `scenario_share` of would-be enforcement since the update;
 - the rate is above half of either threshold.
 
-Feed updates (issue #9) use the same path.
+Feed updates use the same path.
 
 In shadow mode there is nothing to roll back, so the breaker never trips. In canary mode a trip forces the canary clients back to shadow.
 
@@ -211,7 +211,7 @@ When the breaker trips:
 
 - Enforcement is forced to shadow. Manual decisions stay active.
 - New decisions are recorded as shadow decisions.
-- An error is logged, and an alert event `rollback_tripped` is emitted (alert sinks arrive with issue #12).
+- An error is logged, and an alert event `rollback_tripped` is emitted, which goes to the alert webhooks ([observability.md](observability.md)).
 - `bindii_rollback_active` is set to 1.
 - The state is saved to `state.data_dir/rollout.state.json`, so a restart does not silently clear it.
 
@@ -240,7 +240,7 @@ These commands work on the daemon's state directory (`state.data_dir`), so run t
   - possible false positives: clients that would have been enforced and afterwards completed at least 10 successful requests, spanning at least a minute, with no detection firing.
 
   Use it to decide when to move from shadow to canary to enforce.
-- **`resume`** asks the running daemon to clear forced shadow and waits for it to confirm. If the daemon does not confirm within `--wait`, the request is withdrawn, so a daemon started later does not resume with no operator present. The local Admin API (issue #11) adds a socket transport for these commands.
+- **`resume`** asks the running daemon to clear forced shadow and waits for it to confirm. If the daemon does not confirm within `--wait`, the request is withdrawn, so a daemon started later does not resume with no operator present.
 
 The report's `would_enforce` count excludes allowlisted clients, matching the breaker. Allowlisted hits are listed separately.
 

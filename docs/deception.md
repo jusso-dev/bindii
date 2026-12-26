@@ -48,13 +48,13 @@ A decoy hit:
 
 The decoy hit is also recorded by behavioural scoring (the `decoy_hit` weight) and by the `bindii/decoy-hit` scenario.
 
-Decisions respect rollout mode (issue #7). In `shadow` mode decoys are still served when `shadow_serve_decoys` is true (serving fake content blocks no one), the hit is logged with `shadow: true`, and the decision is recorded as a shadow decision that is never enforced, so switching to `enforce` does not suddenly act on clients flagged while in shadow. With `shadow_serve_decoys: false`, shadow mode passes decoy paths to the upstream (or the wrapped handler) as usual.
+Decisions respect the rollout mode ([rollout.md](rollout.md)). In `shadow` mode decoys are still served when `shadow_serve_decoys` is true (serving fake content blocks no one), the hit is logged with `shadow: true`, and the decision is recorded as a shadow decision that is never enforced, so switching to `enforce` does not suddenly act on clients flagged while in shadow. With `shadow_serve_decoys: false`, shadow mode passes decoy paths to the upstream (or the wrapped handler) as usual.
 
 A client that already has an active (enforcing) decision is tarpitted or blocked on decoy paths too: decisions are checked first, then canary reuse, then decoys. It cannot keep requesting decoys to mint fresh canaries. Shadow decisions never short-circuit the pipeline: decoys and canary checks still run for those clients, so a client first seen in shadow mode is caught by its next decoy hit after the switch to enforce. When both kinds exist for a client, an enforcing decision always outranks a shadow one.
 
 Setting `deception.enabled: false` releases decoy and canary decisions immediately; scenario decisions still apply.
 
-IP-scoped decoy decisions apply to everyone behind that IP. Until allowlists and the shared-IP safeguards of issue #7 cover deception decisions, consider `hit_action: log` for sites with much NAT or cloud egress traffic.
+IP-scoped decoy decisions apply to everyone behind that IP. Allowlist the networks of offices and partners you know, and consider `hit_action: log` for sites with much NAT or cloud egress traffic.
 
 ## Decoy templates
 
@@ -109,7 +109,7 @@ responses:
   jitter_ms: [0, 0]       # random delay range for inspection actions
 ```
 
-With `generic_errors: true`, every inspection-generated response (challenge, block, tarpit fallback, and fail-closed rejections that would otherwise be a 503) is identical: the same status (403), body and headers whatever the reason. Note that with `fail_mode: closed` and `generic_errors: true`, a circuit breaker trip therefore answers every client with that 403, with any headers set earlier removed. It applies to every client that receives such a response. `jitter_ms` adds a random delay to inspection responses, with or without `generic_errors`, to blur timing differences. Upstream application responses to normal clients are never changed, and Bindii adds no distinctive headers. Until the challenge page of issue #8 lands, a challenge is answered like a block.
+With `generic_errors: true`, every inspection-generated response that turns a request down (block, tarpit fallback, and fail-closed rejections that would otherwise be a 503) is identical: the same status (403), body and headers whatever the reason. The challenge page is still served, since visitors have to be able to pass it. Note that with `fail_mode: closed` and `generic_errors: true`, a circuit breaker trip therefore answers every client with that 403, with any headers set earlier removed. It applies to every client that receives such a response. `jitter_ms` adds a random delay to inspection responses, with or without `generic_errors`, to blur timing differences. Upstream application responses to normal clients are never changed, and Bindii adds no distinctive headers.
 
 ## Metrics
 
@@ -122,8 +122,8 @@ Exported at `/metrics` on the admin listener:
 | `bindii_tarpit_seconds_total` | counter |
 | `bindii_canary_reuse_total` | counter |
 
-`Svc.Stats()` also reports live canaries, tarpit connections served, fallbacks and early disconnects. `bindii tarpit stats` arrives with issue #11, and the remaining metrics with issue #12.
+`bindii tarpit stats` shows the active connections, how many were served, gave up early or fell back to a plain answer, and the clients that hold the most. `bindii decoys list` shows the decoys with their hits and the number of live canaries.
 
-## Decisions until the decision store lands
+## Decisions
 
-Decoy, canary and scenario decisions are kept in a bounded in-memory decision map that the deception stage consults on every request, and applied through the rollout mode. The persistent decision store and Decision API (issue #8) replace it.
+Decisions for decoy hits, reused canaries and scenario matches go to the persistent decision store ([decisions.md](decisions.md)). The deception stage looks a client up there on every request, and the rollout mode decides whether what it finds is enforced.

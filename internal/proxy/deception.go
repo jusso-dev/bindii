@@ -516,7 +516,7 @@ func (d *DeceptionService) respondTarpit(w http.ResponseWriter, r *http.Request,
 var tarpitBody = []byte("<!DOCTYPE html>\n<html><head><title>Loading</title></head><body><p>Please wait while we prepare your request.</p><!-- " +
 	strings.Repeat("loading ", 64) + "--></body></html>\n")
 
-// respondGeneric returns the responder for block and challenge. With
+// respondGeneric returns the responder for a block. With
 // generic_errors on, every flagged response is identical whatever the
 // reason. Otherwise it is a plain status page.
 func (d *DeceptionService) respondGeneric(status int) Responder {

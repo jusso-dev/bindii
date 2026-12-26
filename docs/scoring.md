@@ -60,12 +60,12 @@ Each detector is a pure function of the key's summary and the current event, ret
 | `error_feedback` | 20 | A high share of rejected requests combined with changes in encoding, method or content type after rejected requests for the same resource. A changed method or content type counts only if it is rejected too, since many clients look whether a file is there before they create it |
 | `enumeration` | 20 | Many distinct normalised paths or query keys, sequential id walks (`/orders/1000`, `/orders/1001`, ...) and bursts of distinct 404s. The more of its requests create something (201, or an accepted `PUT`), the less it counts, down to nothing from a quarter on: whoever copies files asks for many names |
 | `machine_cadence` | 15 | Median inter-arrival under 150 ms with low variation, or a sustained high rate; for browser-like clients, many page loads with no asset requests |
-| `decoy_hit` | 60 | Requests to decoy routes (issue #6) |
+| `decoy_hit` | 60 | Requests to decoy routes |
 | `cross_ip` | 0.5 (share) | A correlation key seen from several IPs lends half of its own score, scaled by how many IPs, to each request using it, unless the key is `common` |
 
 A request counts as rejected if the application turned it down for what it asked: with a 4xx or 5xx, but not with a 401 (unless the request carried a password, or its path is one where people sign in), 408, 429, or 502 and above, and not if Bindii answered. Nor does a 500 count from the sixth server error in a row on, whoever asked: an endpoint that answers everything with an error is broken, and says nothing about the request. With basic authentication a 401 judges the user name and password alone (except where people sign in), so a machine that goes on with an expired password, whatever data it sends, tries nothing out. A page whose session has expired, or that asks for its data during an outage or while it is challenged, has nothing to learn from the answers. Scenarios see the same as `evt.Rejected`.
 
-A single behaviour saturates at its own weight. Reaching the default challenge threshold (40) takes either a decoy hit or a combination of behaviours, such as a fuzzing loop (retry, mutation and error feedback together). Single-pattern detections are the job of declarative scenarios (issue #5).
+A single behaviour saturates at its own weight. Reaching the default challenge threshold (40) takes either a decoy hit or a combination of behaviours, such as a fuzzing loop (retry, mutation and error feedback together). Single-pattern detections are the job of declarative scenarios ([scenarios.md](scenarios.md)).
 
 ### Aggregate keys
 
@@ -85,7 +85,7 @@ A correlation key is an actor key: what one address does with it counts for the 
 
 ### Common fingerprints
 
-Scores on a `common` correlation key (identity issue #3: more than 50 distinct IPs in 10 minutes) are discounted to a quarter, and `cross_ip` is disabled for them.
+Scores on a `common` correlation key (more than 50 distinct IPs in 10 minutes, by default) are discounted to a quarter, and `cross_ip` is disabled for them.
 
 ## Configuration
 
@@ -129,7 +129,7 @@ Thresholds, weights, keys, the shared IP safeguard, the session cookie and `enab
 | max | 21.9 |
 | at or above challenge (40) | 0 requests (0.000%) |
 
-The test fails if more than 0.1% of benign requests reach the challenge threshold. The highest benign scores come from crawlers walking sequential product ids (enumeration on their IP) and services whose correlation key spans several IPs. Allowlisting verified crawlers and service ranges (issue #7) removes both. The adversarial tests show a fuzzing loop crossing the tarpit threshold, proxy-rotating agents caught through their correlation key, and enumeration scans contributing their full weight.
+The test fails if more than 0.1% of benign requests reach the challenge threshold. The highest benign scores come from crawlers walking sequential product ids (enumeration on their IP) and services whose correlation key spans several IPs. Allowlisting verified crawlers and service ranges removes both. The adversarial tests show a fuzzing loop crossing the tarpit threshold, proxy-rotating agents caught through their correlation key, and enumeration scans contributing their full weight.
 
 ## Request bodies
 
@@ -137,7 +137,7 @@ The payload signature covers up to 8 KB of the query and the first 4 KB of the i
 
 ## Metrics
 
-`Engine.Stats()` reports observed, dropped and scored events and the store's entries per key kind, evictions and expiries. They are exported to Prometheus as `bindii_state_entries{key_kind}` and `bindii_state_evictions_total` with the observability work in issue #12.
+`Engine.Stats()` reports observed, dropped and scored events and the store's entries per key kind, evictions and expiries. They are exported to Prometheus as `bindii_state_entries{key_kind}` and `bindii_state_evictions_total`.
 
 ## Performance
 

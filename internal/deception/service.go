@@ -277,7 +277,7 @@ func (s *Service) RecordCanaryReuse(c Canary, keys []scoring.Key, r *http.Reques
 
 // WriteGeneric writes the uniform response for flagged clients: the same
 // status, body and headers whatever the underlying reason, after optional
-// jitter. Used for challenge and block actions when generic_errors is on.
+// jitter. Used for blocks, among others, when generic_errors is on.
 func (s *Service) WriteGeneric(ctx context.Context, w http.ResponseWriter) {
 	s.Jitter(ctx)
 	h := w.Header()

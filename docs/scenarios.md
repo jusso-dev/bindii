@@ -1,6 +1,6 @@
 # Behavioural scenarios
 
-Scenarios describe multi-step attack patterns in YAML, without writing Go. They match single events, aggregates or ordered sequences of HTTP events and produce decisions. Scenarios run asynchronously on the event stream after each response completes, so they never add response latency; their decisions apply to subsequent requests through the decision store (issue #8).
+Scenarios describe multi-step attack patterns in YAML, without writing Go. They match single events, aggregates or ordered sequences of HTTP events and produce decisions. Scenarios run asynchronously on the event stream after each response completes, so they never add response latency; their decisions apply to subsequent requests through the decision store ([decisions.md](decisions.md)).
 
 ## Format
 
@@ -164,11 +164,11 @@ Safety limits, enforced at load time because scenarios can come from feeds:
 - Hits expire by timestamp regardless of arrival order, so late events (responses complete out of order) cannot pin counts.
 - `evt.PayloadChanged` and `evt.OftenRejected` are computed once per event from a shared, bounded store of what each group sent to its latest 16 endpoints, not by every scenario.
 - Matches whose decision scope has no value (for example `scope: session` on a request without a session) are dropped.
-- Each event is evaluated against every enabled scenario within `scenarios.budget` (default 200 microseconds). When the budget is exceeded the remaining scenarios are skipped for that event and counted (`bindii_scenario_budget_exceeded_total` with issue #12). The starting scenario rotates per event so that, under sustained pressure, skipping is spread across all scenarios rather than always hitting the same ones. Engine counters are logged every five minutes until metrics are exported.
+- Each event is evaluated against every enabled scenario within `scenarios.budget` (default 200 microseconds). When the budget is exceeded the remaining scenarios are skipped for that event and counted (`bindii_scenario_budget_exceeded_total`). The starting scenario rotates per event so that, under sustained pressure, skipping is spread across all scenarios rather than always hitting the same ones.
 - Scenarios receive every request whether or not behavioural scoring is enabled.
 - Panics in a scenario are recovered; a scenario that panics three times is disabled and reported.
 - Events reach the engine through a bounded queue (`scenarios.queue_size`); a full queue drops and counts events rather than slowing responses.
-- Decisions respect rollout mode and allowlists (issue #7) and go to the decision store (issue #8).
+- Decisions respect the rollout mode and allowlists ([rollout.md](rollout.md)) and go to the decision store.
 
 `BenchmarkEngine50Scenarios` processes about 55,000 events per second through 50 loaded scenarios on one core, above the 10,000 per second target.
 
@@ -179,7 +179,7 @@ scenarios:
   enabled: true
   bundled: true                              # the starter ruleset embedded in the binary
   dirs: [/etc/bindii/scenarios]              # local scenarios
-  feed_dirs: [/var/lib/bindii/feeds/scenarios]   # managed by feeds (issue #9)
+  feed_dirs: [/var/lib/bindii/feeds/scenarios]   # managed by feeds
   disabled: []
   overrides:
     bindii/agentic-probe-mutate-retry:
@@ -226,7 +226,7 @@ Three of them ask whether a client learns from the errors it gets: `agentic-prob
 
 | Scenario | Type | Catches | Expected false positives | Tuning |
 | --- | --- | --- | --- | --- |
-| `agentic-probe-mutate-retry` | leaky, correlation | Repeated failures on the same endpoint, each followed by a materially different payload (at least 6 distinct payloads overflowing a bucket of 8 that leaks every 10 s) | Developers debugging an API by hand-editing requests; integration tests that send invalid inputs on purpose; import jobs with a bug that has every row refused; a page that keeps sending something new to an endpoint that is broken, one request after another | Raise `capacity`/`min_distinct`; allowlist test runners (issue #7) |
+| `agentic-probe-mutate-retry` | leaky, correlation | Repeated failures on the same endpoint, each followed by a materially different payload (at least 6 distinct payloads overflowing a bucket of 8 that leaks every 10 s) | Developers debugging an API by hand-editing requests; integration tests that send invalid inputs on purpose; import jobs with a bug that has every row refused; a page that keeps sending something new to an endpoint that is broken, one request after another | Raise `capacity`/`min_distinct`; allowlist test runners |
 | `agentic-encoding-rotation` | counter, correlation | Four or more distinct tricks or combinations of them (`evt.Evasion`: double encoding, needless unicode escapes, case toggling, SQL comments, HTML entities) within 2 minutes | Security scanners you run yourself; rarely, apps that legitimately submit HTML entities | Allowlist your scanner; raise `threshold` |
 | `agentic-error-feedback-chase` | counter, correlation | Fifteen distinct mutated payloads drawing 4xx errors within a minute | Form-heavy apps where users repeatedly fail validation (usually far slower) | Raise `threshold`; set `action: log` while tuning |
 | `agentic-rapid-enumeration` | counter, IP | Thirty distinct normalised non-asset paths for which the application answers 401, 403 or 404 within a minute, and does not serve or create for the same client meanwhile. So `docker push`, WebDAV and S3 clients, and `git` or `apt` with a password, do not count, nor do the files that file managers ask for (`._name`, `desktop.ini`). Paths requested together weigh a tenth (`burst`), as when a page whose session has expired asks for all it shows. Sequential object-id walks (`/orders/1000`, `/orders/1001`) collapse to one normalised path; write a scenario with `distinct: evt.IDValue` for those, and the behavioural engine's `enumeration` detector scores them already | Broken links after a migration hit by crawlers; shared NAT with many users hitting stale bookmarks; build tools (Go, Maven, Gradle, pip) that ask a package repository for what it does not have | Raise `threshold`; verified crawlers can be allowlisted. Allowlist the paths of a package repository (`allowlist.paths: ["/simple/"]`), or the addresses that build |
@@ -235,7 +235,7 @@ Three of them ask whether a client learns from the errors it gets: `agentic-prob
 | `agentic-proxy-rotation` | counter, correlation | At least 12 different failing requests, other than for assets, with the same non-common fingerprint within 10 minutes, new ones coming from 8 or more IPs. Visitors with the same browser who meet the same errors, such as a missing icon, do not add up | A site with very many different dead links, visited by many people with the same uncommon browser | Raise `threshold` and `min_spread`; common fingerprints are excluded |
 | `mcp-endpoint-recon` | counter, IP | A non-browser client requesting at least two MCP or LLM endpoints (`/mcp`, `/sse`, `/messages`, `/v1/chat/completions`, `/v1/models`, `/.well-known/mcp`) within 10 minutes that the site does not have: 404, 410 or 501, or 405 to a `POST`. One alone does not count, because MCP servers answer `GET` with 405 if they offer no stream, and 404 when a session has expired. An endpoint that works for the client afterwards does not count either. A probe for `/mcp` or `/v1/chat/completions` alone meets a decoy, if the site has neither. Browser traffic to similarly named routes (a contact form at `/messages`, an EventSource at `/sse`) is excluded | Your own non-browser tooling probing for an MCP server; a client of your API with the wrong base URL | Allowlist the addresses of your tools |
 | `secret-file-recon` | trigger, IP | A request for a secret file (`.env`, `.git/config`, `.aws/credentials`, SSH keys, `.npmrc`, `wp-config.php.bak`) at any status, or for a generic backup or settings filename (`config.json`, `backup.zip`, `db.sql`) for which the application answers 403, 404 or 410 | A page that asks for a `config.json` that its site does not have; sites that serve these files are excluded, also while they are down | Usually leave as is |
-| `decoy-hit` | trigger, IP | Any request to a decoy route (issue #6) | None by construction, provided decoys never overlap real content | Decoy configuration in issue #6 |
+| `decoy-hit` | trigger, IP | Any request to a decoy route | None by construction, provided decoys never overlap real content | `deception.decoys` ([deception.md](deception.md)) |
 | `scanner-user-agent` | trigger, IP, log only | Publicly documented default user agents of scanners and agent frameworks (sqlmap, nikto, nuclei, ffuf and similar) | Authorised scans; trivially evaded, so a weak signal only | Leave as log |
 
 Decisions use the scope that follows the attacker best: correlation keys for behaviour that survives IP rotation, with a challenge for addresses that took no part, and IPs for reconnaissance that is cheap to repeat.
