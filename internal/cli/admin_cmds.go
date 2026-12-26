@@ -23,20 +23,28 @@ import (
 // safe makes a value from the daemon (which may come from an attacker:
 // paths, user agents, scenario names, reasons) safe to print in a
 // terminal: control characters, including escape sequences, are shown as
-// \uXXXX, and tabs and newlines cannot break table layout.
+// \uXXXX, and tabs and newlines cannot break table layout. So are characters
+// that are invisible or change the direction of what follows.
 func safe(s string) string {
-	if strings.IndexFunc(s, func(r rune) bool { return unicode.IsControl(r) || r == unicode.ReplacementChar }) < 0 {
+	if strings.IndexFunc(s, hidden) < 0 {
 		return s
 	}
 	var b strings.Builder
 	for _, r := range s {
-		if unicode.IsControl(r) || r == unicode.ReplacementChar {
+		switch {
+		case !hidden(r):
+			b.WriteRune(r)
+		case r > 0xffff:
+			fmt.Fprintf(&b, "\\U%08x", r)
+		default:
 			fmt.Fprintf(&b, "\\u%04x", r)
-			continue
 		}
-		b.WriteRune(r)
 	}
 	return b.String()
+}
+
+func hidden(r rune) bool {
+	return unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp) || r == unicode.ReplacementChar
 }
 
 func newTable(w io.Writer) *tabwriter.Writer { return tabwriter.NewWriter(w, 0, 2, 2, ' ', 0) }
