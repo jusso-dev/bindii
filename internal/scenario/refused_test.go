@@ -246,33 +246,49 @@ func TestLookingAroundWithoutTheSourceMatchesNothing(t *testing.T) {
 }
 
 // During an outage, visitors with the same browser get errors for whatever their
-// pages ask for. The endpoint has served them before. An attacker who comes from
-// another address each time has never been served there.
+// pages ask for. The endpoint has served them before, and now it fails for what
+// worked. Without such a sign, or for addresses that it has never served, errors
+// are what an attacker gets who comes from another address each time.
 func TestAnOutageIsNoRotation(t *testing.T) {
-	for _, visited := range []bool{true, false} {
+	for name, c := range map[string]struct {
+		visited bool
+		reloads string // where pages fail that worked before
+		want    bool   // that somebody is held
+	}{
+		"visitors":                         {true, "/graphql", false},
+		"visitors, other pages fail, too":  {true, "/a /b /c", false},
+		"visitors, and one page is broken": {true, "/a", true},
+		"no sign of an outage":             {true, "", true},
+		"never served":                     {false, "/graphql", true},
+	} {
 		e := bundled(t)
 		held := map[string]bool{}
-		send := func(at time.Duration, visitor, query, status int) {
+		send := func(at time.Duration, visitor int, path string, query, status int, broken bool) {
 			x := ev(fmt.Sprintf("203.0.%d.7", visitor), at, "/", status)
 			x.Method, x.ContentType, x.BrowserLike, x.Client.CorrelationKey, x.Took = "POST", asJSON, true, "browser", 40*time.Millisecond
-			x.SetText("/graphql", "", fmt.Appendf(nil, `{"query":"query { %s { %s } }","page":"%s"}`, kitchen[query%24], kitchen[(query*7+3)%24], kitchen[(query/3)%24]))
+			x.Broken = broken
+			x.SetText(path, "", fmt.Appendf(nil, `{"query":"query { %s { %s } }","page":"%s"}`, kitchen[query%24], kitchen[(query*7+3)%24], kitchen[(query/3)%24]))
 			for _, m := range e.Process(x, 0) {
 				held[m.Scenario] = true
 			}
 		}
 		at := time.Duration(0)
 		for i := range 20 * 3 {
-			if visited {
-				send(at, i%20, i, 200)
+			if c.visited {
+				send(at, i%20, "/graphql", i, 200, false)
 			}
 			at += time.Second
 		}
 		for i := range 20 * 3 {
-			send(at, i%20, 100+i, 500)
+			send(at, i%20, "/graphql", 100+i, 500, false)
+			// The first errors are of requests that nobody has sent before.
+			if paths := strings.Fields(c.reloads); i > 4 && len(paths) > 0 {
+				send(at+100*time.Millisecond, i%20, paths[i%len(paths)], i, 500, true)
+			}
 			at += time.Second
 		}
-		if visited && len(held) > 0 || !visited && !held["bindii/agentic-proxy-rotation"] {
-			t.Errorf("visitors who were served before %t: %v", visited, held)
+		if (len(held) > 0) != c.want {
+			t.Errorf("%s: %v", name, held)
 		}
 	}
 	// One who was served there before does not get away with that.

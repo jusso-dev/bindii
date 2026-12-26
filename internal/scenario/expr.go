@@ -68,6 +68,7 @@ type Evt struct {
 	PayloadSimilar bool // it does, but most of it is the same
 	OftenRejected  bool // the application often rejects what the group sends to the endpoint
 	ServedBefore   bool // the application has accepted a request to the endpoint from the address before
+	Outage         bool // it has, answers with a server error now, and fails there for requests that worked before
 	SessionKey     string
 	MatchedRule    string
 	IDValue        int // last numeric path segment (object id), 0 when none
@@ -75,6 +76,7 @@ type Evt struct {
 	Rejected       bool   // see scoring.Event.Rejected
 	KnownEndpoint  bool   // see scoring.Event.Known
 	Guess          int    // see scoring.Event.Guess
+	Sprayed        bool   // the password was that of another user a moment ago; see scoring.Guesses
 	Encoding       string // comma-separated encoding indicators
 	Evasion        string // see scoring.Event.Evasion
 	ContentType    string
@@ -83,10 +85,10 @@ type Evt struct {
 	Score          float64 // behaviour score from the scoring engine, 0..100
 }
 
-// brokenNow reports an error of the application at an endpoint where it has
-// served the same address before. That may be an attack, but in an outage it is
-// what every visitor gets.
-func (e *Evt) brokenNow() bool { return e.Status >= 500 && e.ServedBefore }
+// maybeBroken reports an error of the application at an endpoint where it has
+// served the same address before. That may be an attack. But if there is an
+// outage, it is what every visitor gets.
+func (e *Evt) maybeBroken() bool { return e.Status >= 500 && e.ServedBefore }
 
 // env is the expression environment: the event plus pure helper
 // functions. Helpers are methods so their types are checked at compile

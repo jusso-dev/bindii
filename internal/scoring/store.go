@@ -415,7 +415,8 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, several bool) 
 		w.LastSeen = now
 	}
 
-	rejected := w.guesses.Refused(ev) || ev.Rejected()
+	guess, _ := w.guesses.Note(ev)
+	rejected := guess || ev.Rejected()
 	if ev.basicRefused() && w.answered.at != 0 && w.answered.payload.Sig == ev.PayloadSig {
 		rejected = false // the same credentials again
 	}

@@ -157,9 +157,10 @@ func (e *Engine) Process(ev *scoring.Event, score float64) []Match {
 	set := e.set.Load()
 	past := e.sigs.history(ev, &base)
 	base.ServedBefore = past["evt.Client.IP"].served
+	base.Outage = base.maybeBroken() && e.sigs.outage(ev)
 	// Scenarios differ only in what depends on the groupby field (PayloadChanged,
 	// PayloadSimilar and OftenRejected), so few inputs are built per event, not one each.
-	var inputs [16]input
+	var inputs [32]input
 	k := len(set.list)
 	off := int(n % uint64(max(k, 1)))
 	for i := 0; i < k; i++ {
@@ -180,7 +181,7 @@ func (e *Engine) Process(ev *scoring.Event, score float64) []Match {
 		if in.evt == nil {
 			evt := base
 			evt.PayloadChanged, evt.PayloadSimilar, evt.OftenRejected = h.changed, h.similar, h.rejected
-			evt.Rejected = evt.Rejected || h.guess
+			evt.Rejected, evt.Sprayed = evt.Rejected || h.guess, h.sprayed
 			*in = newInput(&evt)
 		}
 		m, ok := e.evalSafe(s, st, ev, *in)
@@ -257,6 +258,7 @@ type group struct {
 	counted     time.Time     // when the last value with its full weight came
 	countedTook time.Duration // until that was answered
 	lastFire    time.Time
+	outage      time.Time // when the last event came that an outage may have to answer for
 	caught      time.Time // when the threshold was last passed
 	lastSeen    time.Time
 }
@@ -267,8 +269,9 @@ type source struct {
 	addr      netip.Addr   // the latest of them
 	n         int          // the weight of the events that counted, within the horizon of one another
 	burst     int          // of n, what came together with the last that had its full weight
-	excess    int          // of n, what came together beyond the weight of one event, and doubt
-	doubt     int          // of n, errors that may be the fault of the application (see Evt.brokenNow)
+	excess    int          // of n, what came together beyond the weight of one event
+	doubt     int          // of n, errors that may be the fault of the application (see Evt.maybeBroken)
+	both      int          // of n, what is in excess and in doubt
 	level     int          // what a leaky bucket for this host alone would hold
 	at, fired int64        // when the last of them was, and when it was last in a match
 }
@@ -300,14 +303,18 @@ func (s *Scenario) needs() int {
 // part reports whether the host has more than next to no part in what is
 // counted. All that comes at once adds no more than one event does, or a
 // visitor would have a part in what others do by loading a page whose session
-// has expired. Errors of an application that has served the host before add
-// nothing. Whoever passes the threshold alone has a part in any case.
-func (x source) part(s *Scenario) bool {
+// has expired. In an outage, errors of an application that has served the host
+// before add nothing. Whoever passes the threshold alone has a part in any case.
+func (x source) part(s *Scenario, outage bool) bool {
 	alone := x.n >= s.needs()*weightFull
 	if s.Type == TypeLeaky {
 		alone = x.level > s.Capacity*weightFull
 	}
-	return x.n-x.excess >= s.minPart()*weightFull || alone
+	own := x.n - x.excess
+	if outage {
+		own -= x.doubt - x.both
+	}
+	return own >= s.minPart()*weightFull || alone
 }
 
 // maxSources bounds the hosts remembered for a group. It is more than a
@@ -334,13 +341,16 @@ func (g *group) took(s *Scenario, e *Evt, a netip.Addr, now time.Time, weight in
 	if i := g.source(x.net); i >= 0 {
 		if y := g.from[i]; x.at-y.at <= int64(s.horizon()) {
 			x.n += y.n
-			x.excess, x.doubt = y.excess, y.doubt
+			x.excess, x.doubt, x.both = y.excess, y.doubt, y.both
 			if s.Leak > 0 {
 				x.level += max(0, y.level-int(max(0, x.at-y.at)*weightFull/int64(s.Leak)))
 			}
 			if x.burst > 0 {
-				if x.burst += y.burst; x.burst > weightFull && !e.brokenNow() {
+				if x.burst += y.burst; x.burst > weightFull {
 					x.excess += weight
+					if e.maybeBroken() {
+						x.both += weight
+					}
 				}
 			}
 			x.at = max(x.at, y.at)
@@ -350,17 +360,26 @@ func (g *group) took(s *Scenario, e *Evt, a netip.Addr, now time.Time, weight in
 	} else if len(g.from) >= maxSources {
 		g.from = slices.Delete(g.from, 0, 1)
 	}
-	if e.brokenNow() {
-		x.excess, x.doubt = x.excess+weight, x.doubt+weight
+	if e.maybeBroken() {
+		x.doubt += weight
+	}
+	if e.Outage {
+		g.outage = now
 	}
 	g.from = append(g.from, x)
 }
 
-// outage reports whether all that counted may be the fault of the application,
-// which many visitors run into who happen to have the same browser.
-func (g *group) outage(s *Scenario, now time.Time) bool {
+// inOutage reports whether there has been an outage where the group sent its
+// requests, while they counted. The first errors come before that is known.
+func (g *group) inOutage(s *Scenario, now time.Time) bool {
+	return !g.outage.IsZero() && now.Sub(g.outage) <= s.horizon()
+}
+
+// blameless reports whether all that counted may be the fault of the
+// application, which many visitors run into who happen to have the same browser.
+func (g *group) blameless(s *Scenario, now time.Time) bool {
 	since := now.Add(-s.horizon()).UnixNano()
-	return !slices.ContainsFunc(g.from, func(x source) bool { return x.at >= since && x.doubt < x.n })
+	return g.inOutage(s, now) && !slices.ContainsFunc(g.from, func(x source) bool { return x.at >= since && x.doubt < x.n })
 }
 
 // weightWithin adds a distinct value when it first comes, because a repetition
@@ -410,7 +429,7 @@ func (g *group) goesOn(s *Scenario, a netip.Addr, now time.Time) bool {
 		return false
 	}
 	i := g.source(identity.HostNet(a))
-	return i >= 0 && g.from[i].at == now.UnixNano() && g.from[i].part(s) &&
+	return i >= 0 && g.from[i].at == now.UnixNano() && g.from[i].part(s, g.inOutage(s, now)) &&
 		g.from[i].fired <= now.Add(-time.Duration(s.ReentryGuard)).UnixNano()
 }
 
@@ -419,12 +438,13 @@ func (g *group) goesOn(s *Scenario, a netip.Addr, now time.Time) bool {
 // has not been in a match within the guard.
 func (g *group) sources(s *Scenario, now time.Time) (took, from []netip.Addr, unguarded bool) {
 	since, guard := now.Add(-s.horizon()).UnixNano(), now.Add(-time.Duration(s.ReentryGuard)).UnixNano()
+	outage := g.inOutage(s, now)
 	for _, x := range g.from {
 		if x.at < since && s.Type != TypeTrigger {
 			continue
 		}
 		took = append(took, x.addr)
-		if x.part(s) {
+		if x.part(s, outage) {
 			from = append(from, x.addr)
 			unguarded = unguarded || x.fired <= guard
 		}
@@ -785,7 +805,7 @@ func (st *scenState) fire(s *Scenario, g *group, ev *scoring.Event, groupVal str
 	var took, from []netip.Addr
 	fresh := false // an address took part that the last decision was not for
 	if s.Others() != "" {
-		if took, from, fresh = g.sources(s, now); len(from) == 0 && len(took) > 0 && g.outage(s, now) {
+		if took, from, fresh = g.sources(s, now); len(from) == 0 && len(took) > 0 && g.blameless(s, now) {
 			return Match{}, false
 		}
 	}

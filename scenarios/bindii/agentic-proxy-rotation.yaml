@@ -3,8 +3,10 @@ description: The same non-common client fingerprint seen from many IP addresses,
 type: counter
 version: 5
 # During an outage every page may answer 500. So there it takes a changed payload,
-# and an address that the application has not served there before.
-filter: "!evt.IsAsset && !evt.Client.CommonKey && evt.Client.CorrelationKey != '' && evt.Rejected && (evt.Status < 500 || evt.PayloadChanged && !evt.ServedBefore) && !evt.PayloadSimilar"
+# and an address that the application has not served there before. A password that
+# is not refused with an error may be right, and visitors at many addresses who
+# mistype theirs are no attack.
+filter: "!evt.IsAsset && !evt.Client.CommonKey && evt.Client.CorrelationKey != '' && evt.Rejected && evt.Status >= 400 && (evt.Status < 500 || evt.PayloadChanged && !evt.Outage) && !evt.PayloadSimilar"
 groupby: evt.Client.CorrelationKey
 distinct: evt.PayloadSig
 spread: evt.Client.IP

@@ -70,7 +70,17 @@ func (w word) value() bool {
 // maxTokens, or after the last of them.
 func tokens(s string) (out []word, rest string) {
 	out = make([]word, 0, 16)
-	start, end := -1, 0
+	end := eachToken(s, func(w word) bool {
+		out = append(out, w)
+		return len(out) < maxTokens
+	})
+	return out, s[end:]
+}
+
+// eachToken calls f for each word of a text as long as it returns true, and
+// returns where the last of them ends.
+func eachToken(s string, f func(word) bool) (end int) {
+	start := -1
 	for i := 0; i <= len(s); i++ {
 		delim := i == len(s)
 		if !delim {
@@ -79,21 +89,21 @@ func tokens(s string) (out []word, rest string) {
 				delim = true
 			}
 		}
-		if delim {
-			if start >= 0 {
-				out = append(out, word{s[end:start], s[start:i]})
-				start, end = -1, i
-				if len(out) >= maxTokens {
-					break
-				}
+		if !delim {
+			if start < 0 {
+				start = i
 			}
 			continue
 		}
-		if start < 0 {
-			start = i
+		if start >= 0 {
+			w := word{s[end:start], s[start:i]}
+			start, end = -1, i
+			if !f(w) {
+				break
+			}
 		}
 	}
-	return out, s[end:]
+	return end
 }
 
 // normToken replaces id-like values so cache busters, timestamps and
@@ -340,7 +350,7 @@ func Payload(normPath, rawQuery string, body []byte) (sig, hash uint64) {
 // have a section and limits of their own, like the query and the body, so
 // that filling one does not push out another. basic is a hash of basic
 // credentials, or 0. c are the user name and the password or code alone, if there
-// is the latter.
+// is one of the latter.
 //
 // Numbers with a unit, case, and what is between the tokens do not count in sig,
 // nor does the content of a file. In hash they do, and so does what comes after

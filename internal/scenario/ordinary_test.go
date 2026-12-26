@@ -384,9 +384,6 @@ func TestGuessingAtAFormMatches(t *testing.T) {
 		"WordPress": {"/wp-login.php", form, html, "", 200, time.Second, func(i int) string {
 			return "log=editor&pwd=" + word(i) + "&wp-submit=Log+In&testcookie=1"
 		}, true},
-		"one password for many users": {"/wp-login.php", form, html, "", 200, time.Second, func(i int) string {
-			return "log=" + word(i) + "&pwd=summer&wp-submit=Log+In"
-		}, true},
 		"a form in parts": {"/account/enter", "multipart/form-data; boundary=b", html, "", 200, time.Second, func(i int) string {
 			return fmt.Sprintf(part+part+"--b--", "email", "a@example.com", "password", word(i))
 		}, true},
@@ -397,6 +394,15 @@ func TestGuessingAtAFormMatches(t *testing.T) {
 			return "username=cook&password=" + word(i)
 		}, true},
 
+		"a class with the password that all get first": {"/login", form, html, "/dashboard", 302, 500 * time.Millisecond, func(i int) string {
+			return "log=" + word(i) + "&pwd=summer&wp-submit=Log+In"
+		}, false},
+		"a class that has to enter a code, too": {"/users/sign_in", form, html, "/dashboard", 302, time.Second, func(i int) string {
+			if i%2 == 0 {
+				return "user%5Blogin%5D=" + word(i) + "&user%5Bpassword%5D=" + word(i+7) + "&user%5Bremember_me%5D=0"
+			}
+			return fmt.Sprintf("user%%5Bremember_me%%5D=0&user%%5Botp_attempt%%5D=%06d", i*7919)
+		}, false},
 		"a class that signs in": {"/login", form, html, "/dashboard", 302, 500 * time.Millisecond, func(i int) string {
 			return "email=" + word(i) + "%40example.com&password=" + word(i+7)
 		}, false},

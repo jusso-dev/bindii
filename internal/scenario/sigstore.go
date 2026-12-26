@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jusso-dev/bindii/internal/scoring"
 )
@@ -16,10 +17,11 @@ import (
 // evt.PayloadChanged and the like do not force every scenario to
 // create per-group state for every event. It is bounded by an LRU.
 type sigStore struct {
-	max  int
-	m    map[string]*list.Element
-	lru  *list.List
-	seed maphash.Seed
+	failing map[string]*failing // by host
+	max     int
+	m       map[string]*list.Element
+	lru     *list.List
+	seed    maphash.Seed
 }
 
 type sigEntry struct {
@@ -43,11 +45,12 @@ type history struct {
 	changed  bool // the payload differs from the one before
 	similar  bool // but not much
 	rejected bool // the application often rejects the group here
-	guess    bool // credentials that a form did not accept, see scoring.Guesses
+	guess    bool // another password for a user, see scoring.Guesses
+	sprayed  bool // the same password for another user, see scoring.Guesses
 	served   bool // it has accepted a request of the group here before; see Evt.ServedBefore
 }
 
-// index numbers the sixteen kinds of history.
+// index numbers the kinds of history.
 func (h history) index() (i int) {
 	if h.changed {
 		i |= 1
@@ -60,6 +63,9 @@ func (h history) index() (i int) {
 	}
 	if h.guess {
 		i |= 8
+	}
+	if h.sprayed {
+		i |= 16
 	}
 	return i
 }
@@ -82,7 +88,8 @@ const maxEndpoints = 16
 // it. The first one that an endpoint gets differs from none. What Bindii
 // answered did not get there, and says nothing about how the client fares.
 func (e *sigEntry) seen(ev *scoring.Event, endpoint uint64, rejected bool) (h history) {
-	payload, guess := ev.PayloadID(), e.guesses.Refused(ev)
+	payload := ev.PayloadID()
+	guess, sprayed := e.guesses.Note(ev)
 	rejected = rejected || guess
 	accepted := ev.Status >= 200 && ev.Status < 300 && !rejected
 	i := slices.IndexFunc(e.last, func(x endpointSig) bool { return x.endpoint == endpoint })
@@ -108,7 +115,7 @@ func (e *sigEntry) seen(ev *scoring.Event, endpoint uint64, rejected bool) (h hi
 		share += rejectedWeight
 	}
 	e.last[0] = endpointSig{endpoint: endpoint, payload: payload, rejected: share, served: h.served || accepted}
-	h.guess = guess
+	h.guess, h.sprayed = guess, sprayed
 	return h
 }
 
@@ -147,11 +154,78 @@ func plainName(seg string) bool {
 	return true
 }
 
+// failing holds where and when an application last failed for requests that are
+// not to blame: they worked before, or fail for others as well. See
+// scoring.Event.Broken.
+type failing [failingEndpoints]struct {
+	endpoint uint64
+	at       time.Time
+}
+
+const (
+	// failingEndpoints is how many have to fail for the whole application to
+	// have an outage. One page may be broken for years.
+	failingEndpoints = 3
+	// failingFor is how long that is remembered.
+	failingFor = 10 * time.Minute
+	// maxFailing bounds the hosts remembered.
+	maxFailing = 1024
+)
+
+// noteFailing remembers a request that is not to blame for its error.
+func (s *sigStore) noteFailing(ev *scoring.Event) {
+	if !ev.Broken {
+		return
+	}
+	f := s.failing[ev.Host]
+	if f == nil {
+		for old := range s.failing { // any, as the order is random
+			if len(s.failing) < maxFailing {
+				break
+			}
+			delete(s.failing, old)
+		}
+		f = &failing{}
+		s.failing[ev.Host] = f
+	}
+	endpoint, oldest := s.endpoint(ev), 0
+	for i := range f {
+		if f[i].endpoint == endpoint {
+			f[i].at = ev.Time
+			return
+		}
+		if f[i].at.Before(f[oldest].at) {
+			oldest = i
+		}
+	}
+	f[oldest].endpoint, f[oldest].at = endpoint, ev.Time
+}
+
+// outage reports whether the application has failed there lately for requests
+// that are not to blame, or in several other places. Without that, its errors
+// are what somebody gets who tries things out, from however many addresses.
+func (s *sigStore) outage(ev *scoring.Event) bool {
+	f := s.failing[ev.Host]
+	if f == nil {
+		return false
+	}
+	endpoint, n := s.endpoint(ev), 0
+	for i := range f {
+		if ev.Time.Sub(f[i].at) > failingFor {
+			continue
+		}
+		if n++; f[i].endpoint == endpoint {
+			return true
+		}
+	}
+	return n == failingEndpoints
+}
+
 func newSigStore(max int) *sigStore {
 	if max <= 0 {
 		max = 40000
 	}
-	return &sigStore{max: max, m: map[string]*list.Element{}, lru: list.New(), seed: maphash.MakeSeed()}
+	return &sigStore{max: max, m: map[string]*list.Element{}, lru: list.New(), seed: maphash.MakeSeed(), failing: map[string]*failing{}}
 }
 
 // groupKinds lists the groupby fields that history is kept for.
@@ -169,6 +243,7 @@ func groupKind(field string) string {
 // endpoints always differ, so they are not compared: a page that loads its
 // data from ten of them has not changed anything.
 func (s *sigStore) history(ev *scoring.Event, e *Evt) map[string]history {
+	s.noteFailing(ev)
 	out := make(map[string]history, len(groupKinds))
 	endpoint := s.endpoint(ev)
 	for _, k := range groupKinds {

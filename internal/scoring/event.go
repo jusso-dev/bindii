@@ -69,7 +69,9 @@ type Event struct {
 	basic              uint64 // a hash of the user name and password of basic authentication
 	passwordField      bool
 	credentials        credentials
-	passed             bool // the credentials may have been refused all the same, see mayHaveRefused
+	passed             bool // the password may have been refused all the same, see mayHaveRefused
+	formAgain          bool // a form was answered with a page, see SetAnswer
+	searched           bool // by SearchGuess
 
 	// Derived attributes used by detectors.
 	Encoding      EncodingFlags // encoding indicators seen in path, query and body
@@ -105,22 +107,23 @@ func (ev *Event) SetStatus(status int) {
 	// have a field for that on every page.
 	ev.passed = ev.mayHaveRefused()
 	if ev.passed {
-		ev.PayloadSig, ev.PayloadHash = ev.credentials.all(), ev.credentials.all()
+		ev.PayloadSig, ev.PayloadHash = ev.credentials.all, ev.credentials.all
 	}
 }
 
-// mayHaveRefused reports whether the application has answered credentials with
-// something other than an error. Many say with 200 and the form again that a
-// password is wrong, or send the visitor back to it, or have it in JSON. See
-// Guesses, which tells that from a success.
+// mayHaveRefused reports whether the application has answered a password with
+// something other than an error. Many say with 200 and the form again that one
+// is wrong, or send the visitor back to it, or have it in JSON. See Guesses,
+// which tells that from a success. Codes are left out: they are new each time,
+// at a second step to sign in as well as at a terminal or a gate.
 func (ev *Event) mayHaveRefused() bool {
-	return ev.Method == "POST" && ev.credentials.all() != 0 && (ev.Status >= 200 && ev.Status < 300 || ev.Status >= 301 && ev.Status <= 303) &&
+	return ev.Method == "POST" && ev.credentials.password != 0 && (ev.Status >= 200 && ev.Status < 300 || ev.Status >= 301 && ev.Status <= 303) &&
 		(ev.isForm() || signIn.MatchString(ev.Path))
 }
 
 // guess returns a hash of the credentials, or 0.
 func (ev *Event) guess() uint64 {
-	if g := ev.credentials.all(); g != 0 && !ev.basicRefused() {
+	if g := ev.credentials.all; g != 0 && !ev.basicRefused() {
 		return g
 	}
 	return ev.basic
@@ -155,8 +158,12 @@ func (ev *Event) basicRefused() bool {
 //
 // If the answer is a document or data, what was asked for is no asset, whatever
 // the end of its name: some applications ignore it, and others answer with their
-// start page to everything.
+// start page to everything. If a form was sent, it may be the form again, while
+// most applications send a visitor who has signed in on to another page.
 func (ev *Event) SetAnswer(contentType string) {
+	if mt := MediaType(contentType); ev.Status == 200 && ev.isForm() {
+		ev.formAgain = mt == "text/html" || mt == "application/xhtml+xml"
+	}
 	if !ev.IsAsset || ev.Status < 200 || ev.Status >= 300 {
 		return
 	}
@@ -203,29 +210,29 @@ func hasPasswordField(text string) bool {
 
 // passwordFieldAt returns where the name of such a field ends, or -1.
 func passwordFieldAt(written string) int {
-	if written == "" {
-		return -1
-	}
-	text := lowerASCII(written)
-	at := func(names []string, code bool) int {
-		for _, name := range names {
-			for from := 0; ; {
-				i := strings.Index(text[from:], name)
-				if i < 0 {
-					break
-				}
-				from += i + len(name)
-				if isFieldName(text, written, from-len(name), from, code) {
-					return from
-				}
-			}
-		}
-		return -1
-	}
-	if i := at(passwordFields, false); i >= 0 {
+	if i := fieldAt(written, passwordFields, false); i >= 0 {
 		return i
 	}
-	return at(codeFields, true)
+	return fieldAt(written, codeFields, true)
+}
+
+// fieldAt returns where the first field ends whose name has one of these in it,
+// or -1. See isFieldName for codes.
+func fieldAt(written string, names []string, code bool) int {
+	text := lowerASCII(written)
+	for _, name := range names {
+		for from := 0; ; {
+			i := strings.Index(text[from:], name)
+			if i < 0 {
+				break
+			}
+			from += i + len(name)
+			if isFieldName(text, written, from-len(name), from, code) {
+				return from
+			}
+		}
+	}
+	return -1
 }
 
 // lowerASCII leaves every byte in its place.
@@ -291,7 +298,7 @@ func inName(c byte) bool {
 // path, the raw query and the inspected body prefix. Its cost is bounded
 // whatever their size.
 func (ev *Event) SetText(rawPath, rawQuery string, body []byte) {
-	ev.bodyBytes = len(body)
+	ev.bodyBytes, ev.searched = len(body), false
 	ev.Path, ev.IDValue = NormalisePath(rawPath)
 	ev.RawPath = rawPath[:min(len(rawPath), MaxRawPath)]
 	ev.IsAsset = IsAssetPath(ev.Path)
@@ -301,8 +308,8 @@ func (ev *Event) SetText(rawPath, rawQuery string, body []byte) {
 		len(body) > maxSignInText && hasPasswordField(plainLetters(string(body[max(maxSignInText, len(body)-maxTail):])))
 	ev.PayloadSig, ev.PayloadHash, ev.credentials = payload(ev.Path, pathParams(rawPath), rawQuery, body, ev.basic, ev.ContentType)
 	if code := codeInPath(ev.RawPath); code != "" {
-		ev.credentials.secret = hash32(code)
-		ev.PayloadHash ^= ev.credentials.all()
+		ev.credentials.all ^= maphash.String(basicSeed, code)
+		ev.PayloadHash ^= ev.credentials.all
 	}
 	ev.Credentials = ev.basic != 0 || ev.passwordField
 	ev.EncodingInURL = EncodingIndicators(ev.RawPath, q, nil)

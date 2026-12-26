@@ -2,213 +2,390 @@ package scoring
 
 import (
 	"hash/maphash"
+	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
 
-// credentials are what tells one guess from another: hashes of the user name
-// and of the password, code or card number. They have a seed that is new at
-// every start.
+// credentials are what tells one guess from another. They are hashes with a
+// seed that is new at every start.
 type credentials struct {
-	user, secret uint32
-	// starts are hashes of the first four letters of the secret, the first five
-	// and so on, but not of all of it: a page may send a password while
-	// somebody types it.
-	starts [12]uint16
+	all      uint64           // of the user names and all that is secret, or 0 if nothing is
+	password uint32           // of the passwords alone, or 0: a code is new each time
+	users    [maxUsers]uint32 // of every field with a user name, up to the first 0
+	// cuts are hashes of the password without its last letter, without the last
+	// two and so on: a page may send a password while somebody types it.
+	cuts [12]uint16
 }
 
-// all returns a hash of both, or 0 without a secret.
-func (c credentials) all() uint64 {
-	if c.secret == 0 {
-		return 0
-	}
-	return max(maphash.Comparable(basicSeed, [2]uint32{c.user, c.secret}), 1)
-}
+// maxUsers is how many fields for a user name a form has. If there are more,
+// somebody has something to hide.
+const maxUsers = 5
 
 func hash32(s string) uint32 {
 	return max(uint32(maphash.String(basicSeed, s)>>32), 1) // #nosec G115 -- a hash
 }
 
-// Guesses are the latest credentials of a client that were not refused with an
+// Guesses are the latest passwords of a client that were not refused with an
 // error. Many applications answer a wrong password with 200 and the form again,
 // or send the visitor back to it, but some do the same if it is right, so the
-// answer does not tell. Whoever guesses tries the same user with another password, or the
-// same password with another user. When a class signs in, both are new each time.
+// answer does not tell. Whoever guesses tries another password for the same
+// user. When a class signs in, the user is another one each time.
 type Guesses struct {
-	latest [8]struct{ user, secret uint32 }
+	latest [8]struct{ user, password uint32 }
 	n      int
+	// typed is the latest of all, while somebody may still be typing.
+	typed struct {
+		password uint32
+		cuts     [12]uint16
+		shorter  bool // it was made shorter, or sent before
+	}
 }
 
-// Refused records such credentials, and reports whether they look like a guess. Without a user name nothing can be said: a terminal
-// that takes a PIN from one after another sends as much.
-func (g *Guesses) Refused(ev *Event) (guess bool) {
+// Note records a password that was not refused with an error. It reports
+// whether that looks like a guess, or else like the same password for one user
+// after another.
+//
+// The latter is what an application has that gives everybody the same password
+// to begin with. So it takes an answer with the form again, and even then it is
+// little to go by.
+func (g *Guesses) Note(ev *Event) (guess, sprayed bool) {
 	c := ev.credentials
-	if !ev.passed || ev.ByBindii || c.user == 0 || c.secret == 0 {
-		return false
+	if !ev.passed || ev.ByBindii || c.users[0] == 0 {
+		return false, false
 	}
-	for i := range g.latest {
-		switch p := &g.latest[i]; {
-		case p.user == c.user && p.secret == c.secret:
-			return false // the same again, as from a page with a box to sign in
-		case p.user == c.user && c.extends(p.secret):
-			p.secret = c.secret // still typing
-			return false
-		case p.user == c.user, p.secret == c.secret:
-			guess = true
+	// Known is somebody who has sent the password before. Some pages have a box
+	// to sign in that stays filled in, and another one to search for colleagues.
+	known, typing := false, false
+	for _, user := range c.users {
+		if user == 0 {
+			break
+		}
+		for _, p := range g.latest {
+			switch {
+			case p.user == user && p.password == c.password:
+				known = true
+			case p.user == user:
+				guess = true
+				typing = typing || p.password == g.typed.password
+			case p.password == c.password && p.user != 0:
+				sprayed = ev.formAgain
+			}
 		}
 	}
-	g.latest[g.n%len(g.latest)] = struct{ user, secret uint32 }{c.user, c.secret}
-	g.n++
-	return guess
-}
-
-// extends reports whether the secret begins with another one.
-func (c credentials) extends(secret uint32) bool {
-	for _, h := range c.starts {
-		if h != 0 && h == uint16(secret) { // #nosec G115 -- a part of a hash
-			return true
+	last := g.typed
+	g.typed.password, g.typed.cuts, g.typed.shorter = c.password, c.cuts, known
+	if known {
+		return false, false
+	}
+	for _, user := range c.users {
+		if user != 0 {
+			g.latest[g.n%len(g.latest)] = struct{ user, password uint32 }{user, c.password}
+			g.n++
 		}
 	}
-	return false
+	if typing {
+		switch {
+		case slices.Contains(last.cuts[:], uint16(c.password)): // #nosec G115 -- a part of a hash
+			g.typed.shorter = true
+			return false, false
+		case slices.Contains(c.cuts[:], uint16(last.password)) && !last.shorter: // #nosec G115 -- a part of a hash
+			return false, false
+		}
+	}
+	return guess, sprayed && !guess
 }
 
 // credentialReader collects the credentials among the values of fields.
 type credentialReader struct {
-	codes      bool // whether a code is one that somebody has to know
-	user       string
-	secret     strings.Builder
-	first      string // the first word of the secret
-	words      int
-	short      int // what a secret lacks to count, see minSecret
-	last       string
-	isSecret   bool // whether last is the name of a secret
-	isUserName bool
+	codes bool // whether a code is one that somebody has to know
+	last  string
+	kind  fieldKind
+	// Values of several words are put together again.
+	secrets, passwords, users, others []string
+	digits                            bool // on a card: there are three
 }
 
+type fieldKind uint8
+
+const (
+	fieldOther    fieldKind = iota
+	fieldPassword           // or a part of one, or a phrase
+	fieldCode               // a pin, one for a single use, what is on a card
+	fieldUser               // who signs in
+	fieldMaybeUser
+)
+
+// maxSecrets bounds the values that are kept apart.
+const maxSecrets = 16
+
 // add looks at a value, and reports whether it is a part of a secret.
-func (r *credentialReader) add(name, value string) bool {
+func (r *credentialReader) add(name, value string) (secret bool) {
 	if name == "" {
+		r.last = ""
 		return false
 	}
-	if name != r.last { // a long text is one value with many words
-		r.last, r.isSecret = name, isSecret(name, r.codes)
-		r.isUserName = !r.isSecret && isUser(name)
+	more := name == r.last // a long text is one value with many words
+	if !more {
+		r.last, r.kind = name, kindOf(name, r.codes)
 	}
-	switch {
-	case r.isSecret:
-		if r.words++; r.words == 1 {
-			r.first = value
-			if lower := lowerASCII(name); strings.Contains(lower, "cvv") || strings.Contains(lower, "cvc") {
-				r.short = -1 // it has three digits
-			}
+	put := func(to *[]string) {
+		if n := len(*to); n > 0 && (more || n >= maxSecrets) {
+			(*to)[n-1] += "\x00" + value
+			return
 		}
-		_, _ = r.secret.WriteString(value)
-		_ = r.secret.WriteByte(0)
-	case r.isUserName && (r.words == 0 || r.user == ""):
-		r.user = name + "\x00" + value // the last before the secret, or the first after it
+		*to = append(*to, value)
 	}
-	return r.isSecret
+	switch r.kind {
+	case fieldPassword:
+		put(&r.passwords)
+		put(&r.secrets)
+	case fieldCode:
+		put(&r.secrets)
+		lower := lowerASCII(name)
+		r.digits = r.digits || strings.Contains(lower, "cvv") || strings.Contains(lower, "cvc")
+	case fieldUser:
+		// A button has the name of what it does, and comes after the rest.
+		if lower := lowerASCII(name); len(r.secrets) > 0 && !more && strings.HasSuffix(strings.TrimRight(lower, "]"), "login") && isCaption(value) {
+			r.kind = fieldOther
+			return false
+		}
+		put(&r.users)
+	case fieldMaybeUser:
+		put(&r.others)
+	}
+	return r.kind == fieldPassword || r.kind == fieldCode
 }
 
 func (r *credentialReader) credentials() (c credentials) {
-	if r.secret.Len()-r.words < minSecret+r.short {
+	secret, letters := joinValues(r.secrets)
+	if least := minSecret; letters < least && (!r.digits || letters < least-1) {
 		return c
 	}
-	if r.user != "" {
-		c.user = hash32(r.user)
+	users := r.users
+	if len(users) == 0 {
+		users = r.others
 	}
-	if r.words > 1 {
-		c.secret = hash32(r.secret.String())
+	c.all = max(maphash.String(basicSeed, secret+"\x02"+strings.Join(users, "\x01")), 1)
+	password, letters := joinValues(r.passwords)
+	if letters < minSecret {
 		return c
 	}
-	c.secret = hash32(r.first)
-	for i := range min(len(c.starts), len(r.first)-minSecret) {
-		c.starts[i] = max(uint16(hash32(r.first[:minSecret+i])), 1) // #nosec G115 -- a part of a hash
+	c.password = hash32(password)
+	n := 0
+	for _, u := range users {
+		if u = userName(u); u == "" {
+			continue
+		}
+		h := hash32(u)
+		if slices.Contains(c.users[:n], h) {
+			continue
+		}
+		if n == maxUsers {
+			c.users = [maxUsers]uint32{1} // as if it were always the same
+			break
+		}
+		c.users[n] = h
+		n++
+	}
+	for i := range c.cuts {
+		if len(password)-i-1 < minSecret {
+			break
+		}
+		c.cuts[i] = uint16(hash32(password[:len(password)-i-1])) // #nosec G115 -- a part of a hash
 	}
 	return c
 }
 
+// joinValues returns different values as one, and how many letters they have.
+// Who chooses a password has to write it twice.
+func joinValues(values []string) (all string, letters int) {
+	var b strings.Builder
+	for i, v := range values {
+		if slices.Contains(values[:i], v) {
+			continue
+		}
+		if b.Len() > 0 {
+			_ = b.WriteByte(1)
+		}
+		_, _ = b.WriteString(v)
+		letters += len(v) - strings.Count(v, "\x00")
+	}
+	return b.String(), letters
+}
+
+// userName returns a user name as most applications read it, or nothing if it is
+// none but the state of a box.
+func userName(s string) string {
+	if strings.IndexByte(s, '%') >= 0 {
+		if u, err := url.PathUnescape(s); err == nil {
+			s = u
+		}
+	}
+	s = strings.ToLower(strings.Trim(s, "+ \x00\t"))
+	switch s {
+	case "0", "1", "on", "off", "true", "false", "yes", "no", "null":
+		return ""
+	}
+	return s
+}
+
+// isCaption reports what stands on a button to sign in, in a few languages.
+func isCaption(value string) bool {
+	value = lowerASCII(value)
+	if strings.ContainsAny(value, "+ ") && !strings.Contains(value, "@") && !strings.Contains(value, "%40") || strings.Contains(value, "%20") {
+		return true
+	}
+	switch strings.Map(func(r rune) rune {
+		if r == '-' || r == '_' || r == '!' {
+			return -1
+		}
+		return r
+	}, value) {
+	case "login", "logon", "signin", "submit", "send", "ok", "go", "enter", "next", "continue", "confirm", "unlock", "verify",
+		"anmelden", "einloggen", "weiter", "senden", "connexion", "connecter", "valider", "entrar", "acceder", "ingresar", "enviar",
+		"accedi", "entra", "invia", "inloggen", "aanmelden", "verder", "logga", "loggain", "logind", "zaloguj":
+		return true
+	}
+	return false
+}
+
 // SearchGuess looks for a password or a code in all of a long request, once the
 // answer says something about it. SetText reads the start and the end, because
-// it is called for every request.
+// it is called for every request, and what is there may be meant to be found.
 //
 // cut reports that the request was longer than what is known of it. Nobody has
 // to send so much to sign in, so each is a guess of its own.
 func (ev *Event) SearchGuess(rawQuery string, body []byte, cut bool) {
-	mayBeRefused := ev.judged() || ev.isForm() && ev.Status >= 200 && ev.Status <= 303
-	if ev.guess() != 0 || !mayBeRefused {
+	if ev.searched || !ev.judged() && (!ev.isForm() || ev.Status < 200 || ev.Status > 303) {
 		return
 	}
-	for _, text := range []string{rawQuery, string(body)} {
-		if len(text) < maxTokens {
-			continue
-		}
-		text = plainLetters(text)
-		at := passwordFieldAt(text)
-		if at < 0 {
-			continue
-		}
-		const around = 256
-		r := credentialReader{codes: true}
-		words, _ := tokens(text[max(0, at-around):min(len(text), at+around)])
-		f := fields{parts: ev.ContentType == "multipart/form-data"}
-		for _, w := range words {
-			r.add(f.next(w), w.text)
-		}
-		if ev.credentials = r.credentials(); ev.guess() != 0 {
-			ev.passwordField, ev.Credentials = true, true
-			ev.SetStatus(ev.Status)
-			return
-		}
+	ev.searched = true
+	if len(body) > maxSearched {
+		body, cut = body[:maxSearched], true
 	}
-	if cut && ev.judged() && signIn.MatchString(ev.Path) {
-		ev.credentials.secret = hash32(ev.Time.Format(time.RFC3339Nano))
-		ev.PayloadHash ^= ev.credentials.all()
+	rawQuery = rawQuery[:min(len(rawQuery), maxSearched)]
+	if cut && ev.Status >= 400 && signIn.MatchString(ev.Path) {
+		ev.credentials = credentials{all: maphash.String(basicSeed, ev.Time.Format(time.RFC3339Nano))}
+		ev.PayloadHash ^= ev.credentials.all
+		return
+	}
+	if len(rawQuery) < maxTokens && len(body) < maxTokens {
+		return
+	}
+	r, found := credentialReader{codes: ev.credentials.all != 0 || takesCodes.MatchString(ev.Path)}, false
+	for _, text := range []string{rawQuery, string(body)} {
+		if text = plainLetters(text); passwordFieldAt(text) < 0 {
+			continue
+		}
+		found = true
+		f := fields{parts: ev.ContentType == "multipart/form-data"}
+		eachToken(text, func(w word) bool {
+			r.add(f.next(w), w.text)
+			return true
+		})
+	}
+	if !found {
+		return
+	}
+	if c := r.credentials(); c.all != 0 {
+		ev.credentials, ev.passwordField, ev.Credentials = c, true, true
+		ev.SetStatus(ev.Status)
 	}
 }
+
+// maxSearched is how much SearchGuess reads. It takes a millisecond.
+const maxSearched = 64 << 10
 
 func (ev *Event) isForm() bool {
 	return ev.Method == "POST" && (ev.ContentType == "application/x-www-form-urlencoded" || ev.ContentType == "multipart/form-data")
 }
 
 // noSecret matches names of tokens that a page has, and nobody has to know.
-var noSecret = regexp.MustCompile(`(?i)(csrf|xsrf|authenticity|antiforgery|requestverification|captcha|viewstate)`)
+var noSecret = regexp.MustCompile(`(?i)(csrf|xsrf|authenticity|antiforgery|requestverification|captcha|viewstate|^logintoken$|^session_code$)`)
 
 // secretToken matches names of tokens that somebody gets by message or from a
 // device.
 var secretToken = regexp.MustCompile(`(?i)(^|([2m]fa|otp|verif|confirm|activat|reset|login|pin|sms)[a-z]*[-_]?)(code)?token$`)
 
-// isSecret reports whether a name is that of a field for a password, a code or
-// what is on a card. Every digit counts in its value.
-func isSecret(name string, codes bool) bool {
-	if name == "" || len(name) > 60 || noSecret.MatchString(name) {
-		return false
-	}
-	if hasPasswordField(name + ":") {
-		return true
+// kindOf tells from the name of a field what it is for. Every digit counts in a
+// password and in a code.
+func kindOf(name string, codes bool) fieldKind {
+	if len(name) > 60 || noSecret.MatchString(name) {
+		return fieldOther
 	}
 	lower := lowerASCII(name)
-	return strings.Contains(lower, "cardnum") || strings.Contains(lower, "card_num") || strings.Contains(lower, "ccnum") ||
-		codes && (strings.HasSuffix(lower, "code") || strings.Contains(lower, "secret") || secretToken.MatchString(name))
+	if hasPasswordField(name + ":") {
+		if passcode := strings.Contains(lower, "passcode"); !passcode && (fieldAt(name+":", passwordFields, false) >= 0 || fieldAt(name+":", []string{"pass", "pw"}, true) >= 0) {
+			return fieldPassword
+		}
+		return fieldCode
+	}
+	if strings.Contains(lower, "cardnum") || strings.Contains(lower, "card_num") || strings.Contains(lower, "ccnum") ||
+		codes && (strings.HasSuffix(lower, "code") || strings.Contains(lower, "secret") || secretToken.MatchString(name)) {
+		return fieldCode
+	}
+	return userKind(name)
 }
 
-// isUser reports whether a name is that of a field for whoever signs in.
-func isUser(name string) bool {
-	if name == "" || len(name) > 60 {
-		return false
+// userKind tells whether a field is for whoever signs in. It goes by the last
+// word of its name: user[login] and txtUserName are, but user[remember_me] and
+// userType are not. An account may be that of a whole office, so it counts only
+// if nothing else does.
+func userKind(name string) fieldKind {
+	last, rest := lastWord(name)
+	switch last {
+	case "name", "id", "address", "addr", "nr", "no", "number", "field", "input", "text", "box", "value": // of what?
+		of, _ := lastWord(rest)
+		switch {
+		case isUserWord(of):
+			return fieldUser
+		case last == "id" || last == "name" || last == "number" || last == "nr" || last == "no":
+			return fieldMaybeUser
+		}
+	case "account", "acct", "member", "customer", "phone", "mobile", "tel", "telephone", "uid", "nick", "nickname", "handle":
+		return fieldMaybeUser
 	}
-	name = lowerASCII(name)
-	switch name {
-	case "log", "id", "uid", "name":
+	if isUserWord(last) {
+		return fieldUser
+	}
+	return fieldOther
+}
+
+func isUserWord(w string) bool {
+	switch w {
+	case "log", "mail", "uname", "usr", "logon", "loginid", "loginname", "loginfmt", "userid", "identifier", "benutzer", "benutzername",
+		"kennung", "utilisateur", "identifiant", "usuario", "utente", "gebruiker", "gebruikersnaam", "correo", "courriel":
 		return true
 	}
-	for _, s := range []string{"user", "login", "mail", "account", "phone", "member"} {
-		if strings.Contains(name, s) {
+	for _, s := range []string{"user", "username", "login", "email"} {
+		if strings.HasSuffix(w, s) {
 			return true
 		}
 	}
 	return false
+}
+
+// lastWord returns the last word of a name, in lower case, and what is before
+// it. Digits belong to none.
+func lastWord(name string) (word, rest string) {
+	letter := func(c byte) bool { return isLetter(c | 0x20) }
+	upper := func(c byte) bool { return 'A' <= c && c <= 'Z' }
+	end := len(name)
+	for end > 0 && !letter(name[end-1]) {
+		end--
+	}
+	start := end
+	for start > 0 && letter(name[start-1]) {
+		start--
+		// userName, but USERNAME, and userID
+		if upper(name[start]) && start > 0 && !upper(name[start-1]) {
+			break
+		}
+	}
+	return lowerASCII(name[start:end]), name[:start]
 }
 
 // minSecret is the shortest that a password or a code is. The pin of a connector
