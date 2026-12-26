@@ -39,6 +39,8 @@ mode: shadow
 config: {}
 #  server:
 #    trusted_proxies: ["10.0.0.0/8"]
+#  upstream:
+#    preserve_host: true   # the application gets the visitor's Host header
 #  rollout:
 #    canary_percent: 5
 

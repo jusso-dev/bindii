@@ -32,6 +32,7 @@ const (
 type Hit struct {
 	Kind      HitKind
 	Decoy     string // decoy path
+	Host      string // that was asked for
 	Keys      []scoring.Key
 	Action    string // log | tarpit | block
 	Duration  time.Duration
@@ -169,6 +170,7 @@ func (s *Service) ServeDecoy(w http.ResponseWriter, r *http.Request, d *Decoy, k
 	s.decoyHits[d.Path]++
 	s.mu.Unlock()
 	hit := Hit{
+		Host: r.Host,
 		Kind: HitDecoy, Decoy: d.Path, Keys: keys, Action: st.HitAction, Duration: st.HitDuration, Time: now, Shadow: shadow,
 		Method: Sanitise(r.Method, 16), Path: Sanitise(r.URL.EscapedPath(), 256), UserAgent: Sanitise(r.UserAgent(), 256), BodyHash: bodyHash,
 	}

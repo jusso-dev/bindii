@@ -601,6 +601,9 @@ func (t AdminTLS) Enabled() bool { return t.CertFile != "" && t.KeyFile != "" }
 type Upstream struct {
 	URL     string   `yaml:"url"`
 	Timeout Duration `yaml:"timeout"`
+	// PreserveHost sends the client's Host header to all upstreams, instead
+	// of their own addresses. A route can ask for it itself.
+	PreserveHost bool `yaml:"preserve_host"`
 }
 
 // Logging configures the process logger.

@@ -15,6 +15,7 @@ admin:
 upstream:
   url: "http://127.0.0.1:3000"
   timeout: 30s
+  preserve_host: false             # true sends the visitor's Host header; WordPress and many others need it (docs/proxy.md)
 mode: shadow                       # shadow | canary | enforce (see docs/rollout.md)
 logging:
   level: info                      # debug | info | warn | error

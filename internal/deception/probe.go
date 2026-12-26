@@ -80,7 +80,10 @@ func ReasonServes(method, path string) string { return "upstream serves " + meth
 //
 // Probes run on a small worker pool, never follow redirects, and never
 // modify decoys: results are returned for the caller to apply.
-func ProbeUpstream(ctx context.Context, upstream string, decoys []*Decoy, client *http.Client, log *slog.Logger) ProbeResult {
+//
+// host is the Host header to send, or empty for that of the upstream: a server
+// may have several sites, with different pages.
+func ProbeUpstream(ctx context.Context, upstream, host string, decoys []*Decoy, client *http.Client, log *slog.Logger) ProbeResult {
 	res := ProbeResult{Served: map[string]string{}, Clear: map[string]bool{}}
 	if log == nil {
 		log = slog.Default()
@@ -104,10 +107,12 @@ func ProbeUpstream(ctx context.Context, upstream string, decoys []*Decoy, client
 		return u.String()
 	}
 
+	ask := func(method, u string) int { return probe(ctx, client, method, u, host) }
+
 	nonce := make([]byte, 12)
 	_, _ = rand.Read(nonce)
 	random := at("/" + hex.EncodeToString(nonce))
-	switch classify(probe(ctx, client, http.MethodGet, random)) {
+	switch classify(ask(http.MethodGet, random)) {
 	case verdictUnknown:
 		res.Errors = len(decoys)
 		log.Warn("decoy conflict check could not reach the upstream; decoys stay disabled until a probe succeeds",
@@ -128,7 +133,7 @@ func ProbeUpstream(ctx context.Context, upstream string, decoys []*Decoy, client
 		defer methodMu.Unlock()
 		is, asked := unknownMethod[method]
 		if !asked {
-			is = probe(ctx, client, method, random) == http.StatusNotImplemented
+			is = ask(method, random) == http.StatusNotImplemented
 			unknownMethod[method] = is
 		}
 		return is
@@ -154,7 +159,7 @@ func ProbeUpstream(ctx context.Context, upstream string, decoys []*Decoy, client
 			paths:
 				for _, path := range j.paths {
 					for _, m := range methods {
-						status := probe(ctx, client, m, at(path))
+						status := ask(m, at(path))
 						v := classify(status)
 						if status == http.StatusNotImplemented && answers501(m) {
 							v = verdictClear
@@ -213,11 +218,12 @@ func ProbeUpstream(ctx context.Context, upstream string, decoys []*Decoy, client
 	return res
 }
 
-func probe(ctx context.Context, c *http.Client, method, u string) int {
+func probe(ctx context.Context, c *http.Client, method, u, host string) int {
 	req, err := http.NewRequestWithContext(ctx, method, u, http.NoBody)
 	if err != nil {
 		return 0
 	}
+	req.Host = host
 	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; health-check)")
 	resp, err := c.Do(req)
 	if err != nil {

@@ -10,6 +10,7 @@ admin:
   socket: "/run/bindii/admin.sock" # docker exec <container> bindii status uses this
 upstream:
   url: "http://upstream:3000"      # set BINDII_UPSTREAM__URL
+  # preserve_host: true            # or BINDII_UPSTREAM__PRESERVE_HOST=true: pass on the visitor's Host header (docs/proxy.md)
 mode: shadow                       # observe only; see docs/rollout.md before enforcing
 logging:
   level: info

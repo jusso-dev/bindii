@@ -60,11 +60,22 @@ tls:
   min_version: "1.2"
 ```
 
-With no routes, every request goes to `upstream.url`. Route matching prefers an exact host, then the longest wildcard host, then any host; within a host the longest path prefix wins. Case does not matter, nor does a full stop at the end of the name (`api.example.com.`). Unmatched requests get a generic 404.
+With no routes, every request goes to `upstream.url`. With routes, nothing does. Route matching prefers an exact host, then the longest wildcard host, then any host; within a host the longest path prefix wins. Case does not matter, nor does a full stop at the end of the name (`api.example.com.`). Unmatched requests get a generic 404.
 
 ## Forwarding headers
 
 `httputil.ReverseProxy` with `Rewrite` removes inbound `Forwarded`, `X-Real-IP` and `X-Forwarded-*` headers. Bindii keeps the inbound chain only when the TCP peer is inside `server.trusted_proxies`, then appends the peer address. Hop-by-hop headers (including any listed in `Connection`) are never forwarded. Request smuggling defences rely on Go's HTTP parser, which rejects conflicting `Content-Length` and `Transfer-Encoding`.
+
+### The Host header
+
+By default the application gets its own address (`127.0.0.1:3000`, say) as `Host`, and the name that the visitor asked for in `X-Forwarded-Host`. Set `upstream.preserve_host: true` to pass on the visitor's `Host` everywhere, or `preserve_host: true` on a route. Many applications need it, unless they read `X-Forwarded-Host`:
+
+- WordPress and others that send visitors to the right address answer every request with a redirect to itself ("too many redirects" in the browser).
+- Frameworks that compare the `Origin` of a form with `Host` (Django, Rails) refuse the forms.
+- Servers with several sites (virtual hosts) show the wrong one.
+- Requests signed for a host name (S3) fail.
+
+Leave it off if the upstream is somebody else's service that knows only its own name.
 
 ## What passes through unchanged
 

@@ -3,6 +3,8 @@ package proxy
 import (
 	"context"
 	"net/netip"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/jusso-dev/bindii/internal/deception"
@@ -22,6 +24,8 @@ const (
 	catchAllChecks = 60
 	// maxHeld bounds the hits remembered for a decoy until it is checked.
 	maxHeld = 10000
+	// maxNames bounds the names of sites remembered for a decoy, the latest.
+	maxNames = 8
 	// decoyScenario is the scenario of every decision for a decoy hit.
 	decoyScenario = "bindii/decoy-hit"
 )
@@ -32,6 +36,7 @@ type decoyWatch struct {
 	checked time.Time
 	due     bool // a check is under way, or waits for its time
 	hits    [][]scoring.Key
+	names   []string // of the sites on which it was hit
 }
 
 // recheck looks into a decoy that was hit. The application may have got a
@@ -54,6 +59,12 @@ func (d *DeceptionService) recheck(h deception.Hit) {
 		}
 		if len(w.hits) < maxHeld {
 			w.hits = append(w.hits, h.Keys)
+		}
+		if n := strings.ToLower(h.Host); n != "" && !slices.Contains(w.names, n) {
+			if len(w.names) >= maxNames {
+				w.names = w.names[1:]
+			}
+			w.names = append(w.names, n)
 		}
 		if !w.due {
 			w.due = true
@@ -78,10 +89,10 @@ func (d *DeceptionService) recheckDecoy(dc *deception.Decoy, w *decoyWatch) {
 		case <-time.After(max(wait, 0)):
 		}
 		d.probeMu.Lock()
-		cfg, upstreams := d.cfg, d.upstreams
+		cfg, upstreams, names := d.cfg, d.upstreams, slices.Clone(w.names)
 		retry := min(recheckRetry, d.recheckEvery)
 		d.probeMu.Unlock()
-		served, clear, _ := probeAll(d.ctx, cfg, []*deception.Decoy{dc}, d.known, d.log)
+		served, clear, _ := probeAll(d.ctx, cfg, names, []*deception.Decoy{dc}, d.known, d.log)
 
 		d.probeMu.Lock()
 		reason, isServed := served[k]

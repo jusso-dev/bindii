@@ -12,6 +12,7 @@ import (
 	"net/http/httputil"
 	"net/netip"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -38,6 +39,7 @@ type route struct {
 type RouterOptions struct {
 	Routes                []config.Route
 	DefaultUpstream       string
+	PreserveHost          bool // on every route
 	ResponseHeaderTimeout time.Duration
 	IdleConnTimeout       time.Duration
 	TrustedProxies        []netip.Prefix
@@ -53,7 +55,7 @@ func NewRouter(o RouterOptions) (*Router, error) {
 	if o.Log == nil {
 		o.Log = slog.Default()
 	}
-	routes := effectiveRoutes(o.Routes, o.DefaultUpstream)
+	routes := effectiveRoutes(o.Routes, o.DefaultUpstream, o.PreserveHost)
 	rt := &Router{}
 	cache := map[string]*http.Transport{}
 	for _, cr := range routes {
@@ -69,14 +71,7 @@ func NewRouter(o RouterOptions) (*Router, error) {
 			rt.transports = append(rt.transports, tr)
 		}
 		r := &route{prefix: cr.PathPrefix, label: routeLabel(cr)}
-		switch {
-		case cr.Host == "*" || cr.Host == "":
-		case strings.HasPrefix(cr.Host, "*."):
-			r.wildcard = true
-			r.host = hostName(cr.Host[1:])
-		default:
-			r.host = hostName(cr.Host)
-		}
+		r.host, r.wildcard = routeHost(cr)
 		r.proxy = newReverseProxy(u, tr, cr.PreserveHost, o)
 		rt.routes = append(rt.routes, r)
 	}
@@ -96,11 +91,25 @@ func NewRouter(o RouterOptions) (*Router, error) {
 }
 
 // effectiveRoutes returns the routes, or the one that there is without any.
-func effectiveRoutes(routes []config.Route, upstream string) []config.Route {
+func effectiveRoutes(routes []config.Route, upstream string, preserveHost bool) []config.Route {
 	if len(routes) == 0 {
-		return []config.Route{{Host: "*", PathPrefix: "/", Upstream: upstream}}
+		return []config.Route{{Host: "*", PathPrefix: "/", Upstream: upstream, PreserveHost: preserveHost}}
+	}
+	routes = slices.Clone(routes)
+	for i := range routes {
+		routes[i].PreserveHost = routes[i].PreserveHost || preserveHost
 	}
 	return routes
+}
+
+// routeHost returns the name that a route is for, or the end of it, starting
+// with a full stop, for a wildcard. It is empty for any name.
+func routeHost(r config.Route) (name string, wildcard bool) {
+	if r.Host == "*" {
+		return "", false
+	}
+	name, wildcard = strings.CutPrefix(r.Host, "*")
+	return hostName(name), wildcard
 }
 
 func routeLabel(r config.Route) string { return cmp.Or(r.Host, "*") + r.PathPrefix }

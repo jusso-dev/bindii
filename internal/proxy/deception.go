@@ -186,23 +186,63 @@ func (d *DeceptionService) sweep(ctx context.Context) {
 	}
 }
 
-// probeAll probes every configured upstream. A decoy is clear only when
-// every upstream reported it clear; served on any upstream wins. What an
-// upstream has is noted in known.
-func probeAll(ctx context.Context, cfg *config.Config, decoys []*deception.Decoy, known *knownEndpoints, log *slog.Logger) (served map[string]string, clear map[string]bool, pending int) {
-	upstreams := []string{cfg.Upstream.URL}
-	for _, r := range cfg.Proxy.Routes {
-		upstreams = append(upstreams, r.Upstream)
+// site is what an upstream has under a name, or without one, under its own
+// address.
+type site struct {
+	upstream, host string
+	// asked is whether only visitors have named it, who may name anything.
+	asked bool
+}
+
+// sites returns where requests may go, and the routes to each. A route that
+// passes on the name that was asked for can lead to several. Those known are the
+// route's own, those in the settings, and those that visitors have asked for.
+func sites(cfg *config.Config, asked []string) (all []site, routes map[site][]config.Route) {
+	routes = map[site][]config.Route{}
+	known := len(cfg.TLS.ACME.Domains) + len(cfg.Allowlist.WebBotAuth.Authorities)
+	names := slices.Concat(cfg.TLS.ACME.Domains, cfg.Allowlist.WebBotAuth.Authorities, asked)
+	for i := range names {
+		names[i] = strings.ToLower(names[i])
 	}
+	for _, r := range effectiveRoutes(cfg.Proxy.Routes, cfg.Upstream.URL, cfg.Upstream.PreserveHost) {
+		to := []site{{upstream: r.Upstream}}
+		if name, wildcard := routeHost(r); r.PreserveHost && name != "" && !wildcard {
+			to[0].host = name
+		} else if r.PreserveHost {
+			for i, n := range names {
+				if !strings.HasPrefix(n, "*") && strings.HasSuffix(hostName(hostOnly(n)), name) && !slices.Contains(names[:min(i, known)], n) {
+					to = append(to, site{r.Upstream, n, i >= known})
+				}
+			}
+		}
+		for _, s := range to {
+			if routes[s] == nil {
+				all = append(all, s)
+			}
+			routes[s] = append(routes[s], r)
+		}
+	}
+	return all, routes
+}
+
+// probeAll probes every site that requests may go to (see sites). A decoy is
+// clear only when it is on all of them; served on any wins. What an upstream has
+// is noted in known. Of a site that only visitors have named, nothing counts but
+// a page: scanners ask for an address, and may be sent to the right name then,
+// whatever the path.
+func probeAll(ctx context.Context, cfg *config.Config, asked []string, decoys []*deception.Decoy, known *knownEndpoints, log *slog.Logger) (served map[string]string, clear map[string]bool, pending int) {
+	all, routes := sites(cfg, asked)
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	served = map[string]string{}
 	clear = map[string]bool{}
 	votes := map[string]int{}
-	for _, u := range upstreams {
-		res := deception.ProbeUpstream(ctx, u, decoys, nil, log)
+	for _, s := range all {
+		res := deception.ProbeUpstream(ctx, s.upstream, s.host, decoys, nil, log)
 		for k, v := range res.Served {
-			served[k] = v
+			if !s.asked || v != deception.ReasonCatchAll {
+				served[k] = v
+			}
 		}
 		for _, dc := range decoys {
 			path := deception.NormalisePath(dc.Path)
@@ -210,15 +250,17 @@ func probeAll(ctx context.Context, cfg *config.Config, decoys []*deception.Decoy
 				if res.Served[dc.Key()] != deception.ReasonServes(m, path) {
 					continue
 				}
-				for _, r := range effectiveRoutes(cfg.Proxy.Routes, cfg.Upstream.URL) {
-					if r.Upstream == u && prefixMatch(path, r.PathPrefix) {
+				for _, r := range routes[s] {
+					if prefixMatch(path, r.PathPrefix) {
 						known.add(routeLabel(r), m, path)
 					}
 				}
 			}
 		}
-		for k := range res.Clear {
-			votes[k]++
+		for _, dc := range decoys {
+			if k := dc.Key(); res.Clear[k] || s.asked {
+				votes[k]++
+			}
 		}
 	}
 	for _, dc := range decoys {
@@ -226,7 +268,7 @@ func probeAll(ctx context.Context, cfg *config.Config, decoys []*deception.Decoy
 		if _, s := served[k]; s {
 			continue
 		}
-		if votes[k] == len(upstreams) {
+		if votes[k] == len(all) {
 			clear[k] = true
 		} else {
 			pending++
@@ -281,14 +323,15 @@ func (d *DeceptionService) applyProbe(probe int, decoys []*deception.Decoy, serv
 	return true
 }
 
-// upstreamsOf identifies the upstreams probe results are for.
+// upstreamsOf identifies the sites probe results are for.
 func upstreamsOf(cfg *config.Config) string {
-	us := []string{cfg.Upstream.URL}
-	for _, r := range cfg.Proxy.Routes {
-		us = append(us, r.Upstream)
+	var us []string
+	all, _ := sites(cfg, nil)
+	for _, s := range all {
+		us = append(us, s.upstream+" "+s.host)
 	}
 	slices.Sort(us)
-	return strings.Join(slices.Compact(us), "\n")
+	return strings.Join(us, "\n")
 }
 
 // startProbe probes the current decoys in the background, retrying with
@@ -307,7 +350,7 @@ func (d *DeceptionService) startProbe(ctx context.Context, cfg *config.Config) {
 			d.probeMu.Lock()
 			decoys := d.decoyCfg
 			d.probeMu.Unlock()
-			served, clear, pending := probeAll(ctx, &cp, decoys, d.known, d.log)
+			served, clear, pending := probeAll(ctx, &cp, nil, decoys, d.known, d.log)
 			if !d.applyProbe(probe, decoys, served, clear) {
 				return
 			}

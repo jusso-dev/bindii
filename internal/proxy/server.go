@@ -215,6 +215,7 @@ func (s *Server) buildRouter(cfg *config.Config) (*Router, error) {
 	return NewRouter(RouterOptions{
 		Routes:                cfg.Proxy.Routes,
 		DefaultUpstream:       cfg.Upstream.URL,
+		PreserveHost:          cfg.Upstream.PreserveHost,
 		ResponseHeaderTimeout: min(cfg.Proxy.ResponseHeaderTimeout.D(), cfg.Upstream.Timeout.D()),
 		IdleConnTimeout:       cfg.Proxy.IdleConnTimeout.D(),
 		TrustedProxies:        trusted,

@@ -13,6 +13,7 @@ admin:
   socket_group: "bindii"           # members of the bindii group can use the CLI (sudo usermod -aG bindii <user>)
 upstream:
   url: "http://127.0.0.1:3000"     # the application Bindii protects
+  preserve_host: true              # it gets the name that the visitor asked for as Host, not its own address
 mode: shadow                       # observe only for at least 72 hours before enforcing
 logging:
   level: info

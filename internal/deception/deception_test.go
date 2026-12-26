@@ -446,7 +446,7 @@ func TestProbeUpstreamDisablesServedDecoys(t *testing.T) {
 	}))
 	defer up.Close()
 	ds := defaultDecoys()
-	res := ProbeUpstream(context.Background(), up.URL, ds, nil, nil)
+	res := ProbeUpstream(context.Background(), up.URL, "", ds, nil, nil)
 	m := NewMatcherExcluding(ds, res.Served)
 	for _, p := range []string{"/wp-login.php", "/mcp", "/.git/config"} {
 		if m.Match(p, "GET") != nil {
@@ -466,7 +466,7 @@ func TestProbeUpstreamDisablesServedDecoys(t *testing.T) {
 
 func TestProbeUnreachableUpstreamReported(t *testing.T) {
 	ds := defaultDecoys()
-	res := ProbeUpstream(context.Background(), "http://127.0.0.1:1", ds, nil, nil)
+	res := ProbeUpstream(context.Background(), "http://127.0.0.1:1", "", ds, nil, nil)
 	if res.Errors == 0 {
 		t.Fatal("unreachable upstream not reported")
 	}
@@ -572,7 +572,7 @@ func TestProbeCoversEveryVariant(t *testing.T) {
 	}))
 	defer up.Close()
 	ds := []*Decoy{{Path: "/.env", Match: MatchExact, Response: "dotenv"}}
-	res := ProbeUpstream(context.Background(), up.URL, ds, nil, nil)
+	res := ProbeUpstream(context.Background(), up.URL, "", ds, nil, nil)
 	if _, off := res.Served[ds[0].Key()]; !off {
 		t.Fatal("served variant not detected")
 	}
@@ -606,7 +606,7 @@ func TestProbeCatchAllAndServerErrors(t *testing.T) {
 	}))
 	defer catchAll.Close()
 	ds := defaultDecoys()
-	if res := ProbeUpstream(context.Background(), catchAll.URL, ds, nil, nil); len(res.Served) != len(ds) {
+	if res := ProbeUpstream(context.Background(), catchAll.URL, "", ds, nil, nil); len(res.Served) != len(ds) {
 		t.Fatalf("catch-all upstream: %+v", res)
 	}
 	flaky := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -617,7 +617,7 @@ func TestProbeCatchAllAndServerErrors(t *testing.T) {
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	defer flaky.Close()
-	res := ProbeUpstream(context.Background(), flaky.URL, []*Decoy{{Path: "/.env", Match: MatchExact, Response: "dotenv"}}, nil, nil)
+	res := ProbeUpstream(context.Background(), flaky.URL, "", []*Decoy{{Path: "/.env", Match: MatchExact, Response: "dotenv"}}, nil, nil)
 	if len(res.Served) != 0 || len(res.Clear) != 0 || res.Errors != 1 {
 		t.Fatalf("5xx must be inconclusive, not served: %+v", res)
 	}
@@ -655,7 +655,7 @@ func TestRouteAnswering501IsNotClear(t *testing.T) {
 	}))
 	defer up.Close()
 	d := &Decoy{Path: "/v1/chat/completions", Match: MatchExact, Response: "llm_fake", Methods: []string{"POST"}}
-	res := ProbeUpstream(context.Background(), up.URL, []*Decoy{d}, nil, nil)
+	res := ProbeUpstream(context.Background(), up.URL, "", []*Decoy{d}, nil, nil)
 	if res.Clear[d.Key()] {
 		t.Errorf("the decoy goes live on a route the application has: %+v", res)
 	}
@@ -673,7 +673,7 @@ func TestMethodTheUpstreamDoesNotKnowIsClear(t *testing.T) {
 	}))
 	defer up.Close()
 	d := &Decoy{Path: "/v1/chat/completions", Match: MatchExact, Response: "llm_fake", Methods: []string{"POST"}}
-	if res := ProbeUpstream(context.Background(), up.URL, []*Decoy{d}, nil, nil); !res.Clear[d.Key()] {
+	if res := ProbeUpstream(context.Background(), up.URL, "", []*Decoy{d}, nil, nil); !res.Clear[d.Key()] {
 		t.Errorf("still pending: %+v", res)
 	}
 }
@@ -729,7 +729,7 @@ func TestProbeFindsWhatIsBelowAPrefix(t *testing.T) {
 		}))
 		mcp := &Decoy{Path: "/mcp", Match: MatchPrefix, Response: "mcp_fake", Canary: true}
 		start := time.Now()
-		res := ProbeUpstream(context.Background(), up.URL, []*Decoy{mcp}, &http.Client{Timeout: 500 * time.Millisecond}, nil)
+		res := ProbeUpstream(context.Background(), up.URL, "", []*Decoy{mcp}, &http.Client{Timeout: 500 * time.Millisecond}, nil)
 		if _, found := res.Served[mcp.Key()]; found != (served != "") || res.Clear[mcp.Key()] != (served == "") {
 			t.Errorf("upstream with %q: served %v, clear %v", served, res.Served, res.Clear)
 		}
