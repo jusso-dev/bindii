@@ -265,6 +265,31 @@ func TestChallengeReturnsToTheSameAddress(t *testing.T) {
 	}
 }
 
+// A script on a page that is open gets the challenge for its data, too, and has
+// to be able to tell it from an answer of the application.
+func TestChallengeIsMarkedForScripts(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) }))
+	defer up.Close()
+	cfg := deceptionConfig(t, up.URL, config.ModeEnforce)
+	srv, _ := startServer(t, cfg)
+	addManual(t, srv.Deception().DecisionStore(), "203.0.113.90", "challenge", false)
+	addManual(t, srv.Deception().DecisionStore(), "203.0.113.91", "block", false)
+	for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPost} {
+		for ip, want := range map[string]string{"203.0.113.90": "required", "203.0.113.91": "", "203.0.113.92": ""} {
+			req, _ := http.NewRequest(method, "http://"+srv.Addrs()[0].String()+"/api/data", nil)
+			req.Header.Set("X-Forwarded-For", ip)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = resp.Body.Close()
+			if got := resp.Header.Get("Bindii-Challenge"); resp.StatusCode != http.StatusForbidden || got != want {
+				t.Errorf("%s from %s: %d, %q, want %q", method, ip, resp.StatusCode, got, want)
+			}
+		}
+	}
+}
+
 func TestChallengeThroughProxy(t *testing.T) {
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "real app") }))
 	defer up.Close()

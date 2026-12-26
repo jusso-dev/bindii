@@ -313,6 +313,7 @@ func challengeHeaders(h http.Header, allow string) {
 func (c *Challenger) ServeChallenge(w http.ResponseWriter, r *http.Request, cl identity.Client) {
 	s := c.settings.Load()
 	challengeHeaders(w.Header(), "script-src 'sha256-"+challengeScriptHash+"'; form-action 'self'; ")
+	w.Header().Set("Bindii-Challenge", "required") // for scripts, which do not get to see the page
 	w.WriteHeader(http.StatusForbidden)
 	ret := r.URL.RequestURI()
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
