@@ -385,8 +385,9 @@ func TestReloadAtomicRename(t *testing.T) {
 	ch, unsub := r.Subscribe()
 	defer unsub()
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go func() { _ = Watch(ctx, r) }()
+	done := make(chan struct{})
+	defer func() { cancel(); <-done }() // it reads DebounceInterval
+	go func() { defer close(done); _ = Watch(ctx, r) }()
 	time.Sleep(100 * time.Millisecond)
 
 	tmp := writeFile(t, dir, "bindii.yaml.tmp", "mode: enforce\n")
