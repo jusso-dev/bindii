@@ -109,6 +109,11 @@ check("decisions", cells("decisions"),
 const details = $("decisions").kids[1].kids[0].kids[0];
 check("command", details.kids[1].text, "bindii decisions delete --scope client --value '192.0.2.2|k1'");
 
+for (const [value, name] of [["192.0.2.3|embedded", "192.0.2.3, from other sites only"], ["2001:db8:1:2::/64|pictures", "2001:db8:1:2::/64, pictures only"], ["192.0.2.3|constructor", "192.0.2.3 with fingerprint constructor"]]) {
+  ctx.d = { scope: "client", value };
+  check(value, run("clientName(d)"), name);
+}
+
 // What is open, selected or the same stays as it is when the page refreshes.
 const first = $("decisions").kids[0];
 run('table("decisions", decisionRows(list, [2], "enforce", now))');

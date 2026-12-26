@@ -107,8 +107,8 @@ function clientName(d) {
     case "session": return "Session " + d.value;
     case "client": {
       const [ip, key] = String(d.value).split("|");
-      const part = { embedded: ", what pages of other sites have it send", pictures: ", pictures only" }[key];
-      return ip + (part || " with fingerprint " + key);
+      if (key === "embedded") return ip + ", from other sites only";
+      return key === "pictures" ? ip + ", pictures only" : ip + " with fingerprint " + key;
     }
   }
   return d.value;
