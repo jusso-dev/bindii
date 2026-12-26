@@ -63,6 +63,7 @@ type Event struct {
 	ByBindii           bool   // answered by Bindii (a decoy, tarpit or block), not the application
 	Credentials        bool   // carried a password: basic authentication, or a field for one
 	basic              uint64 // a hash of the user name and password of basic authentication
+	passwordField      bool
 
 	// Derived attributes used by detectors.
 	Encoding    EncodingFlags // encoding indicators seen in path, query and body
@@ -84,21 +85,95 @@ func (ev *Event) SetBasicAuth(user, password string) {
 	ev.basic = maphash.String(basicSeed, user+"\x00"+password)
 }
 
-// passwordFields are parts of the names that fields for a password or a code
-// have, in several languages.
-var passwordFields = []string{"passw", "passcode", "passphrase", "pwd", "mot_de_passe", "motdepasse", "kennwort", "contrase", "senha",
-	"wachtwoord", "haslo", "heslo", "parola", "salasana", "losenord", "lozinka", "\"pin", "pin=", "\"otp", "otp=", "\"totp", "totp="}
+// SetStatus completes the event with the response. What a 401 judges is the
+// credentials. With basic authentication, a client whose password has expired
+// sends the same ones again and again, whatever else it has to say, and is not
+// trying anything out.
+func (ev *Event) SetStatus(status int) {
+	ev.Status = status
+	if ev.basicRefused() {
+		ev.PayloadSig, ev.PayloadHash = ev.basic, ev.basic
+	}
+}
+
+func (ev *Event) basicRefused() bool {
+	return ev.Status == 401 && ev.basic != 0 && !ev.passwordField
+}
+
+// passwordFields are parts of the names that fields for a password have, in
+// several languages. codeFields are names of fields for a code, which are parts
+// of other words too.
+var (
+	passwordFields = []string{"passw", "passcode", "passphrase", "pwd", "mot_de_passe", "motdepasse", "kennwort", "contrase", "senha",
+		"wachtwoord", "haslo", "heslo", "parola", "salasana", "losenord", "lozinka"}
+	codeFields = []string{"pin", "otp"}
+)
 
 // maxSignInText is how much of a request is searched for such a field. Forms
 // to sign in are short.
 const maxSignInText = 4 << 10
 
+// hasPasswordField reports whether a query, a form, JSON, XML or GraphQL has a
+// field for a password or a code. The words alone may be in any text.
 func hasPasswordField(text string) bool {
 	if text == "" {
 		return false
 	}
 	text = strings.ToLower(text[:min(len(text), maxSignInText)])
-	return slices.ContainsFunc(passwordFields, func(name string) bool { return strings.Contains(text, name) })
+	has := func(names []string, code bool) bool {
+		for _, name := range names {
+			for from := 0; ; {
+				i := strings.Index(text[from:], name)
+				if i < 0 {
+					break
+				}
+				from += i + len(name)
+				if isFieldName(text, from-len(name), from, code) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return has(passwordFields, false) || has(codeFields, true)
+}
+
+// isFieldName reports whether text[from:to] is part of the name of a field. A
+// code has to be a word of the name: user_pin and totp, but not pinned.
+func isFieldName(text string, from, to int, code bool) bool {
+	const longest = 40 // on either side; a client could make this slow otherwise
+	start, end := from, to
+	for start > max(0, from-longest) && inName(text[start-1]) {
+		start--
+	}
+	for end < min(len(text), to+longest) && inName(text[end]) {
+		end++
+	}
+	if code {
+		before, after := strings.TrimSuffix(text[start:from], "t"), strings.TrimPrefix(text[to:end], "code")
+		if before != "" && isLetter(before[len(before)-1]) || after != "" && isLetter(after[0]) {
+			return false
+		}
+	}
+	if start > 0 && text[start-1] == '<' || strings.HasSuffix(text[:start], `name="`) { // XML, or a multipart form
+		return true
+	}
+	rest := text[end:min(len(text), end+16)]
+	for {
+		trimmed := strings.TrimLeft(rest, "\\\"'] ")
+		trimmed = strings.TrimPrefix(strings.TrimPrefix(trimmed, "%22"), "%5d")
+		if trimmed == rest {
+			break
+		}
+		rest = trimmed
+	}
+	return strings.HasPrefix(rest, ":") || strings.HasPrefix(rest, "=") || strings.HasPrefix(rest, "%3a")
+}
+
+func isLetter(c byte) bool { return 'a' <= c && c <= 'z' || c >= 0x80 }
+
+func inName(c byte) bool {
+	return isLetter(c) || '0' <= c && c <= '9' || c == '_' || c == '-' || c == '.'
 }
 
 // SetText fills the fields derived from the request's text: the escaped
@@ -111,12 +186,14 @@ func (ev *Event) SetText(rawPath, rawQuery string, body []byte) {
 	q := sampleQuery(rawQuery)
 	ev.QueryKeys = QueryKeys(q)
 	ev.PayloadSig, ev.PayloadHash = payload(ev.Path, pathParams(rawPath), q, body, ev.basic)
-	ev.Credentials = ev.Credentials || hasPasswordField(q) || hasPasswordField(string(body[:min(len(body), maxSignInText)]))
+	ev.passwordField = hasPasswordField(q) || hasPasswordField(string(body[:min(len(body), maxSignInText)]))
+	ev.Credentials = ev.basic != 0 || ev.passwordField
 	ev.Encoding = EncodingIndicators(ev.RawPath, q, body)
 	if len(q) < len(rawQuery) {
 		// The sample cuts parameters short; read the start in full too.
 		ev.Encoding |= EncodingIndicators("", rawQuery, nil)
 	}
+	ev.SetStatus(ev.Status)
 }
 
 // signIn matches the paths where a 401 judges what was sent, whatever that
@@ -126,9 +203,8 @@ var signIn = regexp.MustCompile(`(?i)(log-?[io]n|sign-?[io]n|auth|session|token|
 // Rejected reports that the application turned the request down for what it
 // asked, so that a client can learn from the answer. It cannot when its
 // session has expired (401, unless it sent a password or people sign in there),
-// when it was too
-// slow or too fast (408, 429), when a gateway answers because the
-// application is down (from 502), or when Bindii answered.
+// when it was too slow or too fast (408, 429), when a gateway answers because
+// the application is down (from 502), or when Bindii answered.
 func (ev *Event) Rejected() bool {
 	switch {
 	case ev.ByBindii || ev.Status < 400 || ev.Status >= 502 || ev.Status == 408 || ev.Status == 429:

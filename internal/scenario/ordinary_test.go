@@ -146,6 +146,16 @@ func TestPasswordGuessingMatches(t *testing.T) {
 			x.SetBasicAuth("backup", "expired")
 			x.SetText("/dav/calendar", "", nil)
 		}, false},
+		"new data with the same basic credentials": {func(x *scoring.Event, i int) {
+			x.SetBasicAuth("shipper", "expired")
+			x.SetText(fmt.Sprintf("/push/%c", 'a'+i%26), "", []byte(`{"line":"`+word(i)+" "+word(i*3+1)+`"}`))
+		}, false},
+		"notes that can be pinned": {func(x *scoring.Event, i int) {
+			x.SetText("/api/notes/12", "", []byte(`{"pinned":false,"text":"`+word(i)+" "+word(i*3+1)+`"}`))
+		}, false},
+		"notes about a password": {func(x *scoring.Event, i int) {
+			x.SetText("/api/notes/12", "", []byte(`{"text":"ask for the wifi password `+word(i)+" "+word(i*3+1)+`"}`))
+		}, false},
 		"a page without a session": {func(x *scoring.Event, i int) {
 			x.SetText("/graphql", "", []byte(fmt.Sprintf(`{"query":"{ part%c%c { id name } }"}`, 'a'+i%26, 'a'+i/26)))
 		}, false},

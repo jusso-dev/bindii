@@ -361,6 +361,9 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, fingerprint bo
 	}
 
 	rejected := ev.Rejected()
+	if n := w.recentN; n > 0 && ev.basicRefused() && w.recent[(n-1)%recentRing].sig == ev.PayloadSig {
+		rejected = false // the same credentials again
+	}
 	for _, b := range []*Bucket{w.bucket(w.short[:], now/int64(time.Second)), w.bucket(w.long[:], now/int64(time.Minute))} {
 		if b == nil {
 			continue
