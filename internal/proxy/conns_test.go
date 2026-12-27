@@ -307,7 +307,9 @@ func TestConnectionLimit(t *testing.T) {
 		{64 << 30, 256 * mb, 65536, 13107},  // the service of the packages on a big one
 		{256 * mb, 256 * mb, 0, 256},        // more state than there is room for
 		{0, 256 * mb, 1024, 204},            // or the descriptors are used up
-		{1 << 62, 256 * mb, 0, 1<<31 - 1},   //
+		{0, 256 * mb, 1<<64 - 1, 16384},     // no limit for descriptors, but the memory is unknown
+		{64 << 30, 256 * mb, 0, 16384},      // the descriptors are unknown
+		{1 << 62, 256 * mb, 1 << 62, 1<<31 - 1},
 	} {
 		if got := autoConnLimit(c.memory, c.state, c.files); got != c.want {
 			t.Errorf("%d bytes, %d of state, %d files: %d, want %d", c.memory, c.state, c.files, got, c.want)

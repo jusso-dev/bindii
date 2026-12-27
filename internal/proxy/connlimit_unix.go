@@ -8,8 +8,8 @@ import "golang.org/x/sys/unix"
 // the soft limit to the hard one when it starts.
 func fileLimit() uint64 {
 	var l unix.Rlimit
-	if unix.Getrlimit(unix.RLIMIT_NOFILE, &l) != nil || uint64(l.Cur) > 1<<30 { //nolint:unconvert // signed on some systems
-		return 0 // it may have none
+	if unix.Getrlimit(unix.RLIMIT_NOFILE, &l) != nil { // a sandbox may forbid to ask
+		return openFiles("/proc/self/limits")
 	}
 	return uint64(l.Cur) //nolint:unconvert // signed on some systems
 }

@@ -14,8 +14,8 @@ const (
 	// baseMemory is what Bindii takes up when nothing happens.
 	baseMemory = 64 << 20
 	minConns   = 256
-	// maxConnsUnknown applies where neither the memory nor the number of file
-	// descriptors is known.
+	// maxConnsUnknown is the most where the memory or the number of file
+	// descriptors is not known.
 	maxConnsUnknown = 16384
 )
 
@@ -42,8 +42,8 @@ func autoConnLimit(memory, state, files uint64) int {
 		}
 		n = min(n, left/3/connMemory)
 	}
-	if memory == 0 && files == 0 {
-		n = maxConnsUnknown
+	if memory == 0 || files == 0 {
+		n = min(n, maxConnsUnknown) // or one might be used up long before the other
 	}
 	n = max(n, minConns)
 	if files > 0 {
