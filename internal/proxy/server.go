@@ -134,8 +134,8 @@ func NewServerWith(prov config.Provider, engine *Engine, log *slog.Logger, o Ser
 		Trusted:       identity.NewTrustSet(trusted),
 		DebugCapture:  cfg.Identity.DebugCapture,
 	}
-	s.conns = newConnTable(connLimit(cfg.Server.MaxConnections), func(a netip.Addr) bool {
-		return !a.IsGlobalUnicast() || a.IsPrivate() || s.Capture.Trusted.Contains(a)
+	s.conns = newConnTable(connLimit(cfg.Server.MaxConnections, cfg.State.MaxMemoryMB), func(a netip.Addr) bool {
+		return !a.IsGlobalUnicast() || a.IsPrivate() || sharedSpace.Contains(a) || s.Capture.Trusted.Contains(a)
 	}, s.log)
 	r, err := s.buildRouter(cfg)
 	if err != nil {
@@ -316,6 +316,9 @@ func (s *Server) Handler() http.Handler {
 		s.engine.serve(w, r, s.router.Load())
 	}), bodyIdle, bodyRate)
 }
+
+// sharedSpace is for carrier-grade NAT, and used by overlay networks and clouds.
+var sharedSpace = netip.MustParsePrefix("100.64.0.0/10")
 
 // watchedKey is where the context of a request has its connection.
 type watchedKey struct{}

@@ -47,7 +47,7 @@ func (c *crowd) send(at time.Duration, ip, target, body string, status int) {
 	rc.Client = identity.Client{IP: a, Prefix: identity.DefaultPrefix(a), CorrelationKey: "firefox", UserAgent: "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0"}
 	rc.bodyRead, rc.bodyPrefix, rc.maxBody, rc.FromApp = true, []byte(body), 64<<10, true
 	ev := buildEvent(rc, func(*RequestContext) string { return "" }, func(identity.Client) bool { return false })
-	rc.resp = ResponseMeta{Status: status, Type: "application/json", Duration: 60 * time.Millisecond}
+	rc.resp = ResponseMeta{Status: status, Type: "application/json", Duration: 60 * time.Millisecond, answered: 60 * time.Millisecond}
 	rc.resp.Broken, rc.resp.Worked = c.broken.note(rc, status, rc.ReceivedAt)
 	rc.completeEvent(ev)
 	for _, m := range c.engine.Process(ev, 0) {

@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -322,18 +323,27 @@ func (c *Challenger) ServeChallenge(w http.ResponseWriter, r *http.Request, cl i
 	s := c.settings.Load()
 	challengeHeaders(w.Header(), "script-src 'sha256-"+challengeScriptHash+"'; form-action 'self'; ")
 	w.Header().Set("Bindii-Challenge", "required") // for scripts, which do not get to see the page
-	w.WriteHeader(http.StatusForbidden)
 	ret := r.URL.RequestURI()
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		ret = "/"
 	}
 	if r.Method == http.MethodHead {
+		w.WriteHeader(http.StatusForbidden)
 		return
 	}
-	_ = challengeTmpl.Execute(w, map[string]any{
+	writePage(w, challengeTmpl, map[string]any{
 		"Nonce": c.nonce(cl, s.difficulty), "Difficulty": s.difficulty, "Return": safeReturn(ret), "Action": challengePath,
 		"Script": template.JS(challengeScript),
 	})
+}
+
+// writePage writes a page of Bindii's own, with its length.
+func writePage(w http.ResponseWriter, t *template.Template, data any) {
+	var b bytes.Buffer
+	_ = t.Execute(&b, data)
+	w.Header().Set("Content-Length", strconv.Itoa(b.Len()))
+	w.WriteHeader(http.StatusForbidden)
+	_, _ = w.Write(b.Bytes())
 }
 
 // HandleSolution verifies a posted solution and sets the pass cookie.
@@ -352,8 +362,7 @@ func (c *Challenger) HandleSolution(w http.ResponseWriter, r *http.Request, cl i
 		// A link and no redirect: a browser that never passes would go round
 		// and round.
 		challengeHeaders(w.Header(), "")
-		w.WriteHeader(http.StatusForbidden)
-		_ = challengeFailedTmpl.Execute(w, safeReturn(r.PostForm.Get("return")))
+		writePage(w, challengeFailedTmpl, safeReturn(r.PostForm.Get("return")))
 		return
 	}
 	http.SetCookie(w, c.passCookie(cl, secure))

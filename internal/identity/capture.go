@@ -141,7 +141,8 @@ func ConnContext(ctx context.Context, c net.Conn) context.Context {
 }
 
 // Inner returns the connection that the listener beneath the capturing ones
-// has accepted.
+// has accepted. If it has a method SetPeer, that is called with the address that
+// a proxy in front has given (PROXY protocol).
 func Inner(c net.Conn) net.Conn {
 	switch t := c.(type) {
 	case *plainConn:
@@ -321,6 +322,9 @@ func (c *recordConn) readProxy() error {
 	}
 	if src.IsValid() {
 		c.ci.setPeer(plainAddr(src), SourceProxyProtocol)
+		if p, ok := c.Conn.(interface{ SetPeer(netip.Addr) }); ok {
+			p.SetPeer(plainAddr(src))
+		}
 	}
 	return nil
 }

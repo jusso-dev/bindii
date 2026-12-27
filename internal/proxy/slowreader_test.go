@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -11,7 +12,9 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/jusso-dev/bindii/internal/config"
@@ -19,7 +22,7 @@ import (
 
 // quickReaders are slowReaders that do not take minutes.
 func quickReaders() *slowReaders {
-	return &slowReaders{often: 50 * time.Millisecond, few: 3, many: 100, long: 3 * time.Second, short: 200 * time.Millisecond}
+	return &slowReaders{often: 50 * time.Millisecond, few: 3, many: 100, turns: 100, long: 3 * time.Second, short: 200 * time.Millisecond}
 }
 
 // readersServer starts a server with quick limits in front of an application
@@ -265,7 +268,7 @@ func TestPicturesOverASlowLineArrive(t *testing.T) {
 	cfg.Deception.Enabled = false
 	srv, _ := startServerWith(t, cfg, func(s *Server) {
 		s.engine.readers = quickReaders()
-		s.engine.readers.long = 20 * time.Second
+		s.engine.readers.long, s.engine.readers.short = 20*time.Second, time.Second
 		s.conns.exempt = func(netip.Addr) bool { return false }
 	})
 	tr := &http.Transport{ForceAttemptHTTP2: true, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, // #nosec G402 -- test
@@ -312,7 +315,7 @@ func TestPicturesOverASlowLineArrive(t *testing.T) {
 // One client that lets thousands of responses wait does not take the long wait
 // from others.
 func TestOneClientDoesNotShortenTheWaitOfOthers(t *testing.T) {
-	s := &slowReaders{few: 3, many: 10, long: time.Hour, short: time.Minute}
+	s := &slowReaders{few: 3, many: 10, turns: 2000, long: time.Hour, short: time.Minute}
 	for range 1000 {
 		s.tooLong("192.0.2.1", true, false, time.Second)
 	}
@@ -340,5 +343,153 @@ func TestOneClientDoesNotShortenTheWaitOfOthers(t *testing.T) {
 	}
 	if s.total != 0 || len(s.of) != 0 {
 		t.Errorf("%d of %d clients are left", s.total, len(s.of))
+	}
+}
+
+// Over HTTP/2, a client sees the status of a response that it does not take.
+// What it did is on record all the same, and soon, whoever has answered.
+func TestRequestsWithRefusedResponsesAreRecorded(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, "not here")
+	}))
+	defer up.Close()
+	cfg := identityConfig(t, up.URL)
+	cfg.Inspection.Budget = config.Duration(50 * time.Millisecond)
+	srv, rec := startServer(t, cfg)
+	embedded := NewEngine(Settings{Budget: time.Second}, quietLog())
+	rec2 := &clientRecorder{}
+	embedded.AddObserver(rec2)
+	app := httptest.NewUnstartedServer(embedded.Handler(up.Config.Handler))
+	app.EnableHTTP2 = true
+	app.StartTLS()
+	t.Cleanup(func() { app.CloseClientConnections(); app.Close() })
+	for name, c := range map[string]struct {
+		addr, path string
+		rec        *clientRecorder
+	}{
+		"the application":   {srv.Addrs()[1].String(), "/nothing", rec},
+		"a decoy":           {srv.Addrs()[1].String(), "/.env", rec},
+		"in an application": {app.Listener.Addr().String(), "/nothing", rec2},
+	} {
+		h := dialH2Raw(t, c.addr) // opens no window
+		before := c.rec.count()
+		const n = 30
+		for range n {
+			h.request(t, c.path)
+		}
+		start := time.Now()
+		waitFor(t, func() bool { return c.rec.count()-before == n })
+		if d := time.Since(start); d > 3*time.Second {
+			t.Errorf("%s: only after %s", name, d)
+		}
+		_ = h.c.Close()
+		time.Sleep(200 * time.Millisecond)
+		if got := c.rec.count() - before; got != n {
+			t.Errorf("%s: %d records of %d requests", name, got, n)
+		}
+	}
+}
+
+// Nor can answers of Bindii itself be left lying about.
+func TestRefusedOwnAnswersEnd(t *testing.T) {
+	srv, _, secure := readersServer(t)
+	c := dialH2Raw(t, secure)
+	defer func() { _ = c.c.Close() }()
+	const n = 40
+	for range n {
+		c.request(t, challengePath)
+	}
+	ended := 0
+	_ = c.c.SetReadDeadline(time.Now().Add(8 * time.Second))
+	for ended < n {
+		f, err := c.fr.ReadFrame()
+		if err != nil {
+			t.Fatalf("%d of %d ended: %v", ended, n, err)
+		}
+		if f.Header().Type.String() == "RST_STREAM" {
+			ended++
+		}
+	}
+	if n := srv.engine.readers.count(); n != 0 {
+		t.Errorf("%d still count", n)
+	}
+}
+
+// A connection that is stuck sends nothing, however long it has tried.
+func TestStuckConnectionIsNotSending(t *testing.T) {
+	w := testTable(10).add(&fakeConn{from: "198.51.100.7:1"}, quickReaders())
+	w.pending.since.Store(ticks())
+	if !w.sending(time.Minute) {
+		t.Error("a write has just begun")
+	}
+	w.pending.since.Store(ticks() - int64(4*time.Minute))
+	if w.sending(time.Minute) {
+		t.Error("a write that has waited for four minutes counts")
+	}
+	w.sent.Store(ticks() - int64(time.Second))
+	if !w.sending(time.Minute) {
+		t.Error("something was sent a second ago")
+	}
+}
+
+// Without its length, a decoy differs from a file over HTTP/2.
+func TestOwnPagesHaveALength(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) }))
+	defer up.Close()
+	cfg := identityConfig(t, up.URL)
+	srv, _ := startServer(t, cfg)
+	client := &http.Client{Transport: &http.Transport{ForceAttemptHTTP2: true, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}} // #nosec G402 -- test
+	defer client.CloseIdleConnections()
+	for _, p := range []string{"/.env", challengePath} {
+		waitFor(t, func() bool {
+			resp, err := client.Get("https://" + srv.Addrs()[1].String() + p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			return resp.ProtoMajor == 2 && len(b) > 0 && resp.ContentLength == int64(len(b))
+		})
+	}
+}
+
+// What a client only announces takes up nothing.
+func TestReadUpTo(t *testing.T) {
+	for _, c := range []struct{ sent, limit, want, most int }{
+		{0, 64 << 10, 0, 4 << 10}, {5, 64 << 10, 5, 4 << 10}, {5000, 64 << 10, 5000, 16 << 10}, {100 << 10, 64 << 10, 64 << 10, 64 << 10}, {10, 3, 3, 3}, {1 << 20, 1 << 20, 1 << 20, 1 << 20},
+	} {
+		b, err := readUpTo(iotest.OneByteReader(bytes.NewReader(make([]byte, c.sent))), int64(c.limit))
+		if len(b) != c.want || cap(b) > c.most || (err != nil) != (c.sent < c.limit) {
+			t.Errorf("%d of at most %d: %d bytes in %d, %v", c.sent, c.limit, len(b), cap(b), err)
+		}
+	}
+}
+
+// A scan is held as soon as any other if it takes no bodies, or takes them late.
+func TestScansThatTakeNoBodiesAreHeld(t *testing.T) {
+	var reached atomic.Int64
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		reached.Add(1)
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, "not found\n")
+	}))
+	defer up.Close()
+	cfg := scoringConfig(t, up.URL, config.ModeEnforce)
+	cfg.TLS = identityConfig(t, up.URL).TLS
+	cfg.Deception.Enabled = false
+	cfg.Scenarios.Dirs, cfg.Scenarios.FeedDirs = nil, nil
+	srv, _ := startServer(t, cfg)
+	h := dialH2Raw(t, srv.Addrs()[1].String()) // opens no window
+	defer func() { _ = h.c.Close() }()
+	go func() { _, _ = io.Copy(io.Discard, h.c) }()
+	const asked = 200
+	for i := range asked {
+		h.request(t, fmt.Sprintf("/%s-%d", strings.Repeat(string(rune('a'+i%26)), 3+i%5), i*7919%1000))
+		time.Sleep(20 * time.Millisecond)
+	}
+	// Thirty paths are enough, and it takes a second until each is on record.
+	if n := reached.Load(); n > 130 {
+		t.Errorf("%d of %d requests reached the application", n, asked)
 	}
 }

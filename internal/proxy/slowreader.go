@@ -4,8 +4,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/jusso-dev/bindii/internal/identity"
 )
 
 // slowReaders ends what is sent to clients that do not read it. Nothing else
@@ -22,6 +20,7 @@ type slowReaders struct {
 	// few is how many of a client may wait for long, and the rest for short, as
 	// all do when there are more than many.
 	few, many   int
+	turns       int // how many of a client may wait for their turn
 	long, short time.Duration
 
 	mu sync.Mutex
@@ -33,7 +32,7 @@ type slowReaders struct {
 }
 
 func newSlowReaders() *slowReaders {
-	return &slowReaders{often: 15 * time.Second, few: 20, many: 1000, long: 10 * time.Minute, short: time.Minute}
+	return &slowReaders{often: 15 * time.Second, few: 20, many: 1000, turns: 250, long: 10 * time.Minute, short: time.Minute}
 }
 
 // tooLong counts a write of a client that waits, if it is seen for the first
@@ -52,7 +51,7 @@ func (s *slowReaders) tooLong(client string, first, patient bool, waited time.Du
 		}
 	}
 	limit := s.long
-	if !patient && (s.of[client] > s.few || s.total > s.many) {
+	if patient = patient && s.of[client] <= s.turns; !patient && (s.of[client] > s.few || s.total > s.many) {
 		limit = s.short
 	}
 	if waited < limit {
@@ -95,21 +94,30 @@ func ticks() int64 { return int64(time.Since(began)) + 1 }
 // pendingWrite watches the writes of one connection or response, of which there
 // is one at a time.
 type pendingWrite struct {
-	s      *slowReaders
-	client string
-	cut    func() // has the write fail, and those after it
+	// note, if set, is called once if a write has waited for noteAfter. Until it
+	// returns, the write does not.
+	note func()
+
+	s   *slowReaders  // nil if nothing is ended
+	who func() string // the client
+	cut func()        // has the write fail, and those after it
 	// patient reports that it is not for the client that the write waits, or
 	// not for one client.
 	patient func() bool
 
-	since atomic.Int64 // when the one under way began, in ticks, or 0
-	armed atomic.Bool  // the timer runs
+	since  atomic.Int64 // when the one under way began, in ticks, or 0
+	armed  atomic.Bool  // the timer runs, or there is nothing left to do
+	noting atomic.Bool
 
-	mu      sync.Mutex
-	timer   *time.Timer
-	counted bool
-	done    bool
+	mu     sync.Mutex
+	timer  *time.Timer
+	client string // that it counts for, if it does
+	done   bool
 }
+
+// noteAfter is how long a client may not read before what it has asked for is
+// noted all the same. It has seen the status by then.
+const noteAfter = time.Second
 
 func (p *pendingWrite) begin() {
 	p.since.Store(ticks())
@@ -118,7 +126,24 @@ func (p *pendingWrite) begin() {
 	}
 }
 
-func (p *pendingWrite) end() { p.since.Store(0) }
+func (p *pendingWrite) end() {
+	p.since.Store(0)
+	if p.noting.Load() { // either this sees it, or look sees that the write is over
+		p.mu.Lock()
+		defer p.mu.Unlock()
+	}
+}
+
+// period is how long to wait before the next look.
+func (p *pendingWrite) period() time.Duration {
+	switch {
+	case p.s == nil:
+		return noteAfter
+	case p.note != nil:
+		return min(noteAfter, p.s.often)
+	}
+	return p.s.often
+}
 
 func (p *pendingWrite) arm() {
 	p.mu.Lock()
@@ -127,13 +152,13 @@ func (p *pendingWrite) arm() {
 		return
 	}
 	if p.timer == nil {
-		p.timer = time.AfterFunc(p.s.often, p.look)
+		p.timer = time.AfterFunc(p.period(), p.look)
 	} else {
-		p.timer.Reset(p.s.often)
+		p.timer.Reset(p.period())
 	}
 }
 
-// look sees whether the write that is under way has waited for too long.
+// look sees for how long the write that is under way has waited.
 func (p *pendingWrite) look() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -142,7 +167,18 @@ func (p *pendingWrite) look() {
 	}
 	since := p.since.Load()
 	waited := time.Duration(ticks() - since)
-	if since == 0 || waited < p.s.often {
+	if p.note != nil && since != 0 && waited >= p.period() {
+		p.noting.Store(true)
+		if p.since.Load() == since {
+			p.note()
+			p.note = nil
+		}
+		p.noting.Store(false)
+	}
+	if p.s == nil && p.note == nil {
+		return
+	}
+	if since == 0 || p.s == nil || waited < p.s.often {
 		p.uncount()
 		if since == 0 {
 			p.armed.Store(false)
@@ -151,23 +187,26 @@ func (p *pendingWrite) look() {
 			}
 			p.armed.Store(true) // one has begun just now, and saw the timer running
 		}
-		p.timer.Reset(p.s.often)
+		p.timer.Reset(p.period())
 		return
 	}
-	if p.s.tooLong(p.client, !p.counted, p.patient(), waited) {
-		p.counted = false
+	first := p.client == ""
+	if first {
+		p.client = p.who()
+	}
+	if p.s.tooLong(p.client, first, p.patient(), waited) {
+		p.client = ""
 		p.cut()
 		p.finish()
 		return
 	}
-	p.counted = true
-	p.timer.Reset(p.s.often)
+	p.timer.Reset(p.period())
 }
 
 func (p *pendingWrite) uncount() {
-	if p.counted {
-		p.counted = false
+	if p.client != "" {
 		p.s.over(p.client)
+		p.client = ""
 	}
 }
 
@@ -179,7 +218,7 @@ func (p *pendingWrite) finish() {
 	}
 }
 
-// stop ends the watch. When it returns, cut is not called any more.
+// stop ends the watch. When it returns, nothing is called any more.
 func (p *pendingWrite) stop() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -188,30 +227,42 @@ func (p *pendingWrite) stop() {
 	}
 }
 
-// response returns the watch on a response over HTTP/2, where a client can
-// refuse one and read others. In HTTP/1 the connection has one.
+// noted reports whether note has been called. It is not from now on.
+func (p *pendingWrite) noted() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.note == nil {
+		return true
+	}
+	p.note = nil
+	return false
+}
+
+// response has the watch on a response end it if the client does not read it.
+// That is for HTTP/2, where a client can refuse one and read others. In HTTP/1
+// the connection has a watch.
 //
 // The responses on a connection share what the line to the client can carry. So
 // long as something is being sent there, one that waits may just not have had its
 // turn: it takes minutes to load a page with many pictures over a slow line.
-func (s *slowReaders) response(rw *respWriter, client identity.Client, conn *watchedConn) *pendingWrite {
-	return &pendingWrite{
-		s: s,
-		// Apart from its connections, which must not end because many
-		// responses wait on one.
-		client:  "HTTP/2 " + identity.HostName(client.IP),
-		patient: func() bool { return conn != nil && conn.sending(s.short) },
-		cut: func() {
-			rw.cut.Store(true)
-			cutOff(rw.w)
-		},
+func (s *slowReaders) response(rw *respWriter, client func() string, conn *watchedConn) {
+	p := &rw.pending
+	p.s = s
+	// Apart from its connections, which must not end because many responses wait
+	// on one.
+	p.who = func() string { return "HTTP/2 " + client() }
+	p.patient = func() bool { return conn != nil && conn.sending(s.short) }
+	p.cut = func() {
+		rw.cut.Store(true)
+		cutOff(rw.w)
 	}
 }
 
-// last is called when the handler of a response is about to return. The server
-// would send the rest of it afterwards, a few kilobytes, which nobody watches.
+// last is called when the handler of a response is about to return. Over HTTP/2
+// the server would send the rest of it afterwards, a few kilobytes, which nobody
+// watches.
 func (p *pendingWrite) last(rw *respWriter) {
-	if rw.bytes > 0 {
+	if p.s != nil && rw.bytes > 0 {
 		_ = rw.FlushError()
 	}
 	p.stop()

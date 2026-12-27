@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"sync/atomic"
+	"time"
 )
 
 // respWriter observes status and size while passing everything through. It
@@ -18,7 +19,11 @@ type respWriter struct {
 	status      int
 	bytes       int64
 	wroteHeader bool
-	hijacked    bool
+	// began is when the response did, by the clock now: the client knows the
+	// status since.
+	began    time.Time
+	now      func() time.Time
+	hijacked bool
 	// client, if set, ends when the client is gone for good, and unseen
 	// reports that it was when the response began.
 	client context.Context
@@ -35,8 +40,8 @@ type respWriter struct {
 	rc      *RequestContext
 	stream  *stream
 	cut     atomic.Bool // the stream was ended
-	// pending, if set, watches whether the client reads the response.
-	pending *pendingWrite
+	// pending watches whether the client reads the response.
+	pending pendingWrite
 }
 
 var errCut = errors.New("the response was cut off")
@@ -58,6 +63,9 @@ func (rw *respWriter) begin(status int) {
 		rw.w.Header().Set("Connection", "close")
 	}
 	rw.wroteHeader = true
+	if rw.now != nil {
+		rw.began = rw.now()
+	}
 	if rw.status == 0 {
 		rw.status = status
 	}
@@ -102,11 +110,9 @@ func (rw *respWriter) Write(b []byte) (int, error) {
 	if rw.cut.Load() {
 		return 0, errCut
 	}
-	if rw.pending != nil {
-		rw.pending.begin()
-		defer rw.pending.end()
-	}
+	rw.pending.begin()
 	n, err := rw.w.Write(b)
+	rw.pending.end()
 	rw.bytes += int64(n)
 	return n, err
 }
@@ -124,10 +130,8 @@ func (rw *respWriter) FlushError() error {
 	if rw.cut.Load() {
 		return errCut
 	}
-	if rw.pending != nil {
-		rw.pending.begin()
-		defer rw.pending.end()
-	}
+	rw.pending.begin()
+	defer rw.pending.end()
 	return http.NewResponseController(rw.w).Flush()
 }
 
@@ -147,7 +151,7 @@ func (rw *respWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 
 // ReadFrom implements io.ReaderFrom so sendfile and splice still apply.
 func (rw *respWriter) ReadFrom(src io.Reader) (int64, error) {
-	if rw.pending != nil {
+	if rw.pending.s != nil {
 		return io.Copy(writerOnly{rw}, src)
 	}
 	if !rw.wroteHeader {

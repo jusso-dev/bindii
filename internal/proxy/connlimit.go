@@ -6,9 +6,12 @@ import (
 )
 
 const (
-	// connMemory is what a connection takes up, with TLS and what the garbage
-	// collector has not got round to.
+	// connMemory is what a connection takes up at most, with a request over it
+	// and what the garbage collector has not got round to. A request with a body
+	// counts twice (see connTable.request).
 	connMemory = 64 << 10
+	// baseMemory is what Bindii takes up when nothing happens.
+	baseMemory = 64 << 20
 	minConns   = 256
 	// maxConnsUnknown applies where neither the memory nor the number of file
 	// descriptors is known.
@@ -16,24 +19,30 @@ const (
 )
 
 // connLimit returns how many connections to keep open: as many as are
-// configured, or as a quarter of the memory and of the file descriptors is
-// enough for. Requests under way may be twice as many, and need a second
-// descriptor for the application.
-func connLimit(configured int) int {
+// configured, or as there is memory and descriptors for. There may be twice as
+// many for a while (see connTable), so that takes two thirds of the memory that
+// the state leaves, and four fifths of the descriptors: a request needs one for
+// the application as well.
+func connLimit(configured, stateMB int) int {
 	if configured > 0 {
 		return configured
 	}
-	return autoConnLimit(memoryLimit(), fileLimit())
+	return autoConnLimit(memoryLimit(), uint64(stateMB)<<20, fileLimit()) // #nosec G115 -- validated
 }
 
-// autoConnLimit takes the limits in bytes and descriptors, or 0 if unknown.
-func autoConnLimit(memory, files uint64) int {
+// autoConnLimit takes the memory and that of the state in bytes, and the number
+// of descriptors. What is 0 is unknown.
+func autoConnLimit(memory, state, files uint64) int {
 	n := uint64(math.MaxInt32)
 	if memory > 0 {
-		n = min(n, memory/4/connMemory)
+		left := memory / 8
+		if used := state + baseMemory; memory > used {
+			left = max(left, memory-used)
+		}
+		n = min(n, left/3/connMemory)
 	}
 	if files > 0 {
-		n = min(n, files/4)
+		n = min(n, files/5)
 	}
 	if memory == 0 && files == 0 {
 		n = maxConnsUnknown
@@ -48,4 +57,19 @@ func memoryLimit() uint64 {
 		n = uint64(l) // GOMEMLIMIT
 	}
 	return n
+}
+
+// CollectBefore has the garbage collector work harder before the memory of the
+// container or service is used up. Otherwise it waits until there is twice as
+// much as was in use the last time, which may be more than there is, and the
+// system ends the process. It returns the limit set, or 0 if there is none, or
+// GOMEMLIMIT says another.
+func CollectBefore() int64 {
+	n := containerMemory()
+	if n == 0 || n > math.MaxInt64 || debug.SetMemoryLimit(-1) != math.MaxInt64 {
+		return 0
+	}
+	l := int64(n / 10 * 9)
+	debug.SetMemoryLimit(l)
+	return l
 }

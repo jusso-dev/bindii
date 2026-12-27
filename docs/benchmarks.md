@@ -295,7 +295,7 @@ The closed-loop run reached 40.8k rps through Bindii, against 124k rps direct to
 | Feed with 1M indicators as decisions (`TestFeedScaleMemoryAndLookup`, `BINDII_MEMTEST_INDICATORS=1000000`) | Heap +545 MB (572 bytes per indicator), loaded in 0.76 s, 99 ns lookup |
 | Tarpit at maximum connections (`TestTarpitAtMaxConnectionsMemoryAndLatency`) | 200 held connections, buffers within the 1 MB cap, ordinary requests unaffected |
 
-The scoring state store is bounded by `state.max_memory_mb` (half of it goes to behavioural windows). The decision store is bounded separately by `decision_api.max_decisions` (200,000 by default, about 110 MB at the measured 557 to 572 bytes per decision). Plan RSS as `state.max_memory_mb` plus the decision store at that size, plus a base overhead for the binary, scenarios, decoys and buffers. Idle RSS with the default configuration measured 48 MB; allow about 60 MB. A deployment loading a 1M-indicator feed must raise `decision_api.max_decisions` and plan about 550 MB for it.
+The scoring state store is bounded by `state.max_memory_mb` (half of it goes to behavioural windows). The decision store is bounded separately by `decision_api.max_decisions` (200,000 by default, about 110 MB at the measured 557 to 572 bytes per decision). In a container or service with a memory limit, Bindii tells the garbage collector to work harder from 90% of it, unless `GOMEMLIMIT` is set. Plan RSS as `state.max_memory_mb` plus the decision store at that size, plus a base overhead for the binary, scenarios, decoys and buffers. Idle RSS with the default configuration measured 48 MB; allow about 60 MB. A deployment loading a 1M-indicator feed must raise `decision_api.max_decisions` and plan about 550 MB for it.
 
 ### Soak
 

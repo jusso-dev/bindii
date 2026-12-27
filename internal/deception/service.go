@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -228,10 +229,16 @@ func (s *Service) ServeDecoy(w http.ResponseWriter, r *http.Request, d *Decoy, k
 	for k, v := range h {
 		w.Header()[k] = v
 	}
-	w.WriteHeader(status)
 	// Request-derived values in templates are sanitised (printable ASCII
 	// without markup or quote characters) before rendering.
-	_, _ = w.Write(body) // #nosec G705 -- template output with sanitised inputs
+	writeWhole(w, status, body)
+}
+
+// writeWhole writes a response with its length, as any server does for a file.
+func writeWhole(w http.ResponseWriter, status int, body []byte) {
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	w.WriteHeader(status)
+	_, _ = w.Write(body) // #nosec G705 -- see the callers
 }
 
 // maxSeals is how many values of one request are checked for being a canary
@@ -299,8 +306,7 @@ func (s *Service) WriteGeneric(ctx context.Context, w http.ResponseWriter) {
 	}
 	h.Set("Content-Type", "text/plain; charset=utf-8")
 	h.Set("Cache-Control", "no-store")
-	w.WriteHeader(http.StatusForbidden)
-	_, _ = w.Write([]byte("Forbidden\n"))
+	writeWhole(w, http.StatusForbidden, []byte("Forbidden\n"))
 }
 
 // Jitter sleeps for a random duration in the configured range.
@@ -321,8 +327,7 @@ func (s *Service) Jitter(ctx context.Context) {
 
 func writePlain404(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.WriteHeader(http.StatusNotFound)
-	_, _ = w.Write([]byte("<!DOCTYPE html>\n<html><head><title>404 Not Found</title></head>\n<body><h1>Not Found</h1><p>The requested URL was not found on this server.</p></body></html>\n"))
+	writeWhole(w, http.StatusNotFound, []byte("<!DOCTYPE html>\n<html><head><title>404 Not Found</title></head>\n<body><h1>Not Found</h1><p>The requested URL was not found on this server.</p></body></html>\n"))
 }
 
 func randomFiller() string {

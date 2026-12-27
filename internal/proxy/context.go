@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -78,6 +77,9 @@ type ResponseMeta struct {
 	Status   int
 	Bytes    int64
 	Duration time.Duration
+	// answered is how long it took until the response began. The client has
+	// learned what there was to learn then, and takes the rest when it likes.
+	answered time.Duration
 	Type     string // the Content-Type field
 	Location string // the field of that name, where a redirect leads
 	// Broken reports a server error for which the request is not to blame (see
@@ -198,9 +200,7 @@ func (rc *RequestContext) InspectBody() ([]byte, error) {
 	if r.ContentLength >= 0 && r.ContentLength < limit {
 		limit = r.ContentLength
 	}
-	var buf bytes.Buffer
-	buf.Grow(int(min(limit, 64<<10)))
-	_, err := io.CopyN(&buf, r.Body, limit)
+	prefix, err := readUpTo(r.Body, limit)
 	if err != nil && !errors.Is(err, io.EOF) {
 		rc.bodyErr = fmt.Errorf("%w: %w", ErrClientBody, err)
 	}
@@ -211,10 +211,27 @@ func (rc *RequestContext) InspectBody() ([]byte, error) {
 		rc.bodyPrefix = nil
 		return nil, rc.bodyErr
 	}
-	rc.bodyPrefix = buf.Bytes()
+	rc.bodyPrefix = prefix
 	rc.body = newBodySource(rc.bodyPrefix, r.Body)
 	r.Body = rc.body.current
 	return rc.bodyPrefix, rc.bodyErr
+}
+
+// readUpTo reads limit bytes, or up to the end. The buffer grows with what has
+// arrived: a client may announce much and send nothing.
+func readUpTo(r io.Reader, limit int64) ([]byte, error) {
+	b := make([]byte, 0, min(limit, 4<<10))
+	for int64(len(b)) < limit {
+		if len(b) == cap(b) {
+			b = append(make([]byte, 0, min(limit, 4*int64(cap(b)))), b...)
+		}
+		n, err := r.Read(b[len(b):cap(b)])
+		b = b[:len(b)+n]
+		if err != nil {
+			return b, err
+		}
+	}
+	return b, nil
 }
 
 // ErrClientBody marks failures reading the client's request body. They

@@ -66,6 +66,9 @@ func runServe(ctx context.Context, g *globalOptions, info BuildInfo) error {
 	}
 	defer func() { _ = closer.Close() }()
 	slog.SetDefault(logger)
+	if l := proxy.CollectBefore(); l > 0 {
+		logger.Info("memory limit of the container or service found", "component", "lifecycle", "collect_garbage_before_mb", l>>20)
+	}
 	// Failed trace exports: by default each one is logged, as information.
 	limit := logging.NewErrorLimiter(time.Minute)
 	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(err error) {

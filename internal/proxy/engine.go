@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -398,8 +399,17 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request, next http.Handler
 	}
 	r = r.WithContext(context.WithValue(logging.WithRequestID(r.Context(), rc.RequestID), rcKey{}, rc.holder))
 	rc.Request = r
+	// The writer is allocated per request, not pooled, because frameworks
+	// (and handlers) may keep a reference to it after serve returns.
+	rw := &respWriter{w: w, http10: !r.ProtoAtLeast(1, 1), now: e.now}
+	if e.readers != nil && r.ProtoMajor == 2 {
+		conn, _ := r.Context().Value(watchedKey{}).(*watchedConn)
+		name := identity.HostName(rc.Client.IP)
+		e.readers.response(rw, func() string { return name }, conn)
+	}
 	ch := e.challenge.Load()
-	if ch != nil && (*ch).Intercept(w, r, rc) {
+	if ch != nil && (*ch).Intercept(rw, r, rc) {
+		rw.pending.last(rw)
 		return
 	}
 
@@ -412,9 +422,6 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request, next http.Handler
 	e.inspect(r.Context(), s, rc)
 	r = rc.Request // a stage may have replaced the body
 
-	// The writer is allocated per request, not pooled, because frameworks
-	// (and handlers) may keep a reference to it after serve returns.
-	rw := &respWriter{w: w, http10: !r.ProtoAtLeast(1, 1)}
 	rw.body, _ = body.(*timedBody)
 	rc.timed = rw.body
 	if leavesForGood(r, rc.Client) {
@@ -422,26 +429,13 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request, next http.Handler
 	}
 	rc.writer = rw
 	rw.streams, rw.rc = &e.streams, rc
-	if e.readers != nil && r.ProtoMajor == 2 {
-		conn, _ := r.Context().Value(watchedKey{}).(*watchedConn)
-		rw.pending = e.readers.response(rw, rc.Client, conn)
-	}
 
 	// Observers see every request, also when the handler panics: the reverse
 	// proxy does when a client goes away during the response, and a client
-	// could otherwise probe without leaving a trace.
+	// could otherwise probe without leaving a trace. Nor has one to take the
+	// response: they see the request once it has not for a while.
 	completed := false
-	defer func() {
-		if rw.stream != nil {
-			e.streams.leave(rw.stream)
-		}
-		if rw.pending != nil {
-			rw.pending.last(rw)
-		}
-		rc.writer = nil
-		if rc.body != nil {
-			rc.body.finish()
-		}
+	record := func() {
 		status := rw.finalStatus()
 		if !completed && !rw.wroteHeader && !rw.hijacked {
 			status = http.StatusInternalServerError
@@ -450,6 +444,10 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request, next http.Handler
 			status = 0
 		}
 		rc.resp = ResponseMeta{Status: status, Bytes: rw.bytes, Duration: e.now().Sub(start), Type: rw.Header().Get("Content-Type"), Location: rw.Header().Get("Location")}
+		rc.resp.answered = rc.resp.Duration
+		if !rw.began.IsZero() {
+			rc.resp.answered = rw.began.Sub(start)
+		}
 		if rc.FromApp {
 			rc.useKeptBody()
 			rc.resp.Broken, rc.resp.Worked = e.broken.note(rc, status, start)
@@ -463,6 +461,21 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request, next http.Handler
 		for _, o := range *e.observers.Load() {
 			e.observe(o, rc)
 		}
+	}
+	rw.pending.note = record
+	defer func() {
+		if rw.stream != nil {
+			e.streams.leave(rw.stream)
+		}
+		noted := rw.pending.noted()
+		rc.writer = nil
+		if rc.body != nil {
+			rc.body.finish()
+		}
+		if !noted {
+			record()
+		}
+		rw.pending.last(rw)
 	}()
 
 	switch {
@@ -739,6 +752,8 @@ func writeGeneric(w http.ResponseWriter, status int) {
 	h.Set("Content-Type", "text/plain; charset=utf-8")
 	h.Set("Cache-Control", "no-store")
 	h.Set("X-Content-Type-Options", "nosniff")
+	body := http.StatusText(status) + "\n"
+	h.Set("Content-Length", strconv.Itoa(len(body)))
 	w.WriteHeader(status)
-	_, _ = w.Write([]byte(http.StatusText(status) + "\n"))
+	_, _ = io.WriteString(w, body)
 }

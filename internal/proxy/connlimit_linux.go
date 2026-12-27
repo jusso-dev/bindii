@@ -12,7 +12,7 @@ import (
 // systemMemory returns the limit of the container or service, or the memory of
 // the machine if that is less.
 func systemMemory() uint64 {
-	n := cgroupMemory("/sys/fs/cgroup", "/proc/self/cgroup")
+	n := containerMemory()
 	var i unix.Sysinfo_t
 	if unix.Sysinfo(&i) == nil {
 		if total := uint64(i.Totalram) * uint64(i.Unit); total > 0 && (n == 0 || total < n) { //nolint:unconvert // 32 bits on some systems
@@ -21,6 +21,9 @@ func systemMemory() uint64 {
 	}
 	return n
 }
+
+// containerMemory returns the limit of the container or service, if it has one.
+func containerMemory() uint64 { return cgroupMemory("/sys/fs/cgroup", "/proc/self/cgroup") }
 
 // cgroupMemory returns the lowest memory limit of the control groups that the
 // process is in, or 0 if there is none. In a container its own is at the root.

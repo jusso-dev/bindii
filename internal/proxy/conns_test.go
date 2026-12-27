@@ -1,8 +1,10 @@
 package proxy
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -185,7 +187,7 @@ func TestIdleConnectionsMakeRoom(t *testing.T) {
 			cfg := identityConfig(t, up.URL)
 			cfg.Deception.Enabled = false
 			cfg.Server.MaxConnections = 64
-			srv, _ := startServer(t, cfg)
+			srv, _ := startServerWith(t, cfg, func(s *Server) { s.conns.exempt = func(netip.Addr) bool { return false } })
 			addr, scheme := srv.Addrs()[0].String(), "http://"
 			if secure {
 				addr, scheme = srv.Addrs()[1].String(), "https://"
@@ -220,7 +222,7 @@ func TestIdleConnectionsMakeRoom(t *testing.T) {
 					t.Fatalf("connection %d: %v", i, err)
 				}
 				if i == 60 {
-					time.Sleep(waits + 100*time.Millisecond)
+					time.Sleep(waitsLess + 100*time.Millisecond)
 				}
 			}
 			waitFor(t, func() bool { return srv.conns.load.Load() <= 64 })
@@ -287,22 +289,103 @@ func TestConnectionsAreForgotten(t *testing.T) {
 func TestConnectionLimit(t *testing.T) {
 	const mb = 1 << 20
 	for _, c := range []struct {
-		memory, files uint64
-		want          int
+		memory, state, files uint64
+		want                 int
 	}{
-		{0, 0, 16384},
-		{512 * mb, 1 << 20, 2048}, // the Helm chart and the Compose example
-		{64 << 30, 65536, 16384},  // the service of the packages on a big machine
-		{0, 1024, 256},            //
-		{64 * mb, 0, 256},         // never less than that
-		{1 << 62, 0, 1<<31 - 1},   //
-		{0, 1 << 30, 1 << 28},     //
+		{0, 256 * mb, 0, 16384},
+		{512 * mb, 256 * mb, 1 << 20, 1024}, // the Helm chart
+		{512 * mb, 128 * mb, 1 << 20, 1706}, // the Compose example
+		{1024 * mb, 256 * mb, 65536, 3754},  // a small machine
+		{64 << 30, 256 * mb, 65536, 13107},  // the service of the packages on a big one
+		{256 * mb, 256 * mb, 0, 256},        // more state than there is room for
+		{0, 256 * mb, 1024, 256},            // never less than that
+		{1 << 62, 256 * mb, 0, 1<<31 - 1},   //
 	} {
-		if got := autoConnLimit(c.memory, c.files); got != c.want {
-			t.Errorf("%d bytes, %d files: %d, want %d", c.memory, c.files, got, c.want)
+		if got := autoConnLimit(c.memory, c.state, c.files); got != c.want {
+			t.Errorf("%d bytes, %d of state, %d files: %d, want %d", c.memory, c.state, c.files, got, c.want)
 		}
 	}
-	if connLimit(1000) != 1000 || connLimit(0) < minConns {
-		t.Errorf("configured %d, automatic %d", connLimit(1000), connLimit(0))
+	if connLimit(1000, 256) != 1000 || connLimit(0, 256) < minConns {
+		t.Errorf("configured %d, automatic %d", connLimit(1000, 256), connLimit(0, 256))
+	}
+}
+
+// If the requests under way are too many by themselves, closing the connections
+// of others helps nobody: a request may be on its way over each of them.
+func TestOthersKeepTheirConnections(t *testing.T) {
+	tb := testTable(100)
+	busy := have(tb, 110, "198.51.100.7", 0)
+	visitors := []*fakeConn{}
+	for i := range 40 {
+		visitors = append(visitors, have(tb, 1, fmt.Sprintf("192.0.2.%d", i+1), 30*time.Second)...)
+	}
+	pool := have(tb, 20, "10.0.0.1", 5*time.Second) // of a load balancer
+	time.Sleep(3 * lookAgain)
+	if n := gone(visitors) + gone(pool) + gone(busy); n != 0 {
+		t.Fatalf("%d closed for nothing", n)
+	}
+	// Beyond twice the limit, it is his turn first.
+	more := have(tb, 60, "198.51.100.7", 0)
+	waitFor(t, func() bool { return gone(busy)+gone(more) > 0 })
+	if n := gone(pool); n != 0 {
+		t.Errorf("%d of the load balancer's closed, which a request may be on its way over", n)
+	}
+}
+
+// Somebody with a slow line needs more than a second to send the first request,
+// and somebody who fills in a form is about to send it.
+func TestFewConnectionsMayWait(t *testing.T) {
+	tb := testTable(100)
+	slow := []*fakeConn{}
+	for i := range 101 {
+		slow = append(slow, have(tb, 1, fmt.Sprintf("192.0.2.%d", i+1), 5*time.Second)...)
+	}
+	time.Sleep(2 * lookAgain)
+	if n := gone(slow); n != 0 {
+		t.Errorf("%d closed after five seconds", n)
+	}
+	old := have(tb, 1, "192.0.2.200", waits+time.Second)
+	waitFor(t, func() bool { return gone(old) == 1 })
+}
+
+// Behind a load balancer with the PROXY protocol, a connection counts for who is
+// behind it.
+func TestConnectionsWithTheProxyProtocol(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok") }))
+	defer up.Close()
+	cfg := identityConfig(t, up.URL)
+	cfg.TLS.Enabled, cfg.Deception.Enabled = false, false
+	cfg.Server.TrustedProxies, cfg.Server.ProxyProtocol = []string{"127.0.0.1"}, true
+	cfg.Server.MaxConnections = 64
+	srv, _ := startServer(t, cfg)
+	open := func(from string) net.Conn {
+		c, err := net.Dial("tcp", srv.Addrs()[0].String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+		_, _ = fmt.Fprintf(c, "PROXY TCP4 %s 127.0.0.1 40000 80\r\nGET / HTTP/1.1\r\nHost: x\r\nUser-Agent: t\r\n\r\n", from)
+		_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+		resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return c
+	}
+	var others []net.Conn
+	for i := range 10 {
+		others = append(others, open(fmt.Sprintf("192.0.2.%d", i+1)))
+	}
+	for range 60 {
+		open("198.51.100.7")
+	}
+	waitFor(t, func() bool { return srv.conns.load.Load() <= 64 })
+	for i, c := range others {
+		_ = c.SetReadDeadline(time.Now().Add(10 * time.Millisecond))
+		var ne net.Error
+		if _, err := c.Read(make([]byte, 1)); !errors.As(err, &ne) || !ne.Timeout() {
+			t.Errorf("visitor %d has lost the only connection: %v", i, err)
+		}
 	}
 }

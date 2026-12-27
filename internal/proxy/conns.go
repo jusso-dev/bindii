@@ -20,10 +20,11 @@ import (
 // happens on it, and a single client can open tens of thousands.
 //
 // Beyond the limit, those go that only wait for a request, which browsers and
-// load balancers are prepared for. Whoever has most of them loses them first,
-// so others hardly notice. Requests under way are ended at twice the limit at
-// the earliest, and only those of a client on the internet that has a big part
-// of all.
+// load balancers are prepared for. Whoever has most of them loses them first.
+// Those of others go only if that helps: if the requests under way are too many
+// by themselves, nothing is won by it. Such requests are ended at twice the
+// limit at the earliest, and only those of a client on the internet that has a
+// big part of all.
 type connTable struct {
 	limit  int
 	exempt func(netip.Addr) bool // proxies in front, which have the connections of many
@@ -42,9 +43,14 @@ type connTable struct {
 
 const (
 	// waits is how long a connection has to have waited for a request to be
-	// closed for it.
-	waits = time.Second
-	// lookAgain is how often to look while there are too many.
+	// closed for it. A new request may be on its way over one that has waited
+	// for less, or the first one over a slow line. Where a client has more
+	// than aFew connections, or there are far too many in all, it is less.
+	waits     = 10 * time.Second
+	waitsLess = time.Second
+	aFew      = 8 // a browser has six at most
+	// lookAgain is how often to look while there are too many, unless it takes
+	// more than a twentieth of the time.
 	lookAgain = 100 * time.Millisecond
 )
 
@@ -55,14 +61,30 @@ func newConnTable(limit int, exempt func(netip.Addr) bool, log *slog.Logger) *co
 // watchedConn is the connection of a client, beneath TLS and all else.
 type watchedConn struct {
 	net.Conn
-	addr    netip.Addr
-	client  string
+	from    atomic.Pointer[peer]
 	table   *connTable
 	pending pendingWrite
 	idle    atomic.Int64 // since when there is no request, in ticks, or 0 while there is one
 	sent    atomic.Int64 // when the client last took a part of a response, in ticks
 	more    atomic.Int64 // what its requests under way count
 }
+
+// peer is who a connection comes from.
+type peer struct {
+	addr netip.Addr
+	name string // of the client, see identity.HostName
+}
+
+// SetPeer is called when a proxy in front has said whose connection it is
+// (PROXY protocol).
+func (c *watchedConn) SetPeer(a netip.Addr) {
+	a = a.Unmap()
+	c.from.Store(&peer{a, identity.HostName(a)})
+}
+
+func (c *watchedConn) client() string { return c.from.Load().name }
+
+func (c *watchedConn) exempt() bool { return c.table.exempt(c.from.Load().addr) }
 
 // Write watches that the client reads.
 func (c *watchedConn) Write(b []byte) (int, error) {
@@ -78,11 +100,12 @@ func (c *watchedConn) Write(b []byte) (int, error) {
 // aPart is more than HTTP/2 sends to keep a connection going.
 const aPart = 1 << 10
 
-// sending reports whether a part of a response is on its way to the client, or
-// has been within a time.
+// sending reports whether the client has taken a part of a response within a
+// time, or one is on its way. That may last longer: the system takes more only
+// when a good part of what it has is through.
 func (c *watchedConn) sending(within time.Duration) bool {
-	sent := c.sent.Load()
-	return c.pending.since.Load() != 0 || sent != 0 && time.Duration(ticks()-sent) < within
+	since := func(t int64, within time.Duration) bool { return t != 0 && time.Duration(ticks()-t) < within }
+	return since(c.sent.Load(), within) || since(c.pending.since.Load(), 3*within)
 }
 
 // Close closes the connection.
@@ -123,13 +146,15 @@ func (l watchedListener) Accept() (net.Conn, error) {
 }
 
 func (t *connTable) add(c net.Conn, readers *slowReaders) *watchedConn {
-	w := &watchedConn{Conn: c, table: t, client: c.RemoteAddr().String()}
-	if ap, err := netip.ParseAddrPort(w.client); err == nil {
-		w.addr = ap.Addr().Unmap()
-		w.client = identity.HostName(w.addr)
+	w := &watchedConn{Conn: c, table: t}
+	from := c.RemoteAddr().String()
+	if ap, err := netip.ParseAddrPort(from); err == nil {
+		w.SetPeer(ap.Addr())
+	} else {
+		w.from.Store(&peer{name: from})
 	}
 	// A proxy in front has the connections of many, and limits of its own.
-	w.pending.s, w.pending.client, w.pending.cut, w.pending.patient = readers, w.client, w.reset, func() bool { return t.exempt(w.addr) }
+	w.pending.s, w.pending.who, w.pending.cut, w.pending.patient = readers, w.client, w.reset, w.exempt
 	w.idle.Store(ticks())
 	t.mu.Lock()
 	t.open[w] = struct{}{}
@@ -198,9 +223,10 @@ func (t *connTable) grown(n int64) {
 // not: those that are busy or new now may wait for a request soon.
 func (t *connTable) look() {
 	for t.load.Load() > int64(t.limit) && t.looking.CompareAndSwap(false, true) {
+		start := time.Now()
 		t.relieve()
 		if t.load.Load() > int64(t.limit) {
-			time.AfterFunc(lookAgain, func() {
+			time.AfterFunc(max(lookAgain, 20*time.Since(start)), func() {
 				t.looking.Store(false)
 				t.look()
 			})
@@ -213,79 +239,99 @@ func (t *connTable) look() {
 // relieve closes connections.
 func (t *connTable) relieve() {
 	t.mu.Lock()
-	all := make([]*watchedConn, 0, len(t.open))
+	open := make([]*watchedConn, 0, len(t.open))
 	for w := range t.open {
-		all = append(all, w)
+		open = append(open, w)
 	}
 	t.mu.Unlock()
-	total, of := 0, map[string]int{}
-	weight := func(w *watchedConn) int { return 1 + int(w.more.Load()) }
-	for _, w := range all {
-		n := weight(w)
-		total += n
-		of[w.client] += n
+	type conn struct {
+		*watchedConn
+		client string
+		exempt bool
+		had    int // what the client had
+		since  int64
 	}
-	most, n := "", 0
-	for c, m := range of {
-		if m > n {
-			most, n = c, m
+	total, of := 0, map[string]int{}
+	all := make([]conn, len(open))
+	for i, w := range open {
+		c := conn{watchedConn: w, client: w.client(), exempt: w.exempt(), since: w.idle.Load()}
+		n := 1 + int(w.more.Load())
+		total += n
+		of[c.client] += n
+		all[i] = c
+	}
+	before, closed, most := total, 0, ""
+	for c, n := range of {
+		if n > of[most] {
+			most = c
 		}
 	}
-	open, closed := total, 0
-	end := func(w *watchedConn, how func()) {
-		m := weight(w)
-		total -= m
-		of[w.client] -= m
+	mostOf := of[most]
+	end := func(c conn, how func()) {
+		n := 1 + int(c.more.Load())
+		total -= n
+		of[c.client] -= n
 		closed++
-		t.remove(w) // the server takes a moment to notice
+		t.remove(c.watchedConn) // the server takes a moment to notice
 		how()
 	}
+	// big is a client on the internet that has a big part of all.
+	big := func(c conn) bool { return !c.exempt && of[c.client] > t.limit/4 }
+	farTooMany := total > 2*t.limit
 
-	type idle struct {
-		*watchedConn
-		had   int // connections of the client
-		since int64
-	}
-	var waiting []idle
-	before := ticks() - int64(waits)
-	for _, w := range all {
-		if s := w.idle.Load(); s != 0 && s < before {
-			waiting = append(waiting, idle{w, of[w.client], s})
+	var idle []conn
+	now, enough := ticks(), t.limit*9/10
+	for _, c := range all {
+		least := waits
+		switch {
+		case c.exempt:
+		case farTooMany && big(c):
+			least = 0
+		case farTooMany || of[c.client] > aFew:
+			least = waitsLess
+		}
+		if c.had = of[c.client]; c.since != 0 && time.Duration(now-c.since) >= least {
+			idle = append(idle, c)
 		}
 	}
-	slices.SortFunc(waiting, func(a, b idle) int {
+	slices.SortFunc(idle, func(a, b conn) int {
 		return cmp.Or(cmp.Compare(b.had, a.had), cmp.Compare(a.since, b.since))
 	})
-	for _, w := range waiting {
-		if total <= t.limit*9/10 {
-			break
-		}
-		if w.idle.Load() == w.since { // no request has come meanwhile
-			end(w.watchedConn, func() { _ = w.Close() })
-		}
-	}
-
-	if total > 2*t.limit {
-		busy := []*watchedConn{}
-		for _, w := range all {
-			if w.idle.Load() == 0 && of[w.client] > t.limit/4 && !t.exempt(w.addr) {
-				busy = append(busy, w)
+	// drop closes those of some clients until there are few enough, and keeps the
+	// rest for later.
+	drop := func(whose func(conn) bool, enough int) {
+		rest := idle[:0:0]
+		for _, c := range idle {
+			switch {
+			case total <= enough || !whose(c):
+				rest = append(rest, c)
+			case c.idle.Load() == c.since: // no request has come meanwhile
+				end(c, func() { _ = c.Close() })
 			}
 		}
-		slices.SortFunc(busy, func(a, b *watchedConn) int {
+		idle = rest
+	}
+	everybody := func(conn) bool { return true }
+
+	switch {
+	case farTooMany:
+		enough = t.limit * 9 / 5
+		drop(big, enough)
+		busy := slices.DeleteFunc(slices.Clone(all), func(c conn) bool { return c.idle.Load() != 0 || !big(c) })
+		slices.SortFunc(busy, func(a, b conn) int {
 			return cmp.Or(cmp.Compare(of[b.client], of[a.client]), cmp.Compare(b.more.Load(), a.more.Load()))
 		})
-		for _, w := range busy {
-			if total <= t.limit*9/5 {
-				break
-			}
-			if of[w.client] > t.limit/4 {
-				end(w, w.reset)
+		for _, c := range busy {
+			if total > enough && big(c) {
+				end(c, c.reset)
 			}
 		}
+		drop(everybody, enough)
+	case total-len(idle) <= t.limit: // or it would not help
+		drop(everybody, enough)
 	}
 	t.closed.Add(uint64(closed)) // #nosec G115 -- a count
-	if (closed > 0 || total > 2*t.limit) && t.quiet.Allow("connections") {
-		t.log.Warn("too many open connections", "open", open, "limit", t.limit, "closed", closed, "most_from", most, "of_these", n)
+	if (closed > 0 || farTooMany) && t.quiet.Allow("connections") {
+		t.log.Warn("too many open connections", "open", before, "limit", t.limit, "closed", closed, "most_from", most, "of_these", mostOf)
 	}
 }
