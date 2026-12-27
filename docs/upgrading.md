@@ -26,6 +26,7 @@ Nothing has to be converted. The new version reads the state directory of v0.1.0
 - **Five more scenarios.** `credential-guessing` answers sixty different wrong passwords from one address in ten minutes with a challenge, and `credential-batch` three requests that each try several. `object-enumeration`, `api-key-guessing` and `credential-retry` only log, because ordinary programs do the same: set `action: challenge` if yours do not ([Scenarios](scenarios.md)).
 - **A fingerprint is not a person.** A decision for what a fingerprint did holds it at the addresses that took part (scope `client`). Others who have the same browser are asked to pass a challenge at most, and are left alone if they are known to visit. Where many people sign in, those who mistype their password are not taken for one client who guesses, whether they have the same browser or the same address. `scenarios.overrides.<name>.decision.others: tarpit` brings back the old behaviour.
 - **Forms that are checked while somebody fills them in**, after each field or each few letters, no longer look like an attacker who tries things out ([Scenarios](scenarios.md#expressions), `evt.PayloadSimilar`).
+- **The branches of a company**, all with the same browser, are not taken for one attacker who rotates addresses because of a few wrong forms, unknown codes, old links, or pages that are not for everybody ([Scenarios](scenarios.md), `agentic-proxy-rotation`).
 - **An IPv6 host is one client** with all addresses of its /64, for scenarios, scores and the canary. A decision is for the /64 (scope `cidr`) once the host has used more than one address of it.
 - **What other sites make a browser send** does not hold the visitor any more, nor does a picture that somebody has put on a page of your site ([Decisions](decisions.md)).
 - **Open WebSockets and event streams end** when their client is blocked or sent to the tarpit.
@@ -47,7 +48,7 @@ If you raised thresholds or switched scenarios off because of false positives, i
 | `scenarios.overrides.<name>.decision.others` | See above |
 | `observability.decisions_log.max_size_mb`, `logging.max_size_mb` | Limits a log file. Set it if you write to one, because attackers decide how fast it grows ([Observability](observability.md#siem-decision-logs)) |
 
-Your own scenarios can use `burst`, `cleared_by`, `spread` and `decision.others`, and new fields such as `evt.Rejected`, `evt.PayloadSimilar`, `evt.OftenRejected`, `evt.OftenAccepted`, `evt.Outage` and `evt.Guess` ([Scenarios](scenarios.md)). A scenario that counts errors with `evt.Status >= 400` works as before; with `evt.Rejected` it leaves alone what says nothing about the client.
+Your own scenarios can use `burst`, `cleared_by`, `spread` and `decision.others`, and new fields such as `evt.Rejected`, `evt.PayloadSimilar`, `evt.OftenRejected`, `evt.OftenAccepted`, `evt.MostlyAccepted`, `evt.Outage` and `evt.Guess` ([Scenarios](scenarios.md)). A scenario that counts errors with `evt.Status >= 400` works as before; with `evt.Rejected` it leaves alone what says nothing about the client.
 
 ### For programs that read Bindii's data
 

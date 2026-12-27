@@ -91,8 +91,9 @@ func TestActorsGenerateTraffic(t *testing.T) {
 		planned[a.ID] = len(a.IPs)
 	}
 	rec := &Recorder{}
-	env := &Env{Target: srv.URL, Client: srv.Client(), Recorder: rec, Timeout: time.Second, Speed: 0.02}
-	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	env := &Env{Target: srv.URL, Client: srv.Client(), Recorder: rec, Timeout: time.Second, Speed: 0.01}
+	// A branch waits for up to 100 seconds first, which is one here.
+	ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
 	defer cancel()
 	var wg sync.WaitGroup
 	for _, a := range acts {

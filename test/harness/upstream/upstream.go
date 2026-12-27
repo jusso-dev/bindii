@@ -225,9 +225,15 @@ func (a *App) checkOrder(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"complete": true})
 }
 
-// code looks up an item by its code. Those that end in x are not known.
+// code looks up an item by its code. Those that end in x are not known, and those
+// that end in z are for others.
 func (a *App) code(w http.ResponseWriter, r *http.Request) {
-	if code := r.PathValue("code"); !strings.HasSuffix(code, "x") {
+	code := r.PathValue("code")
+	if strings.HasSuffix(code, "z") {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "belongs to another region"})
+		return
+	}
+	if !strings.HasSuffix(code, "x") {
 		writeJSON(w, http.StatusOK, map[string]string{"code": code})
 		return
 	}

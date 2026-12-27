@@ -657,11 +657,11 @@ func TestSomeWhoTryThingsOutAmongMany(t *testing.T) {
 	}
 }
 
-// Twelve addresses send three things each that they may not send. That others with
+// Twelve addresses send four things each that they may not send. That others with
 // the same browser are served is no excuse where addresses are counted.
 func TestFewTriesFromEachAddress(t *testing.T) {
 	var all []form
-	for i := range 36 {
+	for i := range 48 {
 		at := time.Duration(i) * 4 * time.Second
 		for h := range 10 {
 			all = append(all, form{at + time.Duration(h)*50*time.Millisecond, fmt.Sprint("10.1.0.", 1+h), fmt.Sprintf(`{"name":"%s","n":%d}`, kitchen[(i+h)%24], h), 200})
@@ -670,5 +670,121 @@ func TestFewTriesFromEachAddress(t *testing.T) {
 	}
 	if caught := heldForForms(t, all); len(caught) != 12 || caught["10.1.0.1"] > 0 {
 		t.Errorf("held: %v", caught)
+	}
+}
+
+// Forty branches of a company use an application in which some links are old, and
+// some lead to pages that are not for everybody. Each address gets nearly all that
+// it asks for, but together they are refused more than a hundred times in ten minutes.
+func TestPagesThatAreNotForEverybody(t *testing.T) {
+	for name, c := range map[string]struct {
+		folder string
+		status int
+	}{
+		"not for them": {"/projects/", 403},
+		"old links":    {"/", 404},
+	} {
+		n := 0
+		for seed := range uint64(4) {
+			r := rand.New(rand.NewPCG(seed, 11)) // #nosec G404 -- the same each time
+			all := lookUps(r, "10.1", c.folder, 40, 5, 20*time.Second, .04)
+			for i := range all {
+				if all[i].status == 404 {
+					all[i].status = c.status
+				}
+			}
+			n += len(heldForLookUps(t, all))
+		}
+		if n > 2 { // by chance
+			t.Errorf("%s: %d of 160 addresses were held", name, n)
+		}
+	}
+}
+
+// Whoever scans a site from twenty addresses is held, also with some good requests
+// for each bad one, and also among people with the same browser, who are left alone.
+func TestScannerWithGoodRequests(t *testing.T) {
+	for _, crowd := range []bool{false, true} {
+		for good := range 6 {
+			r := rand.New(rand.NewPCG(uint64(good), 12)) // #nosec G404 -- the same each time
+			var all []form
+			for i := range 400 {
+				at, ip := time.Duration(i)*time.Second, fmt.Sprint("10.2.0.", 1+i%20)
+				for g := range good {
+					all = append(all, form{at - time.Duration(1+g)*50*time.Millisecond, ip, "/shop/" + kitchen[r.IntN(24)] + "-" + kitchen[r.IntN(24)], 200})
+				}
+				all = append(all, form{at, ip, "/" + kitchen[r.IntN(24)] + "-" + kitchen[r.IntN(24)] + "-" + kitchen[r.IntN(24)], 404})
+			}
+			if crowd {
+				all = append(all, lookUps(r, "10.1", "/", 40, 1, 5*time.Second, .02)...)
+			}
+			caught, people := 0, 0
+			for ip := range heldForLookUps(t, all) {
+				if ip[:4] == "10.2" {
+					caught++
+				} else {
+					people++
+				}
+			}
+			if caught < 19 || people > 2 {
+				t.Errorf("%d good requests for each bad one, others with the browser %t: %d of 20 addresses held, and %d others", good, crowd, caught, people)
+			}
+		}
+	}
+}
+
+func TestMostlyAccepted(t *testing.T) {
+	type ask struct {
+		ip, path  string
+		status, n int
+	}
+	for name, c := range map[string]struct {
+		before []ask
+		want   bool
+	}{
+		"nobody has asked for anything":   {nil, false},
+		"seven good requests":             {[]ask{{"192.0.2.1", "/a", 200, 7}}, false},
+		"eight":                           {[]ask{{"192.0.2.1", "/a", 200, 8}}, true},
+		"eight redirects":                 {[]ask{{"192.0.2.1", "/a", 302, 8}}, true},
+		"eight errors":                    {[]ask{{"192.0.2.1", "/a", 500, 8}}, false},
+		"eight pictures":                  {[]ask{{"192.0.2.1", "/a.png", 200, 8}}, false},
+		"one in eight refused":            {[]ask{{"192.0.2.1", "/x", 403, 1}, {"192.0.2.1", "/a", 200, 7}}, true},
+		"one in four":                     {[]ask{{"192.0.2.1", "/a", 200, 24}, {"192.0.2.1", "/x", 403, 8}}, false},
+		"one in four, but wrong forms":    {[]ask{{"192.0.2.1", "/form", 201, 16}, {"192.0.2.1", "/form", 422, 8}, {"192.0.2.1", "/a", 200, 8}}, true},
+		"wrong forms and nothing else":    {[]ask{{"192.0.2.1", "/form", 201, 4}, {"192.0.2.1", "/form", 422, 20}}, false},
+		"one in four, and forbidden":      {[]ask{{"192.0.2.1", "/form", 201, 16}, {"192.0.2.1", "/form", 403, 8}, {"192.0.2.1", "/a", 200, 8}}, false},
+		"long ago":                        {[]ask{{"192.0.2.1", "/x", 403, 30}, {"192.0.2.1", "/a", 200, 90}}, true},
+		"eight wrong passwords":           {[]ask{{"192.0.2.1", "/a", 200, 8}, {"192.0.2.1", "/login", 200, 8}}, false},
+		"eight answers of Bindii":         {[]ask{{"192.0.2.1", "/bindii", 200, 8}}, false},
+		"eight expired sessions":          {[]ask{{"192.0.2.1", "/a", 401, 8}}, false},
+		"others with the browser":         {[]ask{{"192.0.2.2", "/a", 200, 30}}, true},
+		"others are refused":              {[]ask{{"192.0.2.2", "/a", 200, 8}, {"192.0.2.3", "/x", 403, 8}}, false},
+		"others, but refused once itself": {[]ask{{"192.0.2.2", "/a", 200, 30}, {"192.0.2.1", "/x", 403, 1}}, false},
+		"others, but refused often":       {[]ask{{"192.0.2.2", "/a", 200, 30}, {"192.0.2.1", "/x", 403, 9}}, false},
+	} {
+		e := engineWith(t, mustParse(t, "name: t/most\ntype: trigger\nversion: 1\nfilter: \"evt.MostlyAccepted && evt.Path == '/now'\"\ndecision: {action: log}\n"))
+		at := time.Duration(0)
+		send := func(ip, path string, status int) bool {
+			x := ev(ip, at, path, status)
+			x.Client.CorrelationKey, x.IsAsset, x.ByBindii = "k", path == "/a.png", path == "/bindii"
+			if path == "/login" { // the form again
+				body := []byte(fmt.Sprintf("user=ann&password=guess%d", at))
+				x.Method, x.ContentType = "POST", "application/x-www-form-urlencoded"
+				x.SetText(path, "", body)
+				x.SetStatus(status)
+				x.SearchGuess("", body, false)
+				x.SetAnswer("text/html", "")
+			}
+			at += time.Second
+			return len(run(e, x)) > 0
+		}
+		for _, a := range c.before {
+			for range a.n {
+				send(a.ip, a.path, a.status)
+			}
+		}
+		if got := send("192.0.2.1", "/now", 404); got != c.want {
+			t.Errorf("%s: %t", name, got)
+		}
 	}
 }

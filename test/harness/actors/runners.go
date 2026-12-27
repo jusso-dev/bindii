@@ -427,7 +427,8 @@ func runFormFiller(ctx context.Context, a *Actor, env *Env) {
 
 // runBranch is a branch of a company, whose people enter one thing after another
 // into the same form all day, and look up the codes of others before. Every tenth
-// time they get something wrong and correct it, and one code in twenty is unknown.
+// time they get something wrong and correct it. One code in twenty is unknown, and one
+// is that of an item that is not for them.
 // The other branches have the same browser.
 func runBranch(ctx context.Context, a *Actor, env *Env) {
 	auth := map[string]string{"Authorization": "Bearer branch-" + a.ID, "Accept": "application/json"}
@@ -440,8 +441,11 @@ func runBranch(ctx context.Context, a *Actor, env *Env) {
 				word := func() string { return wordlist[clerk.rng.IntN(len(wordlist))] }
 				for range 3 {
 					code := word() + "-" + word() + "-" + strings.Repeat("a", 1+clerk.rng.IntN(9))
-					if clerk.rng.IntN(20) == 0 {
+					switch clerk.rng.IntN(20) {
+					case 0:
 						code += "x"
+					case 1:
+						code += "z"
 					}
 					clerk.do(ctx, env, clerk.ip(0), "GET", "/api/codes/"+code, "", "", auth)
 					if !pause(ctx, env, clerk.jittered(5*time.Second, 3*time.Second)) {

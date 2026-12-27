@@ -268,7 +268,8 @@ func (a *Actor) do(ctx context.Context, env *Env, src netip.Addr, method, path, 
 	rq.Status = resp.StatusCode
 	text := string(b)
 	rq.Challenge = strings.Contains(text, "bindii-challenge") || resp.Header.Get("X-Bindii-Challenge") != ""
-	rq.Blocked = resp.StatusCode == http.StatusForbidden && !rq.Challenge
+	// The application says in JSON what is not for everybody.
+	rq.Blocked = resp.StatusCode == http.StatusForbidden && !rq.Challenge && !strings.HasPrefix(text, `{"error"`)
 	// Bindii's tarpit drips a 200 "please wait" page; the upstream never
 	// serves it. Only the page counts: slowness alone is not evidence.
 	rq.Tarpit = isTarpitPage(text, rq.Latency)

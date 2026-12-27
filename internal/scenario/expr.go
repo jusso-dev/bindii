@@ -72,6 +72,7 @@ type Evt struct {
 	PayloadSimilar bool // it does, but most of it is the same
 	OftenRejected  bool // the application often rejects what the group sends to the endpoint
 	OftenAccepted  bool // the application accepts most of what the group sends to the endpoint
+	MostlyAccepted bool // the application accepts nearly all that the address asks it for
 	ServedBefore   bool // the application has accepted a request to the endpoint from the address before
 	Outage         bool // it has, answers with a server error now, and fails there for requests that worked before
 	SessionKey     string
@@ -102,6 +103,16 @@ type Evt struct {
 // served the same address before. That may be an attack. But if there is an
 // outage, it is what every visitor gets.
 func (e *Evt) maybeBroken() bool { return e.Status >= 500 && e.ServedBefore }
+
+// mild reports a refusal as people get them now and then: a form with something
+// wrong in it, or a thing that is not there.
+func (e *Evt) mild(guess bool) bool {
+	switch e.Status {
+	case 400, 404, 409, 412, 422:
+		return e.Rejected && !guess && e.Guess == 0 && e.Evasion == ""
+	}
+	return false
+}
 
 // env is the expression environment: the event plus pure helper
 // functions. Helpers are methods so their types are checked at compile

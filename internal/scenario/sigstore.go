@@ -33,6 +33,10 @@ type sigEntry struct {
 	// folders have the latest last, at most maxEndpoints: each page that is looked
 	// up by its name is an endpoint of its own.
 	folders []folderSig
+	// refused is the share of about the latest siteOf requests, wherever they went,
+	// that the application rejected, and asked how many there have been, at most siteOf.
+	refused float32
+	asked   uint8
 	// made is the share of the latest requests that created something.
 	made float32
 	// guesses are those at forms.
@@ -77,6 +81,22 @@ func (e *sigEntry) lookUp(folder uint64, rejected bool) (accepted bool) {
 	}
 	e.folders = append(e.folders, x)
 	return accepted
+}
+
+// visit records a request to the site, and reports whether the application has
+// accepted nearly all of those before it, and whether there have been enough to say.
+// What belongs to a page, was neither accepted nor refused, or is excused, does not
+// count.
+func (e *sigEntry) visit(ev *scoring.Event, rejected, excused bool) (welcome, enough bool) {
+	welcome, enough = e.refused <= siteRefused, e.asked >= minAccepted
+	if excused || ev.IsAsset || !rejected && (ev.Status < 200 || ev.Status >= 400) {
+		return welcome, enough
+	}
+	e.asked = min(e.asked+1, siteOf)
+	if e.refused -= e.refused / float32(e.asked); rejected {
+		e.refused += 1 / float32(e.asked)
+	}
+	return welcome, enough
 }
 
 // folder identifies where the last part of a path is, and the method, or returns 0
@@ -148,6 +168,9 @@ const (
 	longerOf     = 16
 	mostAccepted = 0.375
 	minAccepted  = 8
+	// siteOf and siteRefused are the same for all that an address asks the site for.
+	siteOf      = 32
+	siteRefused = 0.125
 	// madeWeight is that of the latest request in the share of those that create
 	// something, and oftenCreates is what a program reaches with the second thing
 	// that it creates. It looks whether each is there before.
@@ -369,6 +392,7 @@ func (s *sigStore) history(ev *scoring.Event, e *Evt) map[string]history {
 	if !ev.ByBindii {
 		folder = s.folder(ev)
 	}
+	known := false // whether the address has asked for enough itself
 	for _, k := range groupKinds {
 		v := groupField(k)(e)
 		if v == "" {
@@ -391,6 +415,13 @@ func (s *sigStore) history(ev *scoring.Event, e *Evt) map[string]history {
 		h := ent.seen(ev, endpoint, e.Rejected)
 		if folder != 0 && ent.lookUp(folder, e.Rejected || h.guess) && ev.Status == http.StatusNotFound {
 			h.accepted = true
+		}
+		if (k == "evt.Client.IP" || k == "evt.Client.CorrelationKey") && !ev.ByBindii {
+			welcome, enough := ent.visit(ev, e.Rejected || h.guess, h.accepted && e.mild(h.guess))
+			if !known { // the address comes first
+				e.MostlyAccepted = welcome && enough
+			}
+			known = known || enough || !welcome // or has been refused already
 		}
 		out[k] = h
 	}
