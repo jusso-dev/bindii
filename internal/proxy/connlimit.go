@@ -3,6 +3,7 @@ package proxy
 import (
 	"math"
 	"runtime/debug"
+	"sync/atomic"
 )
 
 const (
@@ -41,23 +42,27 @@ func autoConnLimit(memory, state, files uint64) int {
 		}
 		n = min(n, left/3/connMemory)
 	}
-	if files > 0 {
-		n = min(n, files/5)
-	}
 	if memory == 0 && files == 0 {
 		n = maxConnsUnknown
 	}
-	return int(max(n, minConns)) // #nosec G115 -- at most MaxInt32
+	n = max(n, minConns)
+	if files > 0 {
+		n = min(n, max(files/5, minConns/4))
+	}
+	return int(n) // #nosec G115 -- at most MaxInt32
 }
 
 // memoryLimit returns how much memory Bindii may use, or 0 if that is unknown.
 func memoryLimit() uint64 {
 	n := systemMemory()
-	if l := debug.SetMemoryLimit(-1); l > 0 && l < math.MaxInt64 && (n == 0 || uint64(l) < n) {
+	if l := debug.SetMemoryLimit(-1); l > 0 && l < math.MaxInt64 && l != collectLimit.Load() && (n == 0 || uint64(l) < n) {
 		n = uint64(l) // GOMEMLIMIT
 	}
 	return n
 }
+
+// collectLimit is what CollectBefore has set.
+var collectLimit atomic.Int64
 
 // CollectBefore has the garbage collector work harder before the memory of the
 // container or service is used up. Otherwise it waits until there is twice as
@@ -70,6 +75,7 @@ func CollectBefore() int64 {
 		return 0
 	}
 	l := int64(n / 10 * 9)
+	collectLimit.Store(l)
 	debug.SetMemoryLimit(l)
 	return l
 }

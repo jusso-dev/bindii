@@ -435,7 +435,7 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request, next http.Handler
 	// could otherwise probe without leaving a trace. Nor has one to take the
 	// response: they see the request once it has not for a while.
 	completed := false
-	record := func() {
+	record := func(early bool) {
 		status := rw.finalStatus()
 		if !completed && !rw.wroteHeader && !rw.hijacked {
 			status = http.StatusInternalServerError
@@ -443,7 +443,10 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request, next http.Handler
 		if rc.abandoned || rc.FromApp && rw.nobodySaw() {
 			status = 0
 		}
-		rc.resp = ResponseMeta{Status: status, Bytes: rw.bytes, Duration: e.now().Sub(start), Type: rw.Header().Get("Content-Type"), Location: rw.Header().Get("Location")}
+		rc.resp = ResponseMeta{Status: status, Bytes: rw.bytes, Duration: e.now().Sub(start), Type: rw.contentType, Location: rw.location}
+		if !early { // or the handler may be about to change them
+			rc.resp.Type, rc.resp.Location = rw.Header().Get("Content-Type"), rw.Header().Get("Location")
+		}
 		rc.resp.answered = rc.resp.Duration
 		if !rw.began.IsZero() {
 			rc.resp.answered = rw.began.Sub(start)
@@ -453,7 +456,7 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request, next http.Handler
 			rc.resp.Broken, rc.resp.Worked = e.broken.note(rc, status, start)
 			rc.resp.Known = e.known.note(rc, status)
 		}
-		if rw.bytes == 0 {
+		if rw.bytes == 0 && !early {
 			if sz, ok := w.(interface{ Size() int }); ok && sz.Size() > 0 {
 				rc.resp.Bytes = int64(sz.Size())
 			}
@@ -462,7 +465,17 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request, next http.Handler
 			e.observe(o, rc)
 		}
 	}
-	rw.pending.note = record
+	rw.pending.note = func() {
+		defer func() { // nothing else would recover here
+			if p := recover(); p != nil {
+				e.panics.Add(1)
+				if e.limiter.Allow("record-panic") {
+					e.log.Error("recording a request panicked", "panic", fmt.Sprint(p))
+				}
+			}
+		}()
+		record(true)
+	}
 	defer func() {
 		if rw.stream != nil {
 			e.streams.leave(rw.stream)
@@ -473,7 +486,7 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request, next http.Handler
 			rc.body.finish()
 		}
 		if !noted {
-			record()
+			record(false)
 		}
 		rw.pending.last(rw)
 	}()

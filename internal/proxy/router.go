@@ -290,13 +290,19 @@ func upgradesToHTTP(h http.Header) bool {
 // client sent. One is a path in X-Original-Url or X-Rewrite-Url, which some
 // frameworks and servers serve instead of the one that was asked for, and
 // inspected. A login service that nginx asks (auth_request) gets a whole
-// address there, which stays. The other is any of these names with underscores:
-// to CGI, WSGI and Rack they are the same.
+// address there, which stays. The other is any of these names with something
+// else than hyphens: to CGI, WSGI and Rack an underscore is the same, and to PHP
+// a full stop.
 func StripForwarded(h http.Header, trusted bool) {
 	for k, values := range h {
-		name, lookalike := k, strings.IndexByte(k, '_') >= 0
+		name, lookalike := k, strings.ContainsFunc(k, notInNames)
 		if lookalike {
-			name = http.CanonicalHeaderKey(strings.ReplaceAll(k, "_", "-"))
+			name = http.CanonicalHeaderKey(strings.Map(func(r rune) rune {
+				if notInNames(r) {
+					return '-'
+				}
+				return r
+			}, k))
 		}
 		switch {
 		case name == "Forwarded" || name == "X-Real-Ip" || strings.HasPrefix(name, "X-Forwarded-"):
@@ -311,6 +317,11 @@ func StripForwarded(h http.Header, trusted bool) {
 			}
 		}
 	}
+}
+
+// notInNames reports what the names of ordinary header fields do not have.
+func notInNames(r rune) bool {
+	return r != '-' && (r < '0' || r > '9') && (r|0x20 < 'a' || r|0x20 > 'z')
 }
 
 func isTimeout(err error) bool {

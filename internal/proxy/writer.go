@@ -21,9 +21,11 @@ type respWriter struct {
 	wroteHeader bool
 	// began is when the response did, by the clock now: the client knows the
 	// status since.
-	began    time.Time
-	now      func() time.Time
-	hijacked bool
+	began time.Time
+	now   func() time.Time
+	// contentType and location are what the header said then.
+	contentType, location string
+	hijacked              bool
 	// client, if set, ends when the client is gone for good, and unseen
 	// reports that it was when the response began.
 	client context.Context
@@ -69,7 +71,8 @@ func (rw *respWriter) begin(status int) {
 	if rw.status == 0 {
 		rw.status = status
 	}
-	if isStream(rw.w.Header().Get("Content-Type")) {
+	rw.contentType, rw.location = rw.w.Header().Get("Content-Type"), rw.w.Header().Get("Location")
+	if isStream(rw.contentType) {
 		rw.lasts(nil, func() {
 			rw.cut.Store(true) // not every writer has deadlines
 			cutOff(rw.w)
@@ -149,24 +152,49 @@ func (rw *respWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return c, brw, err
 }
 
-// ReadFrom implements io.ReaderFrom so sendfile and splice still apply.
-func (rw *respWriter) ReadFrom(src io.Reader) (int64, error) {
-	if rw.pending.s != nil {
+// ReadFrom implements io.ReaderFrom so sendfile and splice still apply. It goes
+// in parts, so that it can be seen whether the client reads.
+func (rw *respWriter) ReadFrom(src io.Reader) (n int64, err error) {
+	rf, ok := rw.w.(io.ReaderFrom)
+	if !ok || rw.pending.s != nil {
 		return io.Copy(writerOnly{rw}, src)
 	}
 	if !rw.wroteHeader {
 		rw.begin(http.StatusOK)
 	}
-	var n int64
-	var err error
-	if rf, ok := rw.w.(io.ReaderFrom); ok {
-		n, err = rf.ReadFrom(src)
-	} else {
-		n, err = io.Copy(writerOnly{rw.w}, src)
+	// The system can only copy from a file, or from one with a limit.
+	part := &io.LimitedReader{R: src}
+	limit, limited := src.(*io.LimitedReader)
+	if limited {
+		part.R = limit.R
 	}
-	rw.bytes += n
-	return n, err
+	for {
+		want := int64(partSize)
+		if limited {
+			want = min(want, limit.N)
+		}
+		if want <= 0 {
+			return n, nil
+		}
+		if rw.cut.Load() {
+			return n, errCut
+		}
+		part.N = want
+		rw.pending.begin()
+		m, err := rf.ReadFrom(part)
+		rw.pending.end()
+		n, rw.bytes = n+m, rw.bytes+m
+		if limited {
+			limit.N -= m
+		}
+		if err != nil || m < want {
+			return n, err
+		}
+	}
 }
+
+// partSize is how much ReadFrom sends at once.
+const partSize = 128 << 10
 
 // Unwrap supports http.ResponseController.
 func (rw *respWriter) Unwrap() http.ResponseWriter { return rw.w }

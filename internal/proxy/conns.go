@@ -67,6 +67,7 @@ type watchedConn struct {
 	idle    atomic.Int64 // since when there is no request, in ticks, or 0 while there is one
 	sent    atomic.Int64 // when the client last took a part of a response, in ticks
 	more    atomic.Int64 // what its requests under way count
+	uploads atomic.Int64 // over HTTP/2, that may be long
 }
 
 // peer is who a connection comes from.
@@ -194,9 +195,15 @@ func (t *connTable) state(c net.Conn, st http.ConnState) {
 
 // request counts a request for what it takes up besides the connection: over
 // HTTP/2 there can be hundreds on one, and the beginning of a body is kept to
-// be inspected. The function returned is called when it is done.
+// be inspected. While there are long bodies over HTTP/2, the server keeps up to a
+// megabyte for the connection that the application has not read yet. The
+// function returned is called when it is done.
 func (t *connTable) request(w *watchedConn, r *http.Request) (done func()) {
-	n := int64(0)
+	n, long := int64(0), r.ProtoMajor == 2 && (r.ContentLength < 0 || r.ContentLength > connMemory)
+	if long && w.uploads.Add(1) == 1 {
+		w.more.Add(uploadCounts)
+		t.grown(uploadCounts)
+	}
 	if r.ProtoMajor == 2 {
 		n++
 	}
@@ -211,8 +218,15 @@ func (t *connTable) request(w *watchedConn, r *http.Request) (done func()) {
 	return func() {
 		w.more.Add(-n)
 		t.load.Add(-n)
+		if long && w.uploads.Add(-1) == 0 {
+			w.more.Add(-uploadCounts)
+			t.load.Add(-uploadCounts)
+		}
 	}
 }
+
+// uploadCounts is what net/http keeps of what clients send over HTTP/2.
+const uploadCounts = 1 << 20 / connMemory
 
 func (t *connTable) grown(n int64) {
 	t.load.Add(n)

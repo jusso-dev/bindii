@@ -1008,7 +1008,7 @@ func TestNoHeaderReplacesThePath(t *testing.T) {
 }
 
 // PHP, WSGI and Rack know no difference between X_Forwarded_For and
-// X-Forwarded-For.
+// X-Forwarded-For, nor does PHP between that and X.Forwarded.For.
 func TestUnderscoresForgeNoAddress(t *testing.T) {
 	seen := make(chan http.Header, 1)
 	up := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { seen <- r.Header.Clone() }))
@@ -1016,10 +1016,11 @@ func TestUnderscoresForgeNoAddress(t *testing.T) {
 	for trusted, nets := range map[bool][]netip.Prefix{false: nil, true: {netip.MustParsePrefix("127.0.0.0/8")}} {
 		front := httptest.NewServer(mustRouter(t, RouterOptions{DefaultUpstream: up.URL, TrustedProxies: nets}))
 		req, _ := http.NewRequest(http.MethodGet, front.URL+"/", nil)
-		for _, name := range []string{"X_Forwarded_For", "x_forwarded-proto", "X-Forwarded_Host", "X_Real_IP", "X_Original_URL", "X_REWRITE_URL"} {
+		for _, name := range []string{"X_Forwarded_For", "x_forwarded-proto", "X-Forwarded_Host", "X_Real_IP", "X_Original_URL", "X_REWRITE_URL", "X.Forwarded.For", "x.original-url", "X~Real~IP"} {
 			req.Header[name] = []string{"/6.6.6.6"}
 		}
 		req.Header["User_Name"] = []string{"sam"} // the application may want to have it
+		req.Header["User.Group"] = []string{"tea"}
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -1031,7 +1032,7 @@ func TestUnderscoresForgeNoAddress(t *testing.T) {
 				t.Errorf("trusted %t: %s arrives", trusted, name)
 			}
 		}
-		if h.Get("User_name") != "sam" {
+		if h.Get("User_name") != "sam" || h.Get("User.group") != "tea" {
 			t.Errorf("trusted %t: another field is lost: %v", trusted, h)
 		}
 		front.Close()

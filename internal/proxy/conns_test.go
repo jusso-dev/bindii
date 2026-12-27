@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"runtime/debug"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -132,14 +133,21 @@ func TestHTTP2RequestsCount(t *testing.T) {
 	get, post := httptest.NewRequest(http.MethodGet, "/", nil), httptest.NewRequest(http.MethodPost, "/", strings.NewReader("x"))
 	get2 := httptest.NewRequest(http.MethodGet, "/", nil)
 	get2.ProtoMajor = 2
-	for i, r := range []*http.Request{get, post, get2} {
+	long2 := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("x"))
+	long2.ProtoMajor, long2.ContentLength = 2, -1
+	for i, r := range []*http.Request{get, post, get2, long2} {
 		tb := testTable(100)
 		w := tb.add(&fakeConn{from: "198.51.100.7:1"}, quickReaders())
 		done := tb.request(w, r)
-		if n := tb.load.Load(); n != []int64{1, 2, 2}[i] {
+		if n := tb.load.Load(); n != []int64{1, 2, 2, 3 + uploadCounts}[i] {
 			t.Errorf("request %d: %d", i, n)
 		}
-		if done(); tb.load.Load() != 1 {
+		if again := tb.request(w, r); i == 3 && tb.load.Load() != 5+uploadCounts { // there is one buffer for all
+			t.Errorf("two uploads: %d", tb.load.Load())
+		} else {
+			again()
+		}
+		if done(); tb.load.Load() != 1 || w.more.Load() != 0 {
 			t.Errorf("request %d: %d afterwards", i, tb.load.Load())
 		}
 	}
@@ -298,7 +306,7 @@ func TestConnectionLimit(t *testing.T) {
 		{1024 * mb, 256 * mb, 65536, 3754},  // a small machine
 		{64 << 30, 256 * mb, 65536, 13107},  // the service of the packages on a big one
 		{256 * mb, 256 * mb, 0, 256},        // more state than there is room for
-		{0, 256 * mb, 1024, 256},            // never less than that
+		{0, 256 * mb, 1024, 204},            // or the descriptors are used up
 		{1 << 62, 256 * mb, 0, 1<<31 - 1},   //
 	} {
 		if got := autoConnLimit(c.memory, c.state, c.files); got != c.want {
@@ -387,5 +395,20 @@ func TestConnectionsWithTheProxyProtocol(t *testing.T) {
 		if _, err := c.Read(make([]byte, 1)); !errors.As(err, &ne) || !ne.Timeout() {
 			t.Errorf("visitor %d has lost the only connection: %v", i, err)
 		}
+	}
+}
+
+// The limit for the garbage collector is not the memory that there is.
+func TestCollectBeforeDoesNotCountAsMemory(t *testing.T) {
+	before, old := memoryLimit(), debug.SetMemoryLimit(-1)
+	defer func() { debug.SetMemoryLimit(old); collectLimit.Store(0) }()
+	collectLimit.Store(400 << 20)
+	debug.SetMemoryLimit(400 << 20)
+	if got := memoryLimit(); got != before {
+		t.Errorf("%d, was %d", got, before)
+	}
+	debug.SetMemoryLimit(300 << 20) // GOMEMLIMIT
+	if got := memoryLimit(); got != 300<<20 {
+		t.Errorf("%d with a limit of 300 MB", got)
 	}
 }

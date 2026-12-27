@@ -1,6 +1,6 @@
 # Behavioural scenarios
 
-Scenarios describe multi-step attack patterns in YAML, without writing Go. They match single events, aggregates or ordered sequences of HTTP events and produce decisions. Scenarios run asynchronously on the event stream after each response completes, so they never add response latency; their decisions apply to subsequent requests through the decision store ([decisions.md](decisions.md)).
+Scenarios describe multi-step attack patterns in YAML, without writing Go. They match single events, aggregates or ordered sequences of HTTP events and produce decisions. Scenarios run asynchronously on the event stream after each response completes, or its client has not read on for a second, so they never add response latency; their decisions apply to subsequent requests through the decision store ([decisions.md](decisions.md)).
 
 ## Format
 
@@ -127,7 +127,7 @@ Filters are compiled at load time with [expr](https://github.com/expr-lang/expr)
 | `evt.Time`, `evt.TimeMs` | int | Unix seconds and milliseconds |
 | `evt.Method`, `evt.Host`, `evt.Path`, `evt.RawPath` | string | `Path` is normalised: decoded, cleaned and with ids replaced (`/users/{int}`), so `/%2eenv` and `/x/../.env` are both `/.env`. `RawPath` is as sent |
 | `evt.QueryKeys` | []string | Sorted parameter names |
-| `evt.Status`, `evt.RespBytes`, `evt.PayloadSig` | int | `evt.Status` is 0 when the client went away before the application answered. |
+| `evt.Status`, `evt.RespBytes`, `evt.PayloadSig` | int | `evt.Status` is 0 when the client went away before the application answered. `evt.RespBytes` is what was sent until the event was recorded, less than the whole response if the client has paused for a second |
 | `evt.PayloadChanged` | bool | Payload differs from the previous one that the group sent to the same endpoint, apart from ids, numbers and times (method and path; ids, and path segments that do not look like a name, count as payload). False for the first request to an endpoint, and after requests to 16 others. Needs `groupby` on IP, correlation key, session key, prefix or JA4 (enforced at load) |
 | `evt.PayloadSimilar` | bool | It does, but most of it is the same: the next event for a webhook, a long text that is saved again, the next value of a sensor. With `burst`, such a payload weighs a tenth, and so does one in which only numbers differ from any that counted in full, as when a dashboard shows another hour. A payload that weighed a tenth for being similar to the one before counts in full if it comes again after another one. Another password or code, or the same one for another user, is never similar, unless it was not refused with an error and only some of the fields for a user name are the same. Needs the same `groupby` as `evt.PayloadChanged` |
 | `evt.ServedBefore` | bool | The application has accepted a request (2xx) to the same endpoint from the same address before, so an error there may be its own fault. The latest 16 endpoints of an address are remembered |

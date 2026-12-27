@@ -69,7 +69,7 @@ With no routes, every request goes to `upstream.url`. With routes, nothing does.
 Some headers are removed whoever sends them, because a proxy in front passes on what the client sent:
 
 - **A path in `X-Original-URL` or `X-Rewrite-URL`.** Some frameworks and servers (IIS with URL rewriting, Zend Framework 1, old versions of Symfony and Drupal) serve it instead of the path that was asked for, which is the one that Bindii has inspected and compared with the allowlist. A whole address (`https://...`) from a trusted proxy stays: nginx tells a login service with it what the visitor wants (`auth_request`).
-- **Names with underscores**, such as `X_Forwarded_For`. CGI, PHP, WSGI and Rack do not tell them from `X-Forwarded-For`.
+- **Names with something else than hyphens**, such as `X_Forwarded_For` or `X.Forwarded.For`. CGI, WSGI and Rack do not tell the first from `X-Forwarded-For`, and PHP neither of them.
 
 Hop-by-hop headers (including any listed in `Connection`) are never forwarded. Request smuggling defences rely on Go's HTTP parser, which rejects conflicting `Content-Length` and `Transfer-Encoding`.
 
@@ -110,7 +110,7 @@ What HTTP lets a proxy change may change: reason phrases, the case of header nam
 
 A connection takes up tens of kilobytes even if nothing happens on it, and one client can open tens of thousands. Bindii keeps `server.max_connections` open. When there are more, it closes some that wait for a request, as nginx does: first those of whoever has most connections, and of these the ones that have waited longest. Browsers and load balancers open a new one when they need it. A connection has to have waited for ten seconds, or for one if its client has more than eight. If the requests under way are too many by themselves, no connection is closed, because that would not help.
 
-Requests under way go on. Only at twice the number does Bindii end some, and only those of a single client on the internet that has an eighth of them or more, never those of `server.trusted_proxies` or of an address on an internal network (`100.64.0.0/10` included). If a load balancer or CDN with public addresses is in front of Bindii, list it there. With `server.proxy_protocol`, a connection counts for the client that the load balancer names. Over HTTP/2, each request under way counts as well, and so does a request with a body.
+Requests under way go on. Only at twice the number does Bindii end some, and only those of a single client on the internet that has an eighth of them or more, never those of `server.trusted_proxies` or of an address on an internal network (`100.64.0.0/10` included). If a load balancer or CDN with public addresses is in front of Bindii, list it there. With `server.proxy_protocol`, a connection counts for the client that the load balancer names. Over HTTP/2, each request under way counts as well, and so does a request with a body. A connection over HTTP/2 with a body of more than 64 KB, or without a length, counts for 16 more, because up to a megabyte of what clients send is kept until the application reads it.
 
 `bindii_open_connections` and `bindii_connections_closed_total` show it, and the log has a line `too many open connections` once a minute.
 

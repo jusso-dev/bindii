@@ -349,9 +349,17 @@ func TestOneClientDoesNotShortenTheWaitOfOthers(t *testing.T) {
 // Over HTTP/2, a client sees the status of a response that it does not take.
 // What it did is on record all the same, and soon, whoever has answered.
 func TestRequestsWithRefusedResponsesAreRecorded(t *testing.T) {
-	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = io.WriteString(w, "not here")
+	page := strings.Repeat("not here ", 2000)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/copied":
+			_, _ = io.Copy(w, struct{ io.Reader }{strings.NewReader(page)})
+		case "/file":
+			http.ServeContent(w, r, "a.html", time.Time{}, strings.NewReader(page))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, "not here")
+		}
 	}))
 	defer up.Close()
 	cfg := identityConfig(t, up.URL)
@@ -368,9 +376,11 @@ func TestRequestsWithRefusedResponsesAreRecorded(t *testing.T) {
 		addr, path string
 		rec        *clientRecorder
 	}{
-		"the application":   {srv.Addrs()[1].String(), "/nothing", rec},
-		"a decoy":           {srv.Addrs()[1].String(), "/.env", rec},
-		"in an application": {app.Listener.Addr().String(), "/nothing", rec2},
+		"the application":           {srv.Addrs()[1].String(), "/nothing", rec},
+		"a decoy":                   {srv.Addrs()[1].String(), "/.env", rec},
+		"in an application":         {app.Listener.Addr().String(), "/nothing", rec2},
+		"in an application, copied": {app.Listener.Addr().String(), "/copied", rec2},
+		"in an application, a file": {app.Listener.Addr().String(), "/file", rec2},
 	} {
 		h := dialH2Raw(t, c.addr) // opens no window
 		before := c.rec.count()
@@ -491,5 +501,41 @@ func TestScansThatTakeNoBodiesAreHeld(t *testing.T) {
 	// Thirty paths are enough, and it takes a second until each is on record.
 	if n := reached.Load(); n > 130 {
 		t.Errorf("%d of %d requests reached the application", n, asked)
+	}
+}
+
+// readerFrom is a writer that copies by itself, as that of net/http does.
+type readerFrom struct {
+	*httptest.ResponseRecorder
+	calls int
+}
+
+func (w *readerFrom) ReadFrom(r io.Reader) (int64, error) {
+	w.calls++
+	return io.Copy(w.Body, r)
+}
+
+// What is copied in parts is all there, and ends where it should.
+func TestCopiesInParts(t *testing.T) {
+	for _, size := range []int{0, 1, partSize - 1, partSize, partSize + 1, 3*partSize + 7} {
+		for _, limit := range []int{-1, 0, 5, partSize, partSize + 1, 10 * partSize} {
+			data := bytes.Repeat([]byte("kettle "), size/7+1)[:size]
+			w := &readerFrom{ResponseRecorder: httptest.NewRecorder()}
+			rw := &respWriter{w: w}
+			var src io.Reader = bytes.NewReader(data)
+			want, rest := data, src
+			if limit >= 0 {
+				src, want = io.LimitReader(src, int64(limit)), data[:min(size, limit)]
+			}
+			n, err := rw.ReadFrom(src)
+			rw.pending.stop()
+			left, _ := io.ReadAll(rest)
+			if err != nil || n != int64(len(want)) || rw.bytes != n || !bytes.Equal(w.Body.Bytes(), want) || len(left) != size-len(want) {
+				t.Errorf("%d bytes, limit %d: %d, %v, %d in the body, %d left", size, limit, n, err, w.Body.Len(), len(left))
+			}
+			if most := size/partSize + 1; w.calls > most {
+				t.Errorf("%d bytes, limit %d: %d calls", size, limit, w.calls)
+			}
+		}
 	}
 }
