@@ -42,6 +42,8 @@ type DeceptionService struct {
 	streams     *streams        // that are open
 	upstreams   string          // the upstreams probed and clear are for (see upstreamsOf)
 	probe       int             // the latest probe; results of earlier ones are dropped
+	away        bool            // the upstream was not there the last time
+	settled     time.Time       // when it has had time to get ready since
 	cfg         *config.Config
 	watch       map[string]*decoyWatch          // by decoy key; see recheck
 	pages       atomic.Pointer[map[pageAt]bool] // replaced as a whole
@@ -406,26 +408,34 @@ func (d *DeceptionService) startProbe(ctx context.Context, cfg *config.Config) {
 	d.wg.Add(1)
 	go func() {
 		defer d.wg.Done()
-		away := false // the upstream was not there the last time
 		for factor := time.Duration(1); ; {
+			d.probeMu.Lock()
+			wait := time.Until(d.settled)
+			d.probeMu.Unlock()
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(max(wait, 0)):
+			}
 			d.probeMu.Lock()
 			decoys := d.decoyCfg
 			d.probeMu.Unlock()
 			served, clear, _, pending := probeAll(ctx, &cp, nil, decoys, d.known, d.log)
-			if away && len(served)+len(clear) > 0 {
-				away = false
-				d.probeMu.Lock()
-				settles := d.appSettles
+			// A reload starts another probe, which has to know this too.
+			d.probeMu.Lock()
+			if probe != d.probe {
 				d.probeMu.Unlock()
+				return
+			}
+			settles, came := d.appSettles, d.away && len(served)+len(clear) > 0
+			if d.away = pending > 0 && len(served)+len(clear) == 0; came {
+				d.settled = time.Now().Add(settles)
+			}
+			d.probeMu.Unlock()
+			if came {
 				d.log.Info("the upstream has just come up; decoys stay disabled until it has had time to get ready", "wait", settles.String())
-				select {
-				case <-ctx.Done():
-					return
-				case <-time.After(settles):
-				}
 				continue
 			}
-			away = pending > 0 && len(served)+len(clear) == 0
 			if !d.applyProbe(probe, decoys, served, clear) {
 				return
 			}
@@ -465,6 +475,7 @@ func (d *DeceptionService) Apply(cfg *config.Config) {
 		d.upstreams, d.probed, d.clear = us, map[string]string{}, map[string]bool{}
 		d.known.forget()
 		d.probe++ // results still to come are for the old one
+		d.away, d.settled = false, time.Time{}
 		clear(d.watch)
 		d.pages.Store(nil)
 	}

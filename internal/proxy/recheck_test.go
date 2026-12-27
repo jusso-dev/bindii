@@ -141,6 +141,13 @@ func passingAnswer(t *testing.T, status int) {
 // everything with 404 until then. What is a page a moment later must not become
 // a decoy: monitoring that asks for it would be held.
 func TestNoDecoysWhileTheApplicationStarts(t *testing.T) {
+	for name, reload := range map[string]bool{"start": false, "with a reload meanwhile": true} {
+		t.Run(name, func(t *testing.T) { t.Parallel(); applicationStarts(t, reload) })
+	}
+}
+
+func applicationStarts(t *testing.T, reload bool) {
+	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -171,7 +178,12 @@ func TestNoDecoysWhileTheApplicationStarts(t *testing.T) {
 	var ready atomic.Bool
 	var first sync.Once
 	app := &http.Server{ReadHeaderTimeout: time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		first.Do(func() { time.AfterFunc(time.Second, func() { ready.Store(true) }) }) // a second after the check has begun
+		first.Do(func() { // a second after the check has begun
+			time.AfterFunc(time.Second, func() { ready.Store(true) })
+			if reload {
+				time.AfterFunc(300*time.Millisecond, func() { d.Apply(&cfg) })
+			}
+		})
 		if !ready.Load() || r.URL.Path != "/actuator/env" {
 			http.NotFound(w, r)
 			return
