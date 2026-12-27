@@ -120,7 +120,7 @@ func runCloudflare(args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 2
 	}
-	t := &bouncer.Cloudflare{Account: *account, ListID: *list, Token: tok, BaseURL: *base, HTTP: apiClient(), Limit: *limit, Comment: *comment}
+	t := &bouncer.Cloudflare{Account: *account, ListID: *list, Token: tok, BaseURL: *base, HTTP: apiClient(), Limit: *limit, Comment: *comment, Log: c.Logger("bindii-bouncer-cloud")}
 	return runSync("bindii-bouncer-cloud", c, []bouncer.CloudTarget{t}, *interval, *broad)
 }
 

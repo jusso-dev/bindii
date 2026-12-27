@@ -1,6 +1,8 @@
 package bouncer
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +14,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -251,6 +254,8 @@ type cfMock struct {
 	limited  int
 	calls    []string
 	capacity int
+	refuse   string // a batch with this address is refused as a whole
+	closed   int    // every batch gets this status
 }
 
 func (m *cfMock) handler(t *testing.T) http.Handler {
@@ -288,6 +293,11 @@ func (m *cfMock) handler(t *testing.T) http.Handler {
 			if m.capacity > 0 && len(m.items)+len(in) > m.capacity {
 				w.WriteHeader(400)
 				_, _ = io.WriteString(w, `{"success":false,"errors":[{"code":10021,"message":"list is full"}]}`)
+				return
+			}
+			if m.closed > 0 || slices.ContainsFunc(in, func(it cfItem) bool { return it.IP == m.refuse }) {
+				w.WriteHeader(cmp.Or(m.closed, 400))
+				_, _ = io.WriteString(w, `{"success":false,"errors":[{"code":10001,"message":"invalid item"}]}`)
 				return
 			}
 			for _, it := range in {
@@ -351,6 +361,82 @@ func TestCloudflareSync(t *testing.T) {
 	}
 	if got := strings.Join(ips(), ","); got != "192.0.2.200|office,203.0.113.3|bindii,203.0.113.4|bindii" {
 		t.Fatalf("after rotation: %s", got)
+	}
+}
+
+// One address that the list does not take keeps none of the others out.
+func TestCloudflareRefusesOneItem(t *testing.T) {
+	m := &cfMock{items: map[string]cfItem{}, refuse: "2001:db8::/47"}
+	srv := httptest.NewServer(m.handler(t))
+	defer srv.Close()
+	var log bytes.Buffer
+	now := time.Unix(1_800_000_000, 0)
+	cf := &Cloudflare{Account: "acc", ListID: "list", Token: "tok", BaseURL: srv.URL, HTTP: srv.Client(), Limit: 5000, Comment: "bindii",
+		Log: slog.New(slog.NewTextHandler(&log, nil)), Now: func() time.Time { return now }}
+	want := []string{m.refuse}
+	for i := range 1500 {
+		want = append(want, fmt.Sprintf("198.51.%d.%d/32", i/250, i%250))
+	}
+	if err := cf.Sync(context.Background(), want); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(m.items); n != 1500 {
+		t.Fatalf("%d items instead of 1,500", n)
+	}
+	if n := len(m.calls); n > 60 {
+		t.Errorf("%d calls", n)
+	}
+	if n := strings.Count(log.String(), m.refuse); n != 1 {
+		t.Errorf("log: %s", log.String())
+	}
+	// It is not tried again with every change, but after a while.
+	posts := func() (n int) {
+		for _, c := range m.calls {
+			if strings.HasPrefix(c, "POST") {
+				n++
+			}
+		}
+		m.calls = nil
+		return n
+	}
+	posts()
+	want = append(want, "203.0.113.1/32")
+	if err := cf.Sync(context.Background(), want); err != nil || posts() != 1 || len(m.items) != 1501 {
+		t.Errorf("one more: %v, %d items", err, len(m.items))
+	}
+	now = now.Add(time.Hour)
+	m.refuse = ""
+	if err := cf.Sync(context.Background(), want); err != nil || len(m.items) != 1502 {
+		t.Errorf("later: %v, %d items", err, len(m.items))
+	}
+	// If nothing at all is taken, it is not for one of them.
+	m.closed, m.calls = 400, nil
+	for i := range 900 {
+		want = append(want, fmt.Sprintf("192.0.%d.%d/32", i/250, i%250))
+	}
+	err := cf.Sync(context.Background(), want)
+	if err == nil || !strings.Contains(err.Error(), "invalid item") {
+		t.Errorf("nothing taken: %v", err)
+	}
+	if n := posts(); n > 40 {
+		t.Errorf("%d attempts", n)
+	}
+	m.closed = 500
+	if err := cf.Sync(context.Background(), want); err == nil || posts() != 1 {
+		t.Errorf("Cloudflare has a fault: %v", err)
+	}
+	m.closed = 0
+	if err := cf.Sync(context.Background(), want); err != nil || len(m.items) != 2402 {
+		t.Errorf("open again: %v, %d items", err, len(m.items))
+	}
+	m.closed = 400
+	want = append(want, "203.0.113.2/32", "203.0.113.3/32")
+	if err := cf.Sync(context.Background(), want); err == nil {
+		t.Error("neither of two is taken, and that is no error")
+	}
+	m.closed = 0
+	if err := cf.Sync(context.Background(), want); err != nil || len(m.items) != 2404 {
+		t.Errorf("open again: %v, %d items", err, len(m.items))
 	}
 }
 

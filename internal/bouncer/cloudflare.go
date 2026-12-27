@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"maps"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -29,6 +31,12 @@ type Cloudflare struct {
 	Limit int
 	// Comment tags items Bindii manages; items without it are left alone.
 	Comment string
+	Log     *slog.Logger     // the default one if nil
+	Now     func() time.Time // time.Now if nil
+
+	// refused are the addresses that the list did not take, and until when they
+	// are left out.
+	refused map[string]time.Time
 }
 
 // Name implements CloudTarget.
@@ -68,6 +76,16 @@ type cfItem struct {
 	Comment string `json:"comment,omitempty"`
 }
 
+// errRefused is returned if Cloudflare does not take what it was sent.
+var errRefused = errors.New("refused")
+
+const (
+	// refusedFor is how long an address that was refused is left out.
+	refusedFor = 10 * time.Minute
+	// maxSearch is how many more calls a sync makes to find what is refused.
+	maxSearch = 30
+)
+
 // errRateLimited is returned for HTTP 429.
 var errRateLimited = errors.New("rate limited")
 
@@ -106,6 +124,9 @@ func (c *Cloudflare) do(ctx context.Context, method, path string, q url.Values, 
 		msgs := make([]string, 0, len(env.Errors))
 		for _, e := range env.Errors {
 			msgs = append(msgs, strconv.Itoa(e.Code)+" "+e.Message)
+		}
+		if resp.StatusCode == http.StatusBadRequest {
+			return nil, fmt.Errorf("cloudflare %s %s: %w: %s", method, path, errRefused, strings.Join(msgs, "; "))
 		}
 		return nil, fmt.Errorf("cloudflare %s %s: status %d: %s", method, path, resp.StatusCode, strings.Join(msgs, "; "))
 	}
@@ -176,7 +197,7 @@ func (c *Cloudflare) wait(ctx context.Context, env *cfEnvelope) error {
 		case "completed":
 			return nil
 		case "failed":
-			return fmt.Errorf("cloudflare bulk operation failed: %s", s.Error)
+			return fmt.Errorf("cloudflare bulk operation: %w: %s", errRefused, s.Error)
 		}
 		select {
 		case <-ctx.Done():
@@ -204,9 +225,14 @@ func (c *Cloudflare) Sync(ctx context.Context, want []string) error {
 	for k := range have {
 		cur = append(cur, k)
 	}
+	now := time.Now
+	if c.Now != nil {
+		now = c.Now
+	}
+	maps.DeleteFunc(c.refused, func(_ string, until time.Time) bool { return !now().Before(until) })
 	filtered := make([]string, 0, len(want))
 	for _, w := range want {
-		if !others[w] {
+		if _, no := c.refused[w]; !no && !others[w] {
 			filtered = append(filtered, w)
 		}
 	}
@@ -230,20 +256,66 @@ func (c *Cloudflare) Sync(ctx context.Context, want []string) error {
 	return c.post(ctx, add[first:])
 }
 
+// post adds addresses. Cloudflare takes all of a batch or nothing, so one address
+// that it does not accept would keep the others out, each time again.
 func (c *Cloudflare) post(ctx context.Context, add []string) error {
-	for i := 0; i < len(add); i += 1000 {
-		j := min(i+1000, len(add))
-		items := make([]cfItem, 0, j-i)
-		for _, k := range add[i:j] {
+	var refused []string
+	taken, search, failed := 0, maxSearch, error(nil)
+	var try func(batch []string) error
+	try = func(batch []string) error {
+		items := make([]cfItem, 0, len(batch))
+		for _, k := range batch {
 			items = append(items, cfItem{IP: cfValue(k), Comment: c.Comment})
 		}
 		env, err := c.do(ctx, http.MethodPost, c.itemsPath(), nil, items)
-		if err != nil {
+		if err == nil {
+			err = c.wait(ctx, env)
+		}
+		switch {
+		case err == nil:
+			taken += len(batch)
+			return nil
+		case !errors.Is(err, errRefused):
+			return err
+		case failed == nil:
+			failed = err
+		}
+		if len(batch) == 1 {
+			refused = append(refused, batch[0])
+			return nil
+		}
+		if search -= 2; search < 0 {
 			return err
 		}
-		if err := c.wait(ctx, env); err != nil {
+		if err := try(batch[:len(batch)/2]); err != nil {
 			return err
 		}
+		return try(batch[len(batch)/2:])
+	}
+	for i := 0; i < len(add); i += 1000 {
+		if err := try(add[i:min(i+1000, len(add))]); err != nil {
+			return err
+		}
+	}
+	if len(refused) == 0 {
+		return nil
+	}
+	if taken == 0 { // it is not for one of them
+		return failed
+	}
+	log, now := c.Log, time.Now
+	if log == nil {
+		log = slog.Default()
+	}
+	if c.Now != nil {
+		now = c.Now
+	}
+	log.Warn("cloudflare does not accept some addresses; the others are blocked", "refused", refused, "error", failed.Error())
+	if c.refused == nil {
+		c.refused = map[string]time.Time{}
+	}
+	for _, k := range refused {
+		c.refused[k] = now().Add(refusedFor)
 	}
 	return nil
 }
