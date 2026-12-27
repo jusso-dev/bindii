@@ -54,18 +54,21 @@ const (
 )
 
 // note records an answer of the application, and reports whether it is a 404 for
-// which the request is not to blame.
-func (g *gonePages) note(rc *RequestContext, status int, now time.Time) bool {
+// which the request is not to blame, and whether the same address has had the
+// page before, whatever it gets now.
+func (g *gonePages) note(rc *RequestContext, status int, now time.Time) (blameless, had bool) {
 	r := rc.Request
 	if r.URL == nil {
-		return false
+		return false, false
 	}
 	worked := status >= 200 && status < 300 || status == http.StatusNotModified
 	missing := status == http.StatusNotFound
 	// Whoever is sent elsewhere or not let in has met the application as well.
 	there := worked || status >= 300 && status < 400 || status == http.StatusUnauthorized || status == http.StatusForbidden
-	if !there && !missing || missing && scoring.HeaderTricks(r.Header) != 0 {
-		return false
+	if !worked && scoring.HeaderTricks(r.Header) != 0 {
+		missing = false
+	} else {
+		had = !worked
 	}
 	g.once.Do(func() { g.seed, g.sites = maphash.MakeSeed(), map[uint64]*siteAway{} })
 	path := scoring.RequestPath(r.URL)
@@ -77,6 +80,7 @@ func (g *gonePages) note(rc *RequestContext, status int, now time.Time) bool {
 
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	had = had && g.own.has(own)
 	away := g.sites[site]
 	if there {
 		if worked && read {
@@ -94,9 +98,10 @@ func (g *gonePages) note(rc *RequestContext, status int, now time.Time) bool {
 			g.own.drop(away.own)
 			delete(g.sites, site)
 		}
-		return false
 	}
-	had := read && g.own.has(own)
+	if !missing {
+		return false, had
+	}
 	if read && g.common(page) {
 		if away == nil {
 			if len(g.sites) >= maxAway {
@@ -114,7 +119,7 @@ func (g *gonePages) note(rc *RequestContext, status int, now time.Time) bool {
 			away.own = own
 		}
 	}
-	return had || away != nil && away.whole(now)
+	return had || away != nil && away.whole(now), had
 }
 
 func (g *gonePages) hostHash(ip netip.Addr) uint64 {

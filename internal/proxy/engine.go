@@ -456,7 +456,8 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request, next http.Handler
 		if rc.FromApp {
 			rc.useKeptBody()
 			rc.resp.Broken, rc.resp.Worked = e.broken.note(rc, status, start)
-			rc.resp.Broken = e.gone.note(rc, status, start) || rc.resp.Broken
+			gone, had := e.gone.note(rc, status, start)
+			rc.resp.Broken, rc.resp.Had = rc.resp.Broken || gone, had
 			rc.resp.Known = e.known.note(rc, status)
 		}
 		if rw.bytes == 0 && !early {

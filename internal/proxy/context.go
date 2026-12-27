@@ -88,6 +88,9 @@ type ResponseMeta struct {
 	// Worked tells, of a server error, how often exactly the same request worked
 	// before: 0, 1 or more often.
 	Worked int
+	// Had reports that the application has served the same page to the same
+	// address before (see gonePages).
+	Had bool
 	// Known reports that the application has this endpoint (see
 	// knownEndpoints).
 	Known bool

@@ -71,6 +71,7 @@ type Event struct {
 	Broken             bool   // an error for which the request is not to blame: it worked before, or fails for others, too
 	Worked             int    // of a server error: how often exactly the same, but for times, worked before (2 is more than once)
 	Known              bool   // the application is known to have the endpoint, whatever it answers now
+	Had                bool   // it has served exactly the same page to the same address before
 	ByBindii           bool   // answered by Bindii (a decoy, tarpit or block), not the application
 	Credentials        bool   // carried a password: basic authentication, or a field for one
 	basic              uint64 // a hash of the user name and password of basic authentication

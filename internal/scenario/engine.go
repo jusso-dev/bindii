@@ -159,7 +159,7 @@ func (e *Engine) Process(ev *scoring.Event, score float64) []Match {
 	defer e.mu.Unlock()
 	set := e.set.Load()
 	past := e.sigs.history(ev, &base)
-	base.ServedBefore = past["evt.Client.IP"].served
+	base.ServedBefore = past["evt.Client.IP"].served || ev.Had
 	base.Outage = base.maybeBroken() && e.sigs.outage(ev)
 	// Scenarios differ only in what depends on the groupby field (PayloadChanged,
 	// PayloadSimilar and OftenRejected), so few inputs are built per event, not one each.

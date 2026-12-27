@@ -79,7 +79,7 @@ func (rc *RequestContext) completeEvent(ev *scoring.Event) {
 	ev.SearchGuess(rc.Request.URL.RawQuery, rc.bodyPrefix, rc.bodyCut())
 	ev.SetAnswer(rc.Response.Type, rc.Response.Location)
 	ev.Took = rc.Response.answered
-	ev.Broken, ev.Worked, ev.Known = rc.Response.Broken, rc.Response.Worked, rc.Response.Known
+	ev.Broken, ev.Worked, ev.Known, ev.Had = rc.Response.Broken, rc.Response.Worked, rc.Response.Known, rc.Response.Had
 	ev.RespBytes = rc.Response.Bytes
 	ev.ByBindii = !rc.FromApp // without scoring, nobody has said so
 }

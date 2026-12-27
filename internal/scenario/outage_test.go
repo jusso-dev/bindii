@@ -149,3 +149,33 @@ func TestRefusedPathsAreNoEnumeration(t *testing.T) {
 		}
 	}
 }
+
+// While an application is replaced, an office asks for dozens of pages that were
+// there a moment ago, and once it is back, everybody may have to sign in again.
+func TestRedeploymentIsNoScan(t *testing.T) {
+	word := func(i int) string { return kitchen[i%24] + "-" + kitchen[(i*7+i/24)%24] }
+	for name, c := range map[string]struct {
+		status      int
+		had, broken bool // see proxy.gonePages
+		held        bool
+	}{
+		"nothing is there":            {404, true, true, false},
+		"sessions are lost":           {401, true, false, false},
+		"forbidden from now on":       {403, true, false, true},
+		"pages that it never had":     {404, false, false, true},
+		"pages behind a login":        {401, false, false, true},
+		"the whole site is away":      {404, false, true, false},
+		"pages for others, forbidden": {403, false, false, true},
+	} {
+		e, held := bundled(t), false
+		for i := range 200 {
+			x := ev("203.0.113.50", time.Duration(i)*300*time.Millisecond, "/shop/"+word(i), c.status)
+			x.Had, x.Broken, x.Took = c.had, c.broken, 5*time.Millisecond
+			x.Client.CorrelationKey = "browser-" + word(i%40)
+			held = held || len(acted(run(e, x))) > 0
+		}
+		if held != c.held {
+			t.Errorf("%s: held %t", name, held)
+		}
+	}
+}

@@ -2,12 +2,17 @@ package proxy
 
 import (
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jusso-dev/bindii/internal/config"
 	"github.com/jusso-dev/bindii/internal/identity"
+	"github.com/jusso-dev/bindii/internal/scoring"
 )
 
 const goneShop = "http://shop.example"
@@ -19,6 +24,12 @@ type goneSite struct {
 }
 
 func (s *goneSite) ask(at time.Duration, ip, method, url string, status int, header ...string) bool {
+	forgiven, _ := s.answer(at, ip, method, url, status, header...)
+	return forgiven
+}
+
+// answer says as well whether the address had the page.
+func (s *goneSite) answer(at time.Duration, ip, method, url string, status int, header ...string) (forgiven, had bool) {
 	r := httptest.NewRequest(method, url, nil)
 	for i := 0; i+1 < len(header); i += 2 {
 		r.Header.Set(header[i], header[i+1])
@@ -28,7 +39,8 @@ func (s *goneSite) ask(at time.Duration, ip, method, url string, status int, hea
 }
 
 func goneTea(i int) string   { return fmt.Sprintf("%s/tea/%c%c", goneShop, 'a'+i%26, 'a'+i/26) }
-func gonePhone(i int) string { return fmt.Sprintf("198.51.100.%d", 1+i) }
+func gonePhone(i int) string { return fmt.Sprintf("198.18.%d.%d", i/250, 1+i%250) }
+func goneLater(i int) string { return fmt.Sprintf("203.0.113.%d", 1+i) } // visitors who miss pages
 
 func TestMissingPagesThatWereThere(t *testing.T) {
 	const office, other = "203.0.113.50", "198.51.100.7"
@@ -93,20 +105,13 @@ func TestSiteThatIsAway(t *testing.T) {
 		s := &goneSite{start: time.Now()}
 		away := func(at time.Duration) (last bool) {
 			for i := range max(c.pages, c.phones) {
-				last = s.ask(at, gonePhone(100+i%c.phones), "GET", goneTea(i%c.pages), 404)
+				last = s.ask(at, goneLater(i%c.phones), "GET", goneTea(i%c.pages), 404)
 			}
 			return last
 		}
-		for i := range c.pages {
-			for h, n := 0, 0; n < c.had; h++ { // addresses of n kinds
-				if k := s.kindOf(gonePhone(h)); k == uint64(n) {
-					s.ask(0, gonePhone(h), "GET", goneTea(i), 200)
-					n++
-				}
-			}
-		}
+		s.had(c.pages, c.had)
 		if !c.stranger {
-			s.ask(0, gonePhone(100), "GET", goneTea(0), 200)
+			s.ask(0, goneLater(0), "GET", goneTea(0), 200)
 		}
 		s.ask(time.Second, gonePhone(0), "GET", goneShop+"/", 200)
 		if away(time.Minute) && !c.want && c.between == "" && c.after < awayFor {
@@ -134,6 +139,105 @@ func TestSiteThatIsAway(t *testing.T) {
 		// The same pages, removed again, are no sign of anything.
 		if away(at+time.Minute) || s.ask(at+time.Minute, "192.0.2.99", "GET", goneShop+"/new", 404) {
 			t.Errorf("%s: the same pages did it twice", name)
+		}
+	}
+}
+
+// had lets so many addresses, of different kinds, have so many pages.
+func (s *goneSite) had(pages, by int) {
+	for h, n := 0, 0; n < by; h++ {
+		if s.kindOf(gonePhone(h)) == uint64(n) {
+			for i := range pages {
+				s.ask(0, gonePhone(h), "GET", goneTea(i), 200)
+			}
+			n++
+		}
+	}
+}
+
+// Whoever can remove one page of their own cannot use it again and again to have
+// pages that are hidden from them taken for a site that is away.
+func TestOnePageCannotSayTwiceThatASiteIsAway(t *testing.T) {
+	s := &goneSite{start: time.Now()}
+	s.had(20, 5)
+	s.ask(0, goneLater(0), "GET", goneTea(0), 200)
+	round := func(at time.Duration, from int) bool {
+		for i := range awayPages + 1 {
+			s.ask(at, goneLater(1+i%3), "GET", goneTea(from+i), 404)
+		}
+		s.ask(at, goneLater(0), "GET", goneTea(0), 404)
+		return s.ask(at, goneLater(5), "GET", goneShop+"/new", 404)
+	}
+	if !round(time.Minute, 1) {
+		t.Fatal("the site is not away the first time")
+	}
+	s.ask(time.Minute, goneLater(0), "GET", goneShop+"/", 200)
+	if round(2*time.Minute, 7) {
+		t.Error("the same page said so twice")
+	}
+}
+
+// An application that has lost its sessions answers with 401 what it has served to
+// the same address a moment ago.
+func TestPagesThatTheAddressHad(t *testing.T) {
+	const office, page = "203.0.113.50", goneShop + "/orders"
+	s := &goneSite{start: time.Now()}
+	s.ask(0, office, "GET", page, 200)
+	s.ask(0, office, "POST", goneShop+"/order", 200)
+	for name, c := range map[string]struct {
+		ip, method, url string
+		status          int
+		header          []string
+		want            bool
+	}{
+		"401":                     {office, "GET", page, 401, nil, true},
+		"403":                     {office, "GET", page, 403, nil, true},
+		"404":                     {office, "GET", page, 404, nil, true},
+		"500":                     {office, "GET", page, 500, nil, true},
+		"it works":                {office, "GET", page, 200, nil, false}, // nobody has to know
+		"for somebody else":       {"198.51.100.7", "GET", page, 401, nil, false},
+		"with another query":      {office, "GET", page + "?id=1", 401, nil, false},
+		"with something in it":    {office, "POST", goneShop + "/order", 401, nil, false},
+		"with a try in a header":  {office, "GET", page, 401, []string{"X-Name", "' or 1=1 --"}, false},
+		"a page that nobody knew": {office, "GET", goneShop + "/admin", 401, nil, false},
+	} {
+		if forgiven, had := s.answer(time.Second, c.ip, c.method, c.url, c.status, c.header...); had != c.want || forgiven != (c.want && c.status == 404) {
+			t.Errorf("%s: had %t, forgiven %t", name, had, forgiven)
+		}
+	}
+}
+
+func TestScenariosKnowWhatAnAddressHad(t *testing.T) {
+	var status atomic.Int64
+	status.Store(200)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(int(status.Load())) }))
+	defer up.Close()
+	cfg := deceptionConfig(t, up.URL, config.ModeEnforce)
+	cfg.Deception.Enabled = false
+	var got sync.Map
+	srv, _ := startServerWith(t, cfg, func(s *Server) {
+		s.Engine().AddObserver(ObserverFunc(func(rc *RequestContext) {
+			if ev, ok := rc.Annotations[annotationEvent].(*scoring.Event); ok {
+				got.Store(fmt.Sprint(ev.Client.IP, " ", ev.Status), [2]bool{ev.Had, ev.Rejected()})
+			}
+		}))
+	})
+	base := "http://" + srv.Addrs()[0].String()
+	getAs(t, base, "/orders", "203.0.113.50", nil)
+	for _, c := range []struct {
+		ip            string
+		status        int
+		had, rejected bool
+	}{
+		{"203.0.113.50", 401, true, false}, {"203.0.113.50", 404, true, false}, {"203.0.113.50", 403, true, true},
+		{"198.51.100.7", 401, false, false}, {"198.51.100.7", 404, false, true},
+	} {
+		status.Store(int64(c.status))
+		getAs(t, base, "/orders", c.ip, nil)
+		key := fmt.Sprint(c.ip, " ", c.status)
+		waitFor(t, func() bool { _, ok := got.Load(key); return ok })
+		if v, _ := got.Load(key); v != [2]bool{c.had, c.rejected} {
+			t.Errorf("%s: had and rejected %v", key, v)
 		}
 	}
 }
