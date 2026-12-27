@@ -578,3 +578,15 @@ func TestSessionOfEmbedded(t *testing.T) {
 		t.Errorf("%+v", r)
 	}
 }
+
+func TestNamesOfTokensOfThePage(t *testing.T) {
+	for name, want := range map[string]bool{
+		"csrf_token": true, "X-XSRF-TOKEN": true, "authenticity_token": true, "__RequestVerificationToken": true, "g-recaptcha-response-code": true,
+		"__VIEWSTATE": true, "javax.faces.ViewState": true, "AntiForgeryPassword": true, "logintoken": true, "LoginToken": true, "session_code": true,
+		"my_logintoken": false, "logintoken2": false, "session_code_2": false, "password": false, "otp": false, "": false,
+	} {
+		if got := noSecret(name); got != want {
+			t.Errorf("%q: %t", name, got)
+		}
+	}
+}

@@ -492,8 +492,21 @@ func (ev *Event) isForm() bool {
 // everybody may know.
 var namesThing = regexp.MustCompile(`(?i)(post|postal|zip|bar|country|lang|language|locale|currency|area|city|state|region|colou?r|product|item|article|status|error)[-_]?code$`)
 
-// noSecret matches names of tokens that a page has, and nobody has to know.
-var noSecret = regexp.MustCompile(`(?i)(csrf|xsrf|authenticity|antiforgery|requestverification|captcha|viewstate|^logintoken$|^session_code$)`)
+// noSecret reports names of tokens that a page has, and nobody has to know. It is
+// asked for every name that looks like a secret, of which a body can have
+// thousands, so it is no regular expression.
+func noSecret(name string) bool {
+	lower := lowerASCII(name)
+	if lower == "logintoken" || lower == "session_code" {
+		return true
+	}
+	for _, s := range []string{"csrf", "xsrf", "authenticity", "antiforgery", "requestverification", "captcha", "viewstate"} {
+		if strings.Contains(lower, s) {
+			return true
+		}
+	}
+	return false
+}
 
 // secretToken matches names of tokens that somebody gets by message or from a
 // device.
@@ -506,7 +519,7 @@ func kindOf(name string, codes bool) fieldKind {
 		return fieldOther
 	}
 	kind := secretKind(name, codes)
-	if kind != fieldOther && noSecret.MatchString(name) { // last, because somebody may send thousands of names
+	if kind != fieldOther && noSecret(name) { // last, because somebody may send thousands of names
 		return fieldOther
 	}
 	if kind == fieldOther {
