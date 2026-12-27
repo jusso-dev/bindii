@@ -42,7 +42,9 @@ type endpointSig struct {
 	endpoint uint64
 	payload  scoring.PayloadID
 	rejected float32
-	served   bool // the application has accepted a request there
+	longer   float32 // the same share, but of more requests: about the latest longerOf
+	n        uint8   // how many there have been, at most longerOf
+	served   bool    // the application has accepted a request there
 }
 
 // history is what an event looks like next to those of its group before it.
@@ -50,6 +52,7 @@ type history struct {
 	changed  bool // the payload differs from the one before
 	similar  bool // but not much
 	rejected bool // the application often rejects the group here, and not for what somebody among many mistypes
+	accepted bool // it accepts most of what the group sends here
 	guess    bool // another password for a user, see scoring.Guesses; similar if that is not sure
 	sprayed  bool // the same password for another user, see scoring.Guesses
 	served   bool // it has accepted a request of the group here before; see Evt.ServedBefore
@@ -80,6 +83,9 @@ func (h history) index() (i int) {
 	if h.retried {
 		i |= 64
 	}
+	if h.accepted {
+		i |= 128
+	}
 	return i
 }
 
@@ -91,6 +97,14 @@ const (
 	// client that has every other request rejected. One that has one in ten
 	// rejected does not get there.
 	oftenRejected = 0.3
+	// longerOf is about how many requests make up the longer share. Where a
+	// department sends the same form all day, or many visitors do, two rejections in
+	// a row are nothing special. mostAccepted is the longer share up to which most
+	// is accepted, once there have been minAccepted requests. Passwords have rules
+	// of their own, see scoring.Crowds.
+	longerOf     = 16
+	mostAccepted = 0.375
+	minAccepted  = 8
 	// madeWeight is that of the latest request in the share of those that create
 	// something, and oftenCreates is what a program reaches with the second thing
 	// that it creates. It looks whether each is there before.
@@ -118,14 +132,15 @@ func (e *sigEntry) seen(ev *scoring.Event, endpoint uint64, rejected bool) (h hi
 	rejected = rejected || guess
 	accepted := ev.Status >= 200 && ev.Status < 300 && !rejected
 	i := slices.IndexFunc(e.last, func(x endpointSig) bool { return x.endpoint == endpoint })
-	share := float32(0)
+	share, longer, n := float32(0), float32(0), uint8(0)
 	if i >= 0 {
-		share = e.last[i].rejected
+		share, longer, n = e.last[i].rejected, e.last[i].longer, e.last[i].n
 		change := e.last[i].payload.Change(payload).Tells(float64(share))
 		if typing && change == scoring.Different {
 			change = scoring.Similar
 		}
-		h.changed, h.similar, h.rejected, h.served = change != scoring.Same, change == scoring.Similar, share >= oftenRejected, e.last[i].served
+		h.changed, h.similar, h.rejected, h.served = change != scoring.Same, change == scoring.Similar, share >= oftenRejected && (longer > mostAccepted || ev.Guess() != 0), e.last[i].served
+		h.accepted = longer <= mostAccepted && n >= minAccepted
 	}
 	switch {
 	case ev.ByBindii:
@@ -138,11 +153,14 @@ func (e *sigEntry) seen(ev *scoring.Event, endpoint uint64, rejected bool) (h hi
 		i = maxEndpoints - 1
 	}
 	copy(e.last[1:i+1], e.last[:i])
+	n = min(n+1, longerOf)
 	share *= 1 - rejectedWeight
+	longer -= longer / float32(n)
 	if rejected {
 		share += rejectedWeight
+		longer += 1 / float32(n)
 	}
-	e.last[0] = endpointSig{endpoint: endpoint, payload: payload, rejected: share, served: h.served || accepted}
+	e.last[0] = endpointSig{endpoint: endpoint, payload: payload, rejected: share, longer: longer, n: n, served: h.served || accepted}
 	h.guess, h.sprayed, h.retried = guess, verdict == scoring.Sprayed, false
 	if ev.MayRetry() {
 		if e.retries == nil {

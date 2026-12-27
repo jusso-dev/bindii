@@ -55,6 +55,9 @@ actors:
   - type: school
     count: 1
     users_each: 60
+  - type: branch
+    count: 12
+    users_each: 8
   - type: ipv6_hopper
     count: 2
   - type: credential_guesser

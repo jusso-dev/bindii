@@ -70,6 +70,7 @@ type Evt struct {
 	PayloadChanged bool // payload differs from the group's previous one to the same endpoint
 	PayloadSimilar bool // it does, but most of it is the same
 	OftenRejected  bool // the application often rejects what the group sends to the endpoint
+	OftenAccepted  bool // the application accepts most of what the group sends to the endpoint
 	ServedBefore   bool // the application has accepted a request to the endpoint from the address before
 	Outage         bool // it has, answers with a server error now, and fails there for requests that worked before
 	SessionKey     string
@@ -200,7 +201,7 @@ func (f *Filter) String() string {
 }
 
 // historyFields are those that depend on what the group sent before.
-var historyFields = []string{"PayloadChanged", "PayloadSimilar", "OftenRejected", "OftenCreates"}
+var historyFields = []string{"PayloadChanged", "PayloadSimilar", "OftenRejected", "OftenAccepted", "OftenCreates"}
 
 // CompileFilter compiles a boolean expression. Empty means always true.
 func CompileFilter(src string) (*Filter, error) {

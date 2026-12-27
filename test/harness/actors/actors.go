@@ -119,7 +119,7 @@ type Actor struct {
 	rng        *rand.Rand
 	seq        *atomic.Int64
 	cookies    map[string]string
-	users      int    // shared NAT, offices and schools: users behind the address
+	users      int    // shared NAT, offices, schools and branches: users behind the address
 	lastBody   string // body of the last response (canary replayer)
 	clientMu   sync.Mutex
 	client     *http.Client
@@ -297,14 +297,14 @@ type Spec struct {
 	Type      string `yaml:"type"`
 	Count     int    `yaml:"count"`
 	IPsEach   int    `yaml:"ips_each"`   // proxy rotators
-	UsersEach int    `yaml:"users_each"` // shared NAT, offices, schools
+	UsersEach int    `yaml:"users_each"` // shared NAT, offices, schools, branches
 }
 
 // Types lists every actor type with its label.
 var Types = map[string]Label{
 	"browser": Benign, "mobile_api": Benign, "partner_api": Benign, "replay": Benign, "service": Benign, "crawler": Benign, "shared_nat": Benign, "scanner": Benign,
 	"phone_visitor": Benign, "dashboard": Benign, "file_sync": Benign, "broken_page": Benign,
-	"forgetful_user": Benign, "office_sign_in": Benign, "school": Benign,
+	"forgetful_user": Benign, "office_sign_in": Benign, "school": Benign, "branch": Benign,
 	"probe_mutate_retry": Adversarial, "encoding_rotation": Adversarial, "enumerator": Adversarial,
 	"schema_fuzzer": Adversarial, "machine_cadence": Adversarial, "proxy_rotator": Adversarial,
 	"decoy_seeker": Adversarial, "canary_replayer": Adversarial, "slow_low": Adversarial, "adaptive": Adversarial,
@@ -469,7 +469,7 @@ func Build(specs []Spec, seed uint64) ([]*Actor, error) {
 				a.IPs = append(a.IPs, al.take(pool))
 			}
 			a.UA, a.AcceptLang = fingerprint(s.Type, a.rng)
-			if s.Type == "shared_nat" || s.Type == "office_sign_in" || s.Type == "school" {
+			if s.Type == "shared_nat" || s.Type == "office_sign_in" || s.Type == "school" || s.Type == "branch" {
 				a.users = max(s.UsersEach, 1)
 			}
 			out = append(out, a)
@@ -506,6 +506,8 @@ func fingerprint(kind string, r *rand.Rand) (ua, lang string) {
 		return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36 Edg/128.0.0.0", "en-AU"
 	case "school":
 		return "Mozilla/5.0 (X11; CrOS x86_64 16093.0.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36", "en-AU,en;q=0.8"
+	case "branch":
+		return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 Edg/126.0.0.0", "en-AU,en;q=0.7"
 	case "service":
 		return "inventory-sync/2.3 (internal)", ""
 	case "partner_api":

@@ -15,6 +15,7 @@
     "schema_fuzzer": 2
   },
   "benign": {
+    "branch": 12,
     "broken_page": 8,
     "browser": 30,
     "crawler": 2,

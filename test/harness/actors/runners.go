@@ -31,6 +31,7 @@ var runners = map[string]func(ctx context.Context, a *Actor, env *Env){
 	"forgetful_user":     runForgetfulUser,
 	"office_sign_in":     runOfficeSignIn,
 	"school":             runOfficeSignIn, // when a lesson begins
+	"branch":             runBranch,
 	"probe_mutate_retry": runProbeMutateRetry,
 	"encoding_rotation":  runEncodingRotation,
 	"enumerator":         runEnumerator,
@@ -389,6 +390,32 @@ func runOfficeSignIn(ctx context.Context, a *Actor, env *Env) {
 				if !pause(ctx, env, user.jittered(30*time.Second, 15*time.Second)) {
 					return
 				}
+			}
+		})
+	}
+	wg.Wait()
+}
+
+// runBranch is a branch of a company, whose people enter one thing after another
+// into the same form all day. Every tenth time they get something wrong and
+// correct it. The other branches have the same browser.
+func runBranch(ctx context.Context, a *Actor, env *Env) {
+	auth := map[string]string{"Authorization": "Bearer branch-" + a.ID, "Accept": "application/json"}
+	var wg sync.WaitGroup
+	for range a.users {
+		clerk := &Actor{ID: a.ID, Type: a.Type, Label: a.Label, IPs: a.IPs, UA: a.UA, AcceptLang: a.AcceptLang, rng: newRand(a.rng.Uint64()), seq: a.seqPtr()}
+		wg.Go(func() {
+			defer clerk.CloseIdle() // see runSharedNAT
+			for pause(ctx, env, clerk.jittered(60*time.Second, 40*time.Second)) {
+				word := func() string { return wordlist[clerk.rng.IntN(len(wordlist))] }
+				name, price := word()+" "+word()+" "+word(), clerk.rng.IntN(500)
+				if clerk.rng.IntN(10) == 0 {
+					clerk.do(ctx, env, clerk.ip(0), "POST", "/api/items", "application/json", fmt.Sprintf(`{"name": "%s", "price": "%d,50"}`, name, price), auth)
+					if !pause(ctx, env, clerk.jittered(12*time.Second, 6*time.Second)) {
+						return
+					}
+				}
+				clerk.do(ctx, env, clerk.ip(0), "POST", "/api/items", "application/json", fmt.Sprintf(`{"name": "%s", "price": %d}`, name, price), auth)
 			}
 		})
 	}

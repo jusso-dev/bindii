@@ -269,3 +269,104 @@ func TestGuessesAmongPeople(t *testing.T) {
 		})
 	}
 }
+
+// People fill in a form, and correct it when it is refused: the staff of shops with
+// the same browser, a department behind one address, visitors at home.
+func TestFormsThatAreRefusedNowAndThen(t *testing.T) {
+	for name, c := range map[string]struct {
+		addresses, each int
+		every           time.Duration
+		wrong           float64
+		most            int // held in all runs together, by chance
+	}{
+		"forty shops of five, every tenth": {40, 5, time.Minute, .1, 0},
+		"forty shops of five, every fifth": {40, 5, time.Minute, .2, 2},
+		"a department of 100, every fifth": {1, 100, time.Minute, .2, 0},
+		"a department of 300, every tenth": {1, 300, time.Minute, .1, 0},
+		"3,000 visitors, every fifth":      {3000, 1, 10 * time.Minute, .2, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			n := 0
+			for seed := range uint64(4) {
+				n += len(heldForForms(t, forms(rand.New(rand.NewPCG(seed, 3)), c.addresses, c.each, c.every, c.wrong))) // #nosec G404 -- the same each time
+			}
+			if n > c.most {
+				t.Errorf("%d of %d addresses were held", n, 4*c.addresses)
+			}
+		})
+	}
+}
+
+// Whoever tries out what the form takes, from many addresses, is held as before,
+// next to a few visitors with the same browser, too.
+func TestFormsThatSomebodyTriesOut(t *testing.T) {
+	for name, shops := range map[string]int{"alone": 0, "next to ten shops": 10} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			for seed := range uint64(4) {
+				r := rand.New(rand.NewPCG(seed, 4)) // #nosec G404 -- the same each time
+				all := forms(r, shops, 1, time.Minute, .1)
+				for i := range 200 {
+					all = append(all, form{time.Duration(i) * time.Second, fmt.Sprintf("10.2.0.%d", 1+i%20),
+						fmt.Sprintf(`{"%s":%d,"%s":["%s"]}`, kitchen[r.IntN(24)], i, kitchen[r.IntN(24)], kitchen[r.IntN(24)]), 422})
+				}
+				caught := 0
+				for ip := range heldForForms(t, all) {
+					if ip[:4] == "10.2" {
+						caught++
+					}
+				}
+				if caught < 20 {
+					t.Errorf("seed %d: %d of 20 addresses held", seed, caught)
+				}
+			}
+		})
+	}
+}
+
+type form struct {
+	at     time.Duration
+	ip     string
+	body   string
+	status int
+}
+
+func forms(r *rand.Rand, addresses, each int, every time.Duration, wrong float64) (all []form) {
+	for a := range addresses {
+		for p := range each {
+			for at := time.Duration(r.Int64N(int64(every))); at < 10*time.Minute; at += every/2 + time.Duration(r.Int64N(int64(every))) {
+				name, street := kitchen[r.IntN(24)]+" "+kitchen[r.IntN(24)], kitchen[r.IntN(24)]+" street "+fmt.Sprint(r.IntN(200))
+				for refused := true; refused; at += 8*time.Second + time.Duration(r.Int64N(int64(12*time.Second))) {
+					phone, status := fmt.Sprint(400000000+r.IntN(99999999)), 201
+					if refused = r.Float64() < wrong; refused {
+						phone, status = phone[:5], 422
+					}
+					all = append(all, form{at, fmt.Sprintf("10.1.%d.%d", a/250, 1+a%250), fmt.Sprintf(`{"name":"%s","street":"%s","phone":"%s","clerk":%d}`, name, street, phone, p), status})
+				}
+			}
+		}
+	}
+	return all
+}
+
+func heldForForms(t *testing.T, all []form) map[string]bool {
+	t.Helper()
+	sort.SliceStable(all, func(i, j int) bool { return all[i].at < all[j].at })
+	e, out := bundled(t), map[string]bool{}
+	for _, f := range all {
+		x := ev(f.ip, f.at, "/api/orders", f.status)
+		x.Method, x.ContentType, x.Took = "POST", "application/json", 40*time.Millisecond
+		x.Client.CorrelationKey = "the browser of all"
+		x.SetText("/api/orders", "", []byte(f.body))
+		for _, m := range run(e, x) {
+			if m.Action == "log" {
+				continue
+			}
+			for _, a := range m.From {
+				out[a.String()] = true
+			}
+		}
+	}
+	return out
+}

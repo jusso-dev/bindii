@@ -19,6 +19,7 @@
     "slow_low": 0
   },
   "benign": {
+    "branch": 20,
     "broken_page": 20,
     "browser": 200,
     "crawler": 5,

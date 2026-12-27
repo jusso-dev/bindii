@@ -77,6 +77,28 @@ func TestPayloadChangedIsPerEndpoint(t *testing.T) {
 	}
 }
 
+// Where most is accepted, the odd rejection is no more than a mistake in a form.
+func TestOftenAccepted(t *testing.T) {
+	for name, c := range map[string]struct{ statuses, want string }{ // as below
+		"not enough yet": {"aaaaaaa", "......."},
+		"all":            {"aaaaaaaaaaaa", "........xxxx"},
+		"one in three":   {"aaraaraaraaraara", "........xxxxxxxx"},
+		"every other":    {"arararararararar", "................"},
+		"none":           {"rrrrrrrrrrrr", "............"},
+	} {
+		e := engineWith(t, mustParse(t, "name: t/o\ntype: trigger\nversion: 1\nfilter: 'evt.OftenAccepted'\ndecision: {action: log}\n"))
+		got := ""
+		for i, s := range c.statuses {
+			x := ev("192.0.2.12", time.Duration(i)*time.Second, "/", map[rune]int{'r': 422, 'a': 200}[s])
+			x.SetText("/api/orders", "", nil)
+			got += map[bool]string{true: "x", false: "."}[len(e.Process(x, 0)) == 1]
+		}
+		if got != c.want {
+			t.Errorf("%s: %s holds for %s, want %s", name, c.statuses, got, c.want)
+		}
+	}
+}
+
 // Rejections count per endpoint, and only if they are frequent.
 func TestOftenRejected(t *testing.T) {
 	for name, c := range map[string]struct {
@@ -86,7 +108,10 @@ func TestOftenRejected(t *testing.T) {
 		"all":              {"rrrrr", "..xxx"},
 		"every other one":  {"rararararararara", "...x.xxxxxxxxxxx"},
 		"one in ten":       {"aaaaaaaaaraaaaaaaaaraaaaaaaaar", ".............................."},
-		"two in a row":     {"aaaarraaaaaa", "......x....."},
+		"two in a row":     {"arraaaaaaaaa", "...x........"},
+		"two after others": {"aaaarraaaaaa", "............"}, // most is accepted
+		"three of seven":   {"aaaarrraaaaa", ".......xx..."},
+		"from now on":      {"aaaaaaaaaaaaaaaaaaaarrrrrrrrrr", "............................xx"},
 		"recovers":         {"rrrraaaaaaaa", "..xxxxxx...."},
 		"sign-in required": {"uuuuuuuu", "........"},
 	} {
