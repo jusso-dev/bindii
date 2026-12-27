@@ -196,14 +196,14 @@ A run that does better than its baseline passes and prints each improvement (ove
 
 Recorded on 27 December 2026 on an Apple M5 Max (18 cores), Go 1.27.5, bundled scenarios, and the default configuration except where the harness sets it: trusted proxies on loopback, campaign alerts off, no minimum shadow period, a tarpit cap of 8 seconds per connection (below the harness client's 10-second timeout), an inspection budget of 20 ms (profile `inspection_budget`), and the profile's allowlisted actor types.
 
-Why the budget is raised: when a request's inspection overruns `inspection.budget` (default 1 ms), Bindii fails open and skips the stages that are left, so that request is not scored. That is the right production behaviour, but on a shared CI runner, with every actor starting at the same instant, it made the first requests' outcomes depend on the runner. The `ci` run on GitHub once lost both canary replayers' decoy fetches this way. The report counts overruns (`inspection_budget_exceeded`); the recorded runs had none. Inspection latency itself is measured by the stage benchmarks and the load test below.
+Why the budget is raised: when a request's inspection overruns `inspection.budget` (default 1 ms), Bindii fails open and skips the stages that are left, so that request is not scored. That is the right production behaviour, but on a shared CI runner, with every actor starting at the same instant, it made the first requests' outcomes depend on the runner. The `ci` run on GitHub once lost both canary replayers' decoy fetches this way. The report counts overruns (`inspection_budget_exceeded`); the recorded runs, on a machine that was busy with other things, had between 1 and 77, fewer than one request in a thousand. Inspection latency itself is measured by the stage benchmarks and the load test below.
 
 | Profile | Mode | Actors (adversarial / benign) | Recall | Benign actor FP | Benign request FP | Median TTD |
 | --- | --- | --- | --- | --- | --- | --- |
-| `ci` (90s, speed 0.35) | shadow | 22 / 98 | 81.8% | 0% | 0% | 4.5 s (median 14.5 requests) |
-| `enforce` (2m, speed 0.35) | enforce | 14 / 83 | 100% | 0% | 0% | 4.9 s (median 15.5 requests) |
-| `mixed` (10m, full speed) | shadow | 55 / 370 | 81.8% | 0% | 0% | 12.5 s (median 14 requests) |
-| `mixed` with `--mode enforce` | enforce | 55 / 370 | 81.8% | 0% | 0% | 12.6 s (median 14 requests) |
+| `ci` (90s, speed 0.35) | shadow | 28 / 112 | 85.7% | 0% | 0% | 3.9 s (median 12 requests) |
+| `enforce` (2m, speed 0.35) | enforce | 20 / 97 | 100% | 0% | 0% | 4.6 s (median 13 requests) |
+| `mixed` (10m, full speed) | shadow | 70 / 397 | 85.7% | 0% | 0% | 9.6 s (median 12.5 requests) |
+| `mixed` with `--mode enforce` | enforce | 70 / 397 | 85.7% | 0% | 0% | 9.6 s (median 12 requests) |
 
 Per type (detected, median time to detect, median requests to detect):
 
@@ -212,34 +212,37 @@ Per type (detected, median time to detect, median requests to detect):
 | `decoy_seeker` | 2 / 2, 0.006 s, 1 | 5 / 5, 0.02 s, 1 |
 | `canary_replayer` | 2 / 2, 0.007 s, 1 | 5 / 5, 0.02 s, 1 |
 | `schema_fuzzer` | 2 / 2, 1.7 s, 11 | 5 / 5, 5.0 s, 11 |
+| `ipv6_hopper` | 2 / 2, 1.7 s, 13 | 5 / 5, 5.2 s, 13 |
 | `encoding_rotation` | 2 / 2, 2.2 s, 6 | 5 / 5, 7.0 s, 6 |
-| `enumerator` | 2 / 2, 4.6 s, 44 | 5 / 5, 13 s, 44 |
+| `credential_guesser` | 2 / 2, 3.0 s, 11 | 5 / 5, 8.7 s, 11 |
+| `enumerator` | 2 / 2, 4.8 s, 45.5 | 5 / 5, 13 s, 44 |
 | `adaptive` | 2 / 2, 4.8 s, 15.5 | 5 / 5, 17 s, 20 |
 | `probe_mutate_retry` | 4 / 4, 6.3 s, 15.5 | 10 / 10, 19 s, 17 |
 | `proxy_rotator` | 2 / 2, 6.5 s, 18.5 | 5 / 5, 17 s, 17 |
+| `password_batcher` | 2 / 2, 8.5 s, 3 | 5 / 5, 26 s, 3 |
 | `slow_low` | 0 / 2 | 0 / 5 |
 | `machine_cadence` | 0 / 2 | 0 / 5 |
 
-The `ci` profile gave the same recall (18 of 22) and the same median time to detect (4.5 s) in each of the last seven runs on this host, over as many versions. GitHub's shared runners are slower and noisier; the one-actor tolerance absorbs a single timing-dependent loss.
+The `ci` profile gave the same recall (24 of 28) in each of the last three runs on this host, with a median time to detect of 3.8 or 3.9 s. GitHub's shared runners are slower and noisier; the one-actor tolerance absorbs a single timing-dependent loss.
 
-Times to detect are longer in `mixed` because it runs at full speed (no pause multiplier), so the same number of requests takes longer. They are longer than in the results of 21 December 2026 (2.9 s in `ci`, 9.1 s in `mixed`), because requests that ordinary programs send as well count for less now: a form that is sent again with a small change, a dashboard that asks for another hour, all the requests of a page at once. No benign actor of any type (browsers, visitors with phones, dashboards, mobile and partner API clients, replayed sessions, shared NAT, crawlers, service clients, file synchronisation, visitors of a page that is broken) was flagged in any profile.
+Times to detect are longer in `mixed` because it runs at full speed (no pause multiplier), so the same number of requests takes longer. No benign actor of any type (browsers, visitors with phones, dashboards, mobile and partner API clients, replayed sessions, shared NAT, crawlers, service clients, file synchronisation, visitors of a page that is broken, people who mistype their password, offices that sign in at once) was flagged in any profile. The figures are not comparable with those before 27 December 2026, because three types of attackers and two of visitors have been added.
 
 Canary replays from a fresh identity were recognised by a canary reuse record for 2 of 2 replayers in `ci`, and 5 of 5 in `mixed` in both modes. In enforce mode every replay was also stopped on arrival (`canary_replay_stopped` 5 of 5): the canary reuse is the only thing that links the replaying identity to the decoy fetch, so this shows Bindii's canary path working under enforcement. None of the 780 background population clients was flagged in any run.
 
-Shadow and enforce compared on the same `mixed` actors: detection is identical (the same 45 of 55 actors, the same times to detect), because shadow mode computes the same actions it would enforce. Enforcement changes what attackers get: in enforce mode, with the harness's tarpit cap of 8 seconds per connection (the default `tarpit.max_duration` is 10 minutes, so held time in production would be far higher), they were held in the tarpit for a total of 16,714 seconds (about 4.6 hours of attacker time in a 10-minute run) and came back 15,583 times after being stopped. The run fails if the [automatic rollback](rollout.md#automatic-rollback) switches enforcement off, which attackers who come back that often must not achieve. No benign actor was challenged, blocked or tarpitted.
+Shadow and enforce compared on the same `mixed` actors: detection is identical (the same 60 of 70 actors, the same times to detect), because shadow mode computes the same actions it would enforce. Enforcement changes what attackers get: in enforce mode, with the harness's tarpit cap of 8 seconds per connection (the default `tarpit.max_duration` is 10 minutes, so held time in production would be far higher), they were held in the tarpit for a total of 21,132 seconds (about 5.9 hours of attacker time in a 10-minute run) and came back 16,742 times after being stopped. The run fails if the [automatic rollback](rollout.md#automatic-rollback) switches enforcement off, which attackers who come back that often must not achieve. No benign actor was challenged, blocked or tarpitted.
 
-In the `enforce` run, with the same 8-second cap, agents were held in the tarpit for a total of 1,048 seconds (about 17 minutes of attacker time in a two-minute run) and came back 3,053 times after being challenged, blocked or tarpitted.
+In the `enforce` run, with the same 8-second cap, agents were held in the tarpit for a total of 1,496 seconds (about 25 minutes of attacker time in a two-minute run) and came back 3,142 times after being challenged, blocked or tarpitted.
 
 ### Known gaps
 
-The issue sets a target of at least 90% recall on the `mixed` profile, with false positives under 0.1% of benign requests. False positives meet the target. **Recall does not**: the `mixed` profile records 81.8%, and the two types below account for the whole shortfall. The baselines gate on the recorded numbers, not on the 90% target, so CI catches regressions without failing on a gap that is known and explained here.
+The issue sets a target of at least 90% recall on the `mixed` profile, with false positives under 0.1% of benign requests. False positives meet the target. **Recall does not**: the `mixed` profile records 85.7%, and the two types below account for the whole shortfall. The baselines gate on the recorded numbers, not on the 90% target, so CI catches regressions without failing on a gap that is known and explained here.
 
 - `machine_cadence`: regular, fast reads of a normal listing endpoint (one request every 150 ms with no errors and no probing) are not detected. The behavioural `machine_cadence` detector contributes 15 points, below the challenge threshold of 40 on its own. The `bindii/agentic-machine-cadence` scenario only fires above a sustained 5 requests per second and is log-only. This is deliberate: fast, well-behaved API clients look the same, and Bindii prefers missing a scraper that never probes over challenging real integrations. Operators who want to stop fast scrapers can raise the scenario's action, or add a rate rule for the endpoint.
 - `slow_low`: one malformed write every eight seconds or so stays well under any rate and gives the scoring windows too little evidence. Its errors never reach the share or count that the error-feedback and probing detectors need inside their windows, and no scenario covers a single low-rate client. None were caught in the recorded runs. Longer windows would catch it at the cost of holding more state per client; operators can widen the probe-mutate-retry scenario's window for sensitive endpoints.
 
 ### What reaching 90% would cost
 
-Catching either type would reach the target (50 of 55). On 25 December 2026 this was tried on the `mixed` profile with extra rules, and with legitimate clients added that resemble the two types: import jobs whose rows are all refused because of a bug, people who fill in a form wrongly two to four times, developers who try requests against an API by hand every 30 seconds, and catalogue syncs that page through a listing at machine speed.
+Catching either type would reach the target (65 of 70). On 25 December 2026 this was tried on the `mixed` profile with extra rules, and with legitimate clients added that resemble the two types: import jobs whose rows are all refused because of a bug, people who fill in a form wrongly two to four times, developers who try requests against an API by hand every 30 seconds, and catalogue syncs that page through a listing at machine speed.
 
 | Extra rule (action `challenge`) | `slow_low` | `machine_cadence` | Legitimate clients flagged |
 | --- | --- | --- | --- |
