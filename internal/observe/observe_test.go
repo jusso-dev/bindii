@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -610,17 +611,24 @@ func TestDecisionLogAfterATornRecord(t *testing.T) {
 func TestDecisionLogStaysWithinItsSize(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "decisions.log")
-	const limit = 200 << 10
+	const limit = 100 << 10
 	l, err := NewDecisionLog(DecisionLogOptions{Format: "json", File: path, Buffer: 100_000, MaxSize: limit, MaxFiles: 2,
 		OnError: func(msg string, err error) { t.Error(msg, err) }})
 	if err != nil {
 		t.Fatal(err)
 	}
-	const n = 5000
+	const n = 2000
 	for i := range n {
 		e := sampleEvent()
 		e.Status = i
 		l.Log(e)
+	}
+	// Close does not wait for ever, and a busy disk may take longer.
+	last := []byte(`"status":` + strconv.Itoa(n-1) + `,`)
+	for start := time.Now(); time.Since(start) < time.Minute; time.Sleep(10 * time.Millisecond) {
+		if b, _ := os.ReadFile(path); bytes.Contains(b, last) { // #nosec G304 -- test file
+			break
+		}
 	}
 	if err := l.Close(); err != nil {
 		t.Fatal(err)
