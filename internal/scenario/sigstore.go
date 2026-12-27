@@ -393,6 +393,10 @@ func (s *sigStore) history(ev *scoring.Event, e *Evt) map[string]history {
 		}
 		out[k] = h
 	}
+	if h, ok := out["evt.Client.CorrelationKey"]; ok && out["evt.Client.IP"].rejected {
+		h.rejected = true // others with the same browser may do well, but not this one
+		out["evt.Client.CorrelationKey"] = h
+	}
 	rejected := e.Rejected || out["evt.Client.IP"].guess
 	e.crowd = s.crowds.SameBrowser(ev, endpoint, rejected)
 	if s.crowds.SameAddress(ev, endpoint, rejected) {

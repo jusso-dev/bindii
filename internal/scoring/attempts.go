@@ -51,7 +51,11 @@ func (ev *Event) searchAttempt(rawQuery string, body []byte, cut bool) {
 		return
 	}
 	body = Text(body, ev.fullType)
-	cut = cut || max(len(body), len(rawQuery)) > maxSearched
+	// Some applications read what no browser sends: a semicolon between fields, or
+	// parts of a form in another encoding.
+	cut = cut || max(len(body), len(rawQuery)) > maxSearched || ev.unreadable || strings.Contains(rawQuery, ";") ||
+		ev.ContentType == "application/x-www-form-urlencoded" && bytes.IndexByte(body, ';') >= 0 ||
+		ev.ContentType == "multipart/form-data" && bytes.Contains(bytes.ToLower(body), []byte("content-transfer-encoding"))
 	text := plainLetters(string(body[:min(len(body), maxSearched)]))
 	rawQuery = rawQuery[:min(len(rawQuery), maxSearched)]
 	if passwordFieldAt(text) < 0 && passwordFieldAt(rawQuery) < 0 {
@@ -69,10 +73,10 @@ func (ev *Event) searchAttempt(rawQuery string, body []byte, cut bool) {
 	rest.SetSeed(basicSeed)
 	like.SetSeed(basicSeed)
 	maybe.SetSeed(basicSeed)
-	_, _ = like.WriteString(ev.Method + "\x00" + ev.ContentType + "\x00")
+	_, _ = like.WriteString(lowerASCII(ev.Host) + "\x00" + ev.Method + "\x00" + ev.ContentType + "\x00")
 	_, _ = rest.WriteString(lowerASCII(ev.Host) + "\x00" + strings.ToLower(CleanPath(ev.RawPath)) + "\x00")
 	r, count, long, unclear := credentialReader{}, passwordCount{}, false, false
-	known := map[string]attemptName{}
+	known, token := map[string]attemptName{}, ""
 	for i, part := range []string{rawQuery, text} {
 		f, length := fields{parts: i == 1 && ev.ContentType == "multipart/form-data"}, 0
 		eachToken(part, func(w word) bool {
@@ -106,6 +110,11 @@ func (ev *Event) searchAttempt(rawQuery string, body []byte, cut bool) {
 				case secret || r.kind == fieldUser && name != "":
 				case r.kind == fieldMaybeUser && name != "":
 					_, _ = maybe.WriteString(name + "\x00" + w.text + "\x00")
+				case name != "" && (name == token || madeUp(w.text)): // new for each page, or for each browser
+					if name != token {
+						token = name
+						_, _ = like.WriteString(name + "\x00")
+					}
 				default:
 					_, _ = like.WriteString(name + "\x00" + w.text + "\x00")
 				}
@@ -141,6 +150,22 @@ func (ev *Event) searchAttempt(rawQuery string, body []byte, cut bool) {
 	if at.same != 0 || at.several != 0 {
 		ev.attempt = at
 	}
+}
+
+// madeUp reports a value that a program has made: a token, an id, or a time. There
+// are too many names for these to know them all.
+func madeUp(s string) bool {
+	switch classify(s) {
+	case "{uuid}", "{hex}", "{b64}":
+		return true
+	case "{int}":
+		return len(s) >= 10
+	}
+	var upper, lower, digit bool
+	for i := range len(s) {
+		upper, lower, digit = upper || 'A' <= s[i] && s[i] <= 'Z', lower || 'a' <= s[i] && s[i] <= 'z', digit || '0' <= s[i] && s[i] <= '9'
+	}
+	return len(s) >= 10 && upper && lower && digit
 }
 
 // attemptName is what the name of a field says about it.

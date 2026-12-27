@@ -77,7 +77,7 @@ const (
 	// maxCrowds bounds the places remembered. At least the latest of them are,
 	// and at most twice as many. maxMarks bounds the marks in all of them.
 	maxCrowds = 4096
-	maxMarks  = 1 << 19
+	maxMarks  = 1 << 20
 )
 
 // NewCrowds returns an empty memory.
@@ -157,9 +157,10 @@ func (c *Crowds) note(ev *Event, endpoint, common uint64, member uint32, rejecte
 	return mistake
 }
 
-// sweep drops the places where nobody has signed in lately, every ten minutes.
+// sweep drops the places where nobody has signed in lately, every ten minutes, and
+// every minute while there are too many marks: most of them are over by then.
 func (c *Crowds) sweep(minute int64) {
-	if minute-c.swept < 10 {
+	if since := minute - c.swept; since < 1 || since < 10 && c.entries < maxMarks {
 		return
 	}
 	c.swept, c.entries = minute, 0

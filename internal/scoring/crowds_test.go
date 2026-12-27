@@ -194,6 +194,77 @@ func TestMistakesOfAFewPeople(t *testing.T) {
 	}
 }
 
+// Forms to sign in have tokens, ids and times under many names. They are new for
+// each page or each browser, and say nothing about who signs in.
+func TestFormsToSignInWithTokens(t *testing.T) {
+	r := rand.New(rand.NewPCG(9, 9)) // #nosec G404 -- the same each time
+	hex := func(n int) string {
+		b := make([]byte, n)
+		for i := range b {
+			b[i] = "0123456789abcdef"[r.IntN(16)]
+		}
+		return string(b)
+	}
+	letters := func(n int) string {
+		b := make([]byte, n)
+		for i := range b {
+			b[i] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"[r.IntN(62)]
+		}
+		return string(b)
+	}
+	for name, c := range map[string]struct {
+		more func() string
+		want bool
+	}{
+		"nothing":           {func() string { return "" }, true},
+		"csrf_token":        {func() string { return "&csrf_token=" + letters(32) }, true},
+		"_token":            {func() string { return "&_token=" + letters(40) }, true},
+		"an id of the form": {func() string { return "&form_build_id=form-" + letters(43) }, true},
+		"an id of the browser": {func() string {
+			return "&device=" + hex(8) + "-" + hex(4) + "-4" + hex(3) + "-a" + hex(3) + "-" + hex(12)
+		}, true},
+		"a time":          {func() string { return fmt.Sprint("&loaded=", 1_800_000_000_000+r.Int64N(1_000_000)) }, true},
+		"what they chose": {func() string { return fmt.Sprint("&room=", r.IntN(100)) }, false}, // hardly two are alike
+	} {
+		s, n := &tries{c: NewCrowds()}, 0
+		for i := range 60 {
+			user := fmt.Sprint("user", i)
+			ev := s.event("192.0.2.1", "user="+user+"&password=secret-of-"+user+c.more(), 303, "/start")
+			s.c.SameAddress(ev, 1, false)
+			if i%4 == 3 {
+				ev = s.event("192.0.2.1", "user=other"+user+"&password=wrong"+c.more(), 401, "")
+				if s.c.SameAddress(ev, 1, true) {
+					n++
+				}
+			}
+		}
+		if got := n >= 10; got != c.want {
+			t.Errorf("%s: %d of 15 are mistakes", name, n)
+		}
+	}
+}
+
+// People who sign in at one site are no crowd for another.
+func TestCrowdsOfOneSite(t *testing.T) {
+	s := &tries{c: NewCrowds()}
+	at := func(host, user, password string, status int) *Event {
+		body := "user=" + user + "&password=" + password
+		ev := s.event("192.0.2.1", body, status, "/start")
+		ev.Host = host
+		ev.SearchGuess("", []byte(body), false)
+		return ev
+	}
+	for i := range 10 {
+		s.c.SameAddress(at("one.example", fmt.Sprint("user", i), fmt.Sprint("secret", i), 303), 1, false)
+	}
+	if !s.c.SameAddress(at("one.example", "ann", "wrong", 401), 1, true) {
+		t.Error("no crowd at all")
+	}
+	if s.c.SameAddress(at("two.example", "ann", "wrong", 401), 1, true) {
+		t.Error("they are one for another site")
+	}
+}
+
 // Whoever guesses may have an account, or make it look as if somebody got in.
 func TestCrowdsThatAreNone(t *testing.T) {
 	for name, gets := range map[string]func(s *tries, i int) *Event{
@@ -260,6 +331,7 @@ func TestCrowdsThatAreNone(t *testing.T) {
 		"more names than are read":     {"user1=a%[1]d&user2=b%[1]d&user3=c%[1]d&user4=d%[1]d&user5=e%[1]d&user=me&password=mine-%[1]d", "user1=a&user2=b&user3=c&user4=d&user5=e&user=victim&password=guess", false, false},
 		"what comes later is not read": {"user=user%d&password=wrong%[1]d&pad=x", "user=victim&password=guess&pad=x", true, false},
 		"nobody has read them":         {"user=user%d&password=wrong%[1]d", "user=victim&password=guess", false, true},
+		"a semicolon between fields":   {"user=junk%d;user=me&password=junk%[1]d;password=mine-alone", "user=x;user=victim&password=x;password=guess", false, false},
 	} {
 		s := &tries{c: NewCrowds()}
 		ask := func(body string, status int, location string) *Event {
@@ -300,6 +372,7 @@ func TestMoodleTestsTheSession(t *testing.T) {
 		"wrong password":               {"/login/index.php", "/login/index.php", "", false},
 		"back to where they come from": {"/login/index.php", "/login/index.php?testsession=1", "http://school.example/login/index.php?testsession=1", false},
 		"another application":          {"/login", "/login?testsession=1", "", false},
+		"back to what is no address":   {"/login/index.php", "http://school.example/%zz", "http://school.example/%zz", false},
 		"something else as well":       {"/login/index.php", "/login/index.php?testsession=1&error=1", "", false},
 	} {
 		crowds := NewCrowds()

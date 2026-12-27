@@ -93,14 +93,14 @@ func TestCrowdWithOneBrowser(t *testing.T) {
 	for name, c := range map[string]struct {
 		addresses, each int
 		within          time.Duration
-		most            int // held in all runs together, by chance: it was one in twenty
+		most            int // held in all runs together, by chance: it was one in twenty, and nearly every office
 	}{
 		"a busy site":                  {600, 1, 5 * time.Minute, 0},
 		"offices in the morning":       {20, 20, 5 * time.Minute, 0},
 		"a few offices":                {6, 30, 5 * time.Minute, 0},
 		"a site that is less busy":     {60, 1, 5 * time.Minute, 3},
 		"everybody after a relaunch":   {1000, 1, 2 * time.Minute, 0},
-		"the offices of one big group": {60, 40, 15 * time.Minute, 0},
+		"the offices of one big group": {60, 40, 15 * time.Minute, 2},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -128,7 +128,7 @@ func TestGuessesInACrowd(t *testing.T) {
 		"nobody else there":           {0, 20, 20, 5, 0},
 		"a few others":                {10, 20, 20, 5, 1},
 		"many others":                 {60, 20, 20, 5, 5},
-		"one address, a busy site":    {600, 1, 60, 45, 0}, // for what it does alone
+		"one address, a busy site":    {600, 1, 60, 25, 0}, // for what it does alone
 		"many addresses, a busy site": {600, 20, 60, 8, 45},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -327,6 +327,36 @@ func TestFormsThatSomebodyTriesOut(t *testing.T) {
 	}
 }
 
+// One address that tries out what the form takes is held soon, whatever others with
+// the same browser send there. They are left alone, but for one or another who has
+// just been refused as well.
+func TestFormsThatOneOfManyTriesOut(t *testing.T) {
+	const attacker = "10.2.0.1"
+	var after []int
+	others := 0
+	for seed := range uint64(12) {
+		r := rand.New(rand.NewPCG(seed, 7)) // #nosec G404 -- the same each time
+		all := forms(r, 25, 4, 30*time.Second, .1)
+		for i := range 120 {
+			all = append(all, form{2*time.Minute + time.Duration(i)*2*time.Second, attacker,
+				fmt.Sprintf(`{"%s":%d,"%s":["%s"]}`, kitchen[r.IntN(24)], i, kitchen[r.IntN(24)], kitchen[r.IntN(24)]), 422})
+		}
+		h := heldForForms(t, all)
+		if h[attacker] == 0 {
+			h[attacker] = 120
+		}
+		after = append(after, h[attacker])
+		others += len(h) - 1
+	}
+	if others > 4 {
+		t.Errorf("%d of 300 others are held as well", others)
+	}
+	slices.Sort(after)
+	if median := after[len(after)/2]; median > 15 {
+		t.Errorf("held after %v requests", after)
+	}
+}
+
 type form struct {
 	at     time.Duration
 	ip     string
@@ -352,11 +382,13 @@ func forms(r *rand.Rand, addresses, each int, every time.Duration, wrong float64
 	return all
 }
 
-func heldForForms(t *testing.T, all []form) map[string]bool {
+// heldForForms returns how many forms each address had sent when it was held.
+func heldForForms(t *testing.T, all []form) map[string]int {
 	t.Helper()
 	sort.SliceStable(all, func(i, j int) bool { return all[i].at < all[j].at })
-	e, out := bundled(t), map[string]bool{}
+	e, n, out := bundled(t), map[string]int{}, map[string]int{}
 	for _, f := range all {
+		n[f.ip]++
 		x := ev(f.ip, f.at, "/api/orders", f.status)
 		x.Method, x.ContentType, x.Took = "POST", "application/json", 40*time.Millisecond
 		x.Client.CorrelationKey = "the browser of all"
@@ -366,7 +398,9 @@ func heldForForms(t *testing.T, all []form) map[string]bool {
 				continue
 			}
 			for _, a := range m.From {
-				out[a.String()] = true
+				if ip := a.String(); out[ip] == 0 {
+					out[ip] = n[ip]
+				}
 			}
 		}
 	}

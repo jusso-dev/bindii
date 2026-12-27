@@ -123,8 +123,11 @@ func (ev *Event) SetHeaders(header http.Header) {
 	ev.unreadable = !readable(ev.fullType)
 	ev.sender = maphash.String(basicSeed, strings.Join(header["Authorization"], ",")+"\x00"+strings.Join(header["Cookie"], ";"))
 	if from := header.Get("Referer"); from != "" {
-		if u, err := url.Parse(from[:min(len(from), maxPathText)]); err == nil {
+		from = from[:min(len(from), maxPathText)]
+		if u, err := url.Parse(from); err == nil {
 			ev.cameFrom = page(u)
+		} else { // an application may send whoever is wrong back there all the same
+			ev.cameFrom = maphash.String(basicSeed, from)
 		}
 	}
 }
@@ -288,8 +291,11 @@ var moodleTest = regexp.MustCompile(`^testsession=\d+$`)
 // says that something went wrong.
 func (ev *Event) leadsBack(location string) bool {
 	u, err := url.Parse(location[:min(len(location), maxPathText)])
-	if err != nil || location == "" {
+	if location == "" {
 		return false
+	}
+	if err != nil {
+		return maphash.String(basicSeed, location[:min(len(location), maxPathText)]) == ev.cameFrom
 	}
 	if u.Path == "" && u.Host == "" { // ?error=1
 		return true
