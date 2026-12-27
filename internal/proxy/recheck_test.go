@@ -2,9 +2,11 @@ package proxy
 
 import (
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -132,5 +134,62 @@ func passingAnswer(t *testing.T, status int) {
 	}
 	if _, held := srv.Deception().Decisions().Lookup(clientFor("203.0.113.61"), "", time.Now(), decision.Skip{}); !held {
 		t.Error("the attacker who hit it was let go")
+	}
+}
+
+// Many servers are there before the application in them is, and answer
+// everything with 404 until then. What is a page a moment later must not become
+// a decoy: monitoring that asks for it would be held.
+func TestNoDecoysWhileTheApplicationStarts(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	cfg := deceptionConfig(t, "http://"+addr, config.ModeEnforce)
+	cfg.Deception.ExcludeIfUpstreamServes = true
+	srv, _ := startServer(t, cfg)
+	d := srv.Deception()
+	d.probeMu.Lock()
+	d.probeRetry, d.appSettles = 100*time.Millisecond, 2*time.Second
+	d.probeMu.Unlock()
+	d.startProbe(d.ctx, &cfg)          // again, with these times
+	time.Sleep(300 * time.Millisecond) // it finds nobody there
+	live := func() (n int, page bool) {
+		for _, d := range srv.Deception().Svc.Decoys() {
+			if off, _ := d.Disabled(); !off {
+				n++
+				page = page || d.Path == "/actuator/env"
+			}
+		}
+		return n, page
+	}
+	if ln, err = net.Listen("tcp", addr); err != nil {
+		t.Skip(err) // somebody else has the port now
+	}
+	var ready atomic.Bool
+	var first sync.Once
+	app := &http.Server{ReadHeaderTimeout: time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		first.Do(func() { time.AfterFunc(time.Second, func() { ready.Store(true) }) }) // a second after the check has begun
+		if !ready.Load() || r.URL.Path != "/actuator/env" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = io.WriteString(w, "a page of the application")
+	})}
+	go func() { _ = app.Serve(ln) }()
+	defer func() { _ = app.Close() }()
+	for start := time.Now(); ; time.Sleep(20 * time.Millisecond) {
+		n, page := live()
+		if page {
+			t.Fatalf("a page is a decoy %s after the server was there", time.Since(start))
+		}
+		if n > 0 {
+			break
+		}
+		if time.Since(start) > 20*time.Second {
+			t.Fatal("no decoys at all")
+		}
 	}
 }

@@ -17,7 +17,8 @@ services:
     logging: # without a limit, the log can fill the disk
       driver: json-file
       options: {max-size: "50m", max-file: "5"}
-    depends_on: [upstream]
+    depends_on: # an application without a healthcheck: depends_on: [upstream]
+      upstream: {condition: service_healthy}
     environment:
       BINDII_UPSTREAM__URL: http://upstream:8080
       BINDII_MODE: ${BINDII_MODE:-shadow}
@@ -56,6 +57,11 @@ services:
       - ./site:/usr/share/nginx/html:ro
     tmpfs:
       - /tmp:size=16m,uid=101,gid=101,mode=0700
+    healthcheck: # Bindii compares its decoys with an application that is ready
+      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:8080/"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
     # Not published: only Bindii can reach it.
 
 volumes:

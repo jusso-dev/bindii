@@ -45,8 +45,8 @@ type DeceptionService struct {
 	cfg         *config.Config
 	watch       map[string]*decoyWatch          // by decoy key; see recheck
 	pages       atomic.Pointer[map[pageAt]bool] // replaced as a whole
-	// recheckEvery is the constant of that name, but in tests.
-	recheckEvery time.Duration
+	// These are the constants of these names, but in tests.
+	recheckEvery, probeRetry, appSettles time.Duration
 	// sessionKey hashes the request's session token (set by FeedScoring).
 	sessionKey func(*RequestContext) string
 	// shared reports whether visitors who had no part in what the given
@@ -130,7 +130,7 @@ func NewDeceptionService(cfg *config.Config, pipeline *Engine, scen *ScenarioSer
 	store := NewMemoryDecisions(cfg.DecisionAPI.MaxDecisions)
 	d := &DeceptionService{Svc: svc, log: log.With("component", "deception"),
 		probed: map[string]string{}, clear: map[string]bool{}, decoyCfg: decoys, probeOn: probeOn, known: pipeline.known, streams: &pipeline.streams, upstreams: upstreamsOf(cfg),
-		cfg: cfg, watch: map[string]*decoyWatch{}, recheckEvery: recheckEvery}
+		cfg: cfg, watch: map[string]*decoyWatch{}, recheckEvery: recheckEvery, probeRetry: probeRetry, appSettles: appSettles}
 	d.store.Store(store)
 	d.rebuild()
 	d.mode.Store(cfg.Mode)
@@ -386,6 +386,15 @@ func upstreamsOf(cfg *config.Config) string {
 	return strings.Join(us, "\n")
 }
 
+const (
+	// probeRetry is when to try again first if the upstream was not there.
+	probeRetry = 10 * time.Second
+	// appSettles is how long to give an application that has just come up. Many
+	// servers answer everything with 404 until the application in them is ready,
+	// and then have a page where a decoy would be.
+	appSettles = 2 * time.Minute
+)
+
 // startProbe probes the current decoys in the background, retrying with
 // backoff while any result is inconclusive.
 func (d *DeceptionService) startProbe(ctx context.Context, cfg *config.Config) {
@@ -397,12 +406,26 @@ func (d *DeceptionService) startProbe(ctx context.Context, cfg *config.Config) {
 	d.wg.Add(1)
 	go func() {
 		defer d.wg.Done()
-		backoff := 10 * time.Second
-		for {
+		away := false // the upstream was not there the last time
+		for factor := time.Duration(1); ; {
 			d.probeMu.Lock()
 			decoys := d.decoyCfg
 			d.probeMu.Unlock()
 			served, clear, _, pending := probeAll(ctx, &cp, nil, decoys, d.known, d.log)
+			if away && len(served)+len(clear) > 0 {
+				away = false
+				d.probeMu.Lock()
+				settles := d.appSettles
+				d.probeMu.Unlock()
+				d.log.Info("the upstream has just come up; decoys stay disabled until it has had time to get ready", "wait", settles.String())
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(settles):
+				}
+				continue
+			}
+			away = pending > 0 && len(served)+len(clear) == 0
 			if !d.applyProbe(probe, decoys, served, clear) {
 				return
 			}
@@ -412,12 +435,15 @@ func (d *DeceptionService) startProbe(ctx context.Context, cfg *config.Config) {
 				}
 				return
 			}
+			d.probeMu.Lock()
+			retry := d.probeRetry
+			d.probeMu.Unlock()
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(backoff):
+			case <-time.After(min(factor*retry, 10*time.Minute)):
 			}
-			backoff = min(backoff*2, 10*time.Minute)
+			factor = min(factor*2, 64)
 		}
 	}()
 }
