@@ -16,7 +16,12 @@ import (
 // another, and one like the next. Some servers also read a body in whatever
 // character set the content type names, even those of mainframes. Anything else is
 // returned as it is.
+//
+// The first bytes are up to the client. A form is read as it is, whatever it
+// begins with: \xff\xfe&user=cook&password=kettle has a field with a strange name.
+// So where the body could be plain text as well, it is read both ways.
 func Text(body []byte, contentType string) []byte {
+	whole := body
 	order, size := binary.ByteOrder(binary.LittleEndian), 0
 	switch {
 	case bytes.HasPrefix(body, []byte{0xff, 0xfe, 0, 0}):
@@ -53,7 +58,29 @@ func Text(body []byte, contentType string) []byte {
 		}
 		out = utf8.AppendRune(out, r)
 	}
+	out = append(out, body...) // what is left is no character
+	switch mt := MediaType(contentType); {
+	case mt == "application/x-www-form-urlencoded" || mt == "multipart/form-data":
+		return append(append(slices.Clone(whole), '\n'), out...)
+	case hasWord(whole):
+		return append(append(out, '\n'), whole...)
+	}
 	return out
+}
+
+// hasWord reports four letters, digits or the like in a row. In UTF-16 there is a
+// zero between them, except in some words of Chinese.
+func hasWord(b []byte) bool {
+	n := 0
+	for _, c := range b {
+		if n++; c <= ' ' || c >= 0x7f {
+			n = 0
+		}
+		if n == 4 {
+			return true
+		}
+	}
+	return false
 }
 
 // asciiIn reports a character that is ASCII, and no control character but the

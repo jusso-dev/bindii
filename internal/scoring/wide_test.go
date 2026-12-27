@@ -40,8 +40,8 @@ func TestWideText(t *testing.T) {
 			}
 		}
 	}
-	// Half a character at the end, where the body was cut.
-	if got := string(Text(wide("kettle", 16, binary.LittleEndian, false)[:11], "")); got != "kettl" {
+	// Half a character at the end, where the body was cut, stays what it is.
+	if got := string(Text(wide("kettle", 16, binary.LittleEndian, false)[:11], "")); got != "kettle" {
 		t.Errorf("cut: %q", got)
 	}
 	for _, b := range []string{"", "k", "ke", "kettle", "\x00", "k\x00", "\x00\x00\x00\x18ftypheic", "RIFF\x24\x08\x00\x00WAVE", "\x01\x00\x02\x00\x03\x00\x04\x00", "\xff\xfe", "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR", "\xff\xd8\xff\xe0\x00\x10JFIF"} {
@@ -104,10 +104,31 @@ func TestTextOfMainframes(t *testing.T) {
 }
 
 // Strangers choose the bytes and the character set.
+// A form is one whatever it begins with, and so is JSON that somebody makes look
+// like something else.
+func TestStrangeBeginningsHideNothing(t *testing.T) {
+	for _, first := range []string{"\x000\x00&", "0\x00&\x00", "\xff\xfe&", "\xfe\xff&", "\xff\xfe\x00\x00&", "\x00\x00\xfe\xff&", "a\x00\x00\x00&\x00\x00\x00&", "\x00\x00\x00a\x00\x00\x00&"} {
+		seen := map[uint64]bool{}
+		for _, password := range []string{"kettle", "teapot", "saucer"} {
+			ev := &Event{Method: "POST", ContentType: asForm}
+			ev.SetText("/enter", "", []byte(first+"log=cook&pwd="+password))
+			ev.SetStatus(200)
+			seen[ev.Guess()] = true
+		}
+		if len(seen) != 3 || seen[0] {
+			t.Errorf("%q: %d of 3 passwords in a form", first, len(seen))
+		}
+		if got := string(Text([]byte(first+`{"q":"kettle"}`), "application/json")); !strings.Contains(got, `{"q":"kettle"}`) {
+			t.Errorf("%q: JSON is read as %q", first, got)
+		}
+	}
+}
+
 func FuzzText(f *testing.F) {
 	f.Add([]byte(`{"q":"kettle"}`), "application/json; charset=ibm037")
 	f.Add(wide(`{"q":"\U0001fad6"}`, 16, binary.BigEndian, true), "application/json; charset=utf-16")
 	f.Add(wide("<a/>", 32, binary.LittleEndian, false), "text/xml")
+	f.Add([]byte("\x000\x00000\xd8"), "0")
 	f.Fuzz(func(t *testing.T, body []byte, contentType string) {
 		before := string(body)
 		out := Text(body, contentType)
@@ -118,6 +139,12 @@ func FuzzText(f *testing.F) {
 			t.Errorf("%d bytes became %d", len(body), len(out))
 		}
 		read, _ := bytes.CutSuffix(out, append([]byte("\n"), body...)) // read both ways
+		read, _ = bytes.CutPrefix(read, append(bytes.Clone(body), '\n'))
+		for range 3 { // and what is left at the end is no character
+			if len(read) > 0 && !utf8.Valid(read) {
+				read = read[:len(read)-1]
+			}
+		}
 		if string(out) != before && !utf8.Valid(read) {
 			t.Errorf("%q", out)
 		}
