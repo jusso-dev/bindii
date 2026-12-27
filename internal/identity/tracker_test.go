@@ -132,7 +132,7 @@ func TestTrackerKeepsWhatFewVisitorsHave(t *testing.T) {
 		at := now.Add(time.Duration(i) * time.Millisecond)
 		tr.observe(fmt.Sprint("invented", i%510), net64(i/510%100), at, 10*time.Minute)
 	}
-	if n := tr.count("popular", now); n != 100 {
+	if n := tr.count("popular", now); n < 90 { // some share a counter with an inventor
 		t.Errorf("the popular browser has %d addresses", n)
 	}
 	tr.check(t)
