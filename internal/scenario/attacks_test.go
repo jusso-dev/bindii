@@ -54,6 +54,31 @@ func TestTypicalAttacks(t *testing.T) {
 			r.header = http.Header{"Content-Type": {form + "; charset=ibm037"}}
 			return r
 		}, 200, page, 20},
+		"passwords, 200 with JSON": {func(i int) request { return post("/api/login", asJSON, `{"user":"cook","password":"`+word(i)+`"}`) }, 200, asJSON, 62},
+		"passwords, 200, random field": {func(i int) request {
+			return post("/api/login", asJSON, `{"user":"cook","password":"`+word(i)+`","r":"`+word(i*5+2)+`"}`)
+		}, 200, asJSON, 62},
+		"passwords in GraphQL": {func(i int) request {
+			return post("/graphql", asJSON, `{"query":"mutation { login(email: \"cook@example.com\", password: \"`+word(i)+`\") { token } }"}`)
+		}, 200, asJSON, 62},
+		"passwords in variables of GraphQL": {func(i int) request {
+			return post("/graphql", asJSON, `{"query":"mutation L($e: String!, $p: String!) { login(email: $e, password: $p) { token } }","variables":{"email":"cook@example.com","password":"`+word(i)+`"}}`)
+		}, 200, asJSON, 62},
+		"the password of a share": {func(i int) request { return post("/s/unlock", asJSON, `{"password":"`+word(i)+`"}`) }, 200, asJSON, 62},
+		"fifty passwords at once, GraphQL": {func(i int) request {
+			b := `{"query":"mutation {`
+			for n := range 50 {
+				b += fmt.Sprintf(` a%d: login(email: \"cook@example.com\", password: \"%s%d\") { token }`, n, word(i*50+n), i)
+			}
+			return post("/graphql", asJSON, b+` }"}`)
+		}, 200, asJSON, 4},
+		"fifty passwords at once, a list": {func(i int) request {
+			b := `[`
+			for n := range 50 {
+				b += fmt.Sprintf(`{"user":"cook","password":"%s%d"},`, word(i*50+n), i)
+			}
+			return post("/api/login", asJSON, strings.TrimSuffix(b, ",")+`]`)
+		}, 200, asJSON, 4},
 		"codes, 401":                     {func(i int) request { return post("/login/otp", form, fmt.Sprintf("code=%06d", i*7919)) }, 401, page, 20},
 		"API keys in the header":         {func(i int) request { return with("X-Api-Key", word(i)+word(i*3+1)) }, 403, asJSON, -70},
 		"API keys in the query":          {func(i int) request { return get("/api/me", "api_key="+word(i)+word(i*3+1)) }, 401, asJSON, -70},

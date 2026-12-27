@@ -31,6 +31,8 @@ type sigEntry struct {
 	made float32
 	// guesses are those at forms.
 	guesses scoring.Guesses
+	// retries are those where the answer says nothing.
+	retries scoring.Retries
 }
 
 // endpointSig is the signature of the latest payload sent to an endpoint, and
@@ -51,6 +53,7 @@ type history struct {
 	sprayed  bool // the same password for another user, see scoring.Guesses
 	served   bool // it has accepted a request of the group here before; see Evt.ServedBefore
 	creates  bool // much of what the group sends creates something
+	retried  bool // the same request with another password, see scoring.Retries
 }
 
 // index numbers the kinds of history.
@@ -72,6 +75,9 @@ func (h history) index() (i int) {
 	}
 	if h.creates {
 		i |= 32
+	}
+	if h.retried {
+		i |= 64
 	}
 	return i
 }
@@ -136,7 +142,7 @@ func (e *sigEntry) seen(ev *scoring.Event, endpoint uint64, rejected bool) (h hi
 		share += rejectedWeight
 	}
 	e.last[0] = endpointSig{endpoint: endpoint, payload: payload, rejected: share, served: h.served || accepted}
-	h.guess, h.sprayed = guess, verdict == scoring.Sprayed
+	h.guess, h.sprayed, h.retried = guess, verdict == scoring.Sprayed, e.retries.Note(ev)
 	h.similar = h.similar || verdict == scoring.PerhapsGuess
 	return h
 }

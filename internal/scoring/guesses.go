@@ -25,6 +25,10 @@ type credentials struct {
 	cuts  [12]uint32
 	rest  uint32 // of all that is not secret in the request
 	marks uint64 // of what is between the words, whether there is a password or not
+	// several is how many passwords there are for one user, see Event.Passwords,
+	// and long is set if the password is longer than anybody guesses at.
+	several uint8
+	long    bool
 }
 
 // maxUsers is how many fields for a user name are looked at.
@@ -168,6 +172,7 @@ type credentialReader struct {
 	names int
 	// Values of several words are put together again.
 	passwords, codeValues, users, others [][]byte
+	passwordNames                        []string // without digits
 	elsewhere                            [][]byte // users in the query, if the password is in the body
 	digits                               bool     // on a card: there are three
 }
@@ -204,7 +209,10 @@ func (r *credentialReader) add(name, value string) (secret bool) {
 	}
 	switch r.kind {
 	case fieldPassword:
-		put(&r.passwords)
+		n := len(r.passwords)
+		if put(&r.passwords); len(r.passwords) > n {
+			r.passwordNames = append(r.passwordNames, strings.TrimRight(lowerASCII(name), "0123456789"))
+		}
 	case fieldCode:
 		put(&r.codeValues)
 		lower := lowerASCII(name)
@@ -289,9 +297,12 @@ func (r *credentialReader) credentials() (c credentials) {
 	if letters < minSecret {
 		return c
 	}
-	c.password = hash32(password)
+	c.password, c.long = hash32(password), letters > longestPassword && len(r.passwords) == 1
 	n := 0
-	for _, user := range users {
+	for i, user := range users {
+		if i > 0 && i == maxSecrets-1 { // all that did not fit, see add
+			break
+		}
 		u := userName(string(user))
 		if u == "" {
 			continue
@@ -306,7 +317,30 @@ func (r *credentialReader) credentials() (c credentials) {
 		c.users[n] = h
 		n++
 	}
+	if n == 1 {
+		c.several = r.several()
+	}
 	return c
+}
+
+// several counts the different passwords in fields of one name.
+func (r *credentialReader) several() (most uint8) {
+	for i, name := range r.passwordNames {
+		if slices.Contains(r.passwordNames[:i], name) {
+			continue
+		}
+		n := uint8(0)
+		for j, p := range r.passwords {
+			if r.passwordNames[j] == name && !slices.ContainsFunc(r.passwords[:j], func(q []byte) bool { return bytes.Equal(p, q) }) {
+				n++
+			}
+		}
+		most = max(most, n)
+	}
+	if most < 2 {
+		return 0
+	}
+	return most
 }
 
 // longestCode is more than any code has that somebody types. A longer one is a

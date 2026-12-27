@@ -77,17 +77,22 @@ type Evt struct {
 	Object         int  // see scoring.Event.Object
 	OftenCreates   bool // a good part of what the group sends creates something
 	Decoy          bool
-	Rejected       bool   // see scoring.Event.Rejected
-	KnownEndpoint  bool   // see scoring.Event.Known
-	Guess          int    // see scoring.Event.Guess
-	Key            int    // see scoring.Event.Key
-	Sprayed        bool   // the password was that of another user a moment ago; see scoring.Guesses
-	Encoding       string // comma-separated encoding indicators
-	Evasion        string // see scoring.Event.Evasion
-	ContentType    string
-	IsAsset        bool
-	BrowserLike    bool
-	Score          float64 // behaviour score from the scoring engine, 0..100
+	Rejected       bool // see scoring.Event.Rejected
+	KnownEndpoint  bool // see scoring.Event.Known
+	Guess          int  // see scoring.Event.Guess
+	Key            int  // see scoring.Event.Key
+	Sprayed        bool // the password was that of another user a moment ago; see scoring.Guesses
+	// PasswordRetried reports the same request as before with another password,
+	// see scoring.Retries, and Passwords how many there are, see
+	// scoring.Event.Passwords.
+	PasswordRetried bool
+	Passwords       int
+	Encoding        string // comma-separated encoding indicators
+	Evasion         string // see scoring.Event.Evasion
+	ContentType     string
+	IsAsset         bool
+	BrowserLike     bool
+	Score           float64 // behaviour score from the scoring engine, 0..100
 }
 
 // maybeBroken reports an error of the application at an endpoint where it has
@@ -364,7 +369,7 @@ func FromEvent(ev *scoring.Event, score float64) Evt {
 	e := Evt{
 		Time: ev.Time.Unix(), TimeMs: ev.Time.UnixMilli(), Method: tr(ev.Method), Host: tr(ev.Host), Path: tr(ev.Path), RawPath: tr(ev.RawPath),
 		QueryKeys: ev.QueryKeys, Status: ev.Status, RespBytes: int(ev.RespBytes), PayloadSig: int(cmp.Or(ev.PayloadHash, ev.PayloadSig)), // #nosec G115 -- a hash
-		SessionKey: ev.SessionKey, MatchedRule: ev.MatchedRule, Decoy: ev.Decoy, Rejected: ev.Rejected(), KnownEndpoint: ev.Known, Guess: int(ev.Guess()), Key: int(ev.Key()), // #nosec G115 -- a hash
+		SessionKey: ev.SessionKey, MatchedRule: ev.MatchedRule, Decoy: ev.Decoy, Rejected: ev.Rejected(), KnownEndpoint: ev.Known, Guess: guessOf(ev), Passwords: ev.Passwords(), Key: int(ev.Key()), // #nosec G115 -- a hash
 
 		IDValue:  int(ev.IDValue),
 		Object:   int(ev.Object), // #nosec G115 -- a hash
@@ -383,4 +388,14 @@ func FromEvent(ev *scoring.Event, score float64) Evt {
 		e.Client.Prefix = c.Prefix.String()
 	}
 	return e
+}
+
+// guessOf returns scoring.Event.Guess, or what it would be for a request with
+// several passwords, whatever the answer says.
+func guessOf(ev *scoring.Event) int {
+	g := ev.Guess()
+	if g == 0 && ev.Passwords() > 0 {
+		g = ev.Credential()
+	}
+	return int(g) // #nosec G115 -- a hash
 }

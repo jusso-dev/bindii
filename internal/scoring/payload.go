@@ -573,14 +573,18 @@ func payload(normPath, params, rawQuery string, body []byte, basic uint64, conte
 	}
 	if n := min(len(body), maxBodySignature); n > 0 {
 		text := string(body[:n])
+		quotes := func(s string) string { return s }
+		if strings.Contains(text, `\"`) && graphQL.MatchString(text[:min(n, 1<<10)]) {
+			quotes = plainQuotes
+		}
 		if boundary == "" || !strings.HasPrefix(text, "--"+boundary) { // nobody escapes letters between the parts of a form
-			text = plainLetters(text)
+			text = quotes(plainLetters(text))
 		}
 		section("b:", text)
 		if len(body) > n {
 			_, _ = h.Write(body[n:])
 			_, _ = rest.Write(body[n:])
-			end(string(body[max(n, len(body)-maxTail):]))
+			end(quotes(string(body[max(n, len(body)-maxTail):])))
 		}
 	}
 	for i := range v {
@@ -592,6 +596,13 @@ func payload(normPath, params, rawQuery string, body []byte, basic uint64, conte
 	c.rest, c.marks = uint32(rest.Sum64()), marks.Sum64() // #nosec G115 -- a part of a hash
 	return sig, max(h.Sum64(), 1), c
 }
+
+// graphQL matches the beginning of a request for GraphQL in JSON.
+var graphQL = regexp.MustCompile(`^[\s\[]*\{[^{}]{0,300}?"query"\s*:\s*"(\\[nrt]|[^"\\]){0,200}?(mutation|query|\{)`)
+
+// plainQuotes takes the backslashes from the quotes in GraphQL, where a string
+// is one in another string: {"query":"mutation { login(password: \"x\") }"}.
+func plainQuotes(text string) string { return strings.ReplaceAll(text, `\"`, `"`) }
 
 // PayloadSignature returns the simhash part of Payload.
 func PayloadSignature(normPath, rawQuery string, body []byte) uint64 {

@@ -383,7 +383,7 @@ func TestUserInTheAddress(t *testing.T) {
 // Whatever else is in a form, as long as it is the same each time, another
 // password for the same user is a guess, and the same one again is none.
 func FuzzGuesses(f *testing.F) {
-	for _, junk := range []string{"", "a=b&c=d", "form_id=login&op=Log+in", "user2=ann&email=b%40example.com", "pass=aaaa&otp=1234", `{"x":"`, "--b\r\n", "%", "log=x&login=1", strings.Repeat("a=b&", 400), "=&=&[]", "x=\x00\n<pwd>", "autologin=1&id=7"} {
+	for _, junk := range []string{"", "a=b&c=d", "form_id=login&op=Log+in", "user2=ann&email=b%40example.com", "pass=aaaa&otp=1234", `{"x":"`, "--b\r\n", "%", "log=x&login=1", strings.Repeat("a=b&", 400), "=&=&[]", "x=\x00\n<pwd>", "autologin=1&id=7", "\x000\x00", "\xff\xfe"} {
 		f.Add(junk, "", "/", "q=1", "x=1")
 		f.Add("", junk, "/login", "", "id=1' or 1=1")
 	}

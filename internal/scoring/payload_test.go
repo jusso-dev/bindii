@@ -18,6 +18,7 @@ func FuzzPayload(f *testing.F) {
 		f.Add("/login", "next=/&id=7", body, asForm, "text/html", uint16(401))
 		f.Add("/api/unlock/4711", body, "", "application/json", "", uint16(200))
 	}
+	f.Add("0", "0", "\x000\x000", "0", "", uint16(253))
 	f.Fuzz(func(t *testing.T, path, query, body, contentType, answer string, status uint16) {
 		event := func(body string) *Event {
 			ev := &Event{Method: "POST", ContentType: contentType}
