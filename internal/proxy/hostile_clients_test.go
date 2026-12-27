@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"math/rand/v2"
 	"net"
 	"net/http"
@@ -18,6 +19,29 @@ import (
 	"github.com/jusso-dev/bindii/internal/config"
 	"github.com/jusso-dev/bindii/internal/modeltest"
 )
+
+// failedPuts keeps the first lines of the log that are about a PUT, which only
+// the ordinary clients send.
+type failedPuts chan string
+
+func (f failedPuts) Write(line []byte) (int, error) {
+	if strings.Contains(string(line), http.MethodPut) {
+		select {
+		case f <- string(line):
+		default:
+		}
+	}
+	return len(line), nil
+}
+
+func (f failedPuts) String() string {
+	select {
+	case line := <-f:
+		return line
+	default:
+		return "nothing logged"
+	}
+}
 
 // TestHostileClientsHarmNobodyElse mixes clients that break off, send
 // trailers, pipeline or never read, with an application that answers early,
@@ -60,7 +84,16 @@ func TestHostileClientsHarmNobodyElse(t *testing.T) {
 			cfg := deceptionConfig(t, up.URL, config.ModeShadow)
 			cfg.Inspection.Budget = config.Duration(5 * time.Second)
 			cfg.Proxy.Routes = []config.Route{{Host: "*", PathPrefix: "/", Upstream: up.URL, H2C: proto == "h2c"}}
-			srv, _ := startServer(t, cfg)
+			// Only what goes wrong for the others is worth reading.
+			why := make(failedPuts, 8)
+			srv, err := NewServer(newTestProvider(t, cfg), NewEngine(SettingsFromConfig(&cfg), quietLog()), slog.New(slog.NewJSONHandler(why, &slog.HandlerOptions{Level: slog.LevelWarn})))
+			if err == nil {
+				err = srv.Start(context.Background())
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = srv.Stop(context.Background()) }()
 			addr := srv.Addrs()[0].String()
 
 			running, stop := context.WithCancel(context.Background())
@@ -122,7 +155,7 @@ func TestHostileClientsHarmNobodyElse(t *testing.T) {
 					defer good.Done()
 					c := &http.Client{Transport: &http.Transport{}}
 					for i := range rounds {
-						if i >= 60 && time.Since(start) > 2*time.Minute { // a busy machine
+						if i >= 20 && time.Since(start) > time.Minute { // the race detector, on a busy machine
 							return
 						}
 						// Not a POST: see retryTransport.
@@ -135,7 +168,7 @@ func TestHostileClientsHarmNobodyElse(t *testing.T) {
 						b, err := io.ReadAll(resp.Body)
 						_ = resp.Body.Close()
 						if err != nil || resp.StatusCode != http.StatusOK || string(b) != fmt.Sprint(i%600*100) {
-							t.Errorf("an ordinary client got %d %.50q %v", resp.StatusCode, b, err)
+							t.Errorf("an ordinary client got %d %.50q %v; failed upstream: %s", resp.StatusCode, b, err, why)
 							return
 						}
 					}

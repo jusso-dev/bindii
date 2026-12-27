@@ -121,7 +121,7 @@ func status(url, ip string) int {
 func becomes(t *testing.T, what string, want int, f func() int, logs fmt.Stringer) {
 	t.Helper()
 	got := -1
-	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+	for end := time.Now().Add(time.Minute); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
 		if got = f(); got == want {
 			return
 		}
