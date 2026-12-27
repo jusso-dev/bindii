@@ -46,9 +46,10 @@ type refusals struct {
 func (s *refusals) send(ip, contentType, body string, status int) bool {
 	s.n++
 	ev := req(client(ip, "a browser"), "POST", "/orders/check", "", body, status)
-	ev.Time, ev.ContentType = t0.Add(time.Duration(s.n)*time.Second), contentType
+	ev.Time, ev.ContentType = t0.Add(time.Duration(s.n)*2*time.Second), contentType
 	ev.SearchGuess("", []byte(body), false)
-	return s.d.GoesOn(&ev, 1)
+	goesOn, _ := s.d.GoesOn(&ev, 1)
+	return goesOn
 }
 
 func TestDraftsOfForms(t *testing.T) {
@@ -137,6 +138,40 @@ func TestDraftsOfOneWhoTriesThingsOut(t *testing.T) {
 	}
 }
 
+// Whoever adds something that says nothing to what they try out fills in no form.
+func TestDraftsThatHideSomething(t *testing.T) {
+	for name, next := range map[string]func(i int) (query, body string){ // the third part of them are tries, or more
+		"an empty form before each": func(i int) (string, string) {
+			return "", []string{`{"code":""}`, `{"code":"","a":""}`, fmt.Sprintf(`{"code":"%d","a":""}`, i*7919)}[i%3]
+		},
+		"a password, and then more fields": func(i int) (string, string) {
+			return "", fmt.Sprintf(`{"user":"ann","password":"guess%d"%s}`, i/3*7919, []string{"", `,"a":"1"`, `,"a":"1","b":"1"`}[i%3])
+		},
+		"the query, and a body that grows": func(i int) (string, string) {
+			return fmt.Sprint("code=", i*7919), `{"a":"` + strings.Repeat("x", i%100) + `"}`
+		},
+	} {
+		d, counted := NewDrafts(), 0
+		for i := range 300 {
+			query, body := next(i)
+			ev := req(client("192.0.2.1", "a browser"), "POST", "/orders/check", query, body, 422)
+			ev.Time, ev.ContentType = t0.Add(time.Duration(i)*time.Second), "application/json"
+			ev.SearchGuess(query, []byte(body), false)
+			if goesOn, _ := d.GoesOn(&ev, 1); !goesOn {
+				counted++
+			}
+		}
+		if counted < 88 { // it may begin twelve a minute, and then none
+			t.Errorf("%s: only %d of 100 count", name, counted)
+		}
+	}
+	ev := req(client("192.0.2.1", "a browser"), "POST", "/orders/check", "", "{}", 422)
+	ev.ContentType = "application/json"
+	if n := len(ev.readDraft([]byte(strings.Repeat("[", 4000) + "1" + strings.Repeat("]", 4000)))); n > 0 {
+		t.Errorf("%d fields of a form that is too deep", n)
+	}
+}
+
 func TestDraftsAreBounded(t *testing.T) {
 	s := &refusals{d: NewDrafts()}
 	ev := req(client("192.0.2.1", "a browser"), "POST", "/orders/check", "", `{"a":"1"}`, 422)
@@ -197,6 +232,93 @@ func TestDraftsStayLow(t *testing.T) {
 		}
 		if highest.Score >= 40 {
 			t.Errorf("%d people: %v for %+v", people, highest.Score, highest.Reasons)
+		}
+	}
+}
+
+// A program that waits for nothing is faster than somebody who types, also if it
+// goes on with several forms at a time.
+func TestDraftsThatAreTyped(t *testing.T) {
+	for pause, want := range map[time.Duration]bool{99 * time.Millisecond: false, 100 * time.Millisecond: true, 2 * time.Second: true} {
+		for _, forms := range []int{1, 5} {
+			d, at := NewDrafts(), t0
+			for step := range 30 {
+				for f := range forms {
+					body := fmt.Sprintf(`{"form":"%d","text":"%s"}`, f, strings.Repeat("x", 1+step))
+					ev := req(client("192.0.2.1", "a browser"), "POST", "/orders/check", "", body, 422)
+					ev.Time, ev.ContentType = at, "application/json"
+					ev.SearchGuess("", []byte(body), false)
+					if goesOn, typed := d.GoesOn(&ev, 1); step != 1 && goesOn != (step > 1) || typed != (want && goesOn) {
+						t.Fatalf("%d forms, one every %s, step %d: goes on %t, typed %t", forms, pause, step, goesOn, typed)
+					}
+				}
+				at = at.Add(pause)
+			}
+		}
+	}
+}
+
+// Some requests are no drafts, however much they look like it.
+func TestDraftsThatAreNone(t *testing.T) {
+	for name, c := range map[string]struct {
+		change func(ev *Event)
+		cut    bool
+		want   bool
+	}{
+		"a form":                   {func(*Event) {}, false, true},
+		"it is longer":             {func(*Event) {}, true, false},
+		"nothing is saved":         {func(ev *Event) { ev.Method = "GET" }, false, false},
+		"Bindii has answered":      {func(ev *Event) { ev.ByBindii = true }, false, false},
+		"with a trick in a header": {func(ev *Event) { ev.tricks = 1 }, false, false},
+		"with a trick in the form": {func(ev *Event) { ev.Encoding |= EncDouble }, false, false},
+		"each at another address":  {func(ev *Event) { ev.RawPath += fmt.Sprint("/", ev.Time.Unix()) }, false, false},
+	} {
+		d, got := NewDrafts(), false
+		for i := range 10 {
+			body := fmt.Sprintf(`{"text":"%s"}`, strings.Repeat("x", 1+i))
+			ev := req(client("192.0.2.1", "a browser"), "POST", "/orders/check", "", body, 422)
+			ev.Time, ev.ContentType = t0.Add(time.Duration(i)*time.Second), "application/json"
+			c.change(&ev)
+			ev.SearchGuess("", []byte(body), c.cut)
+			got, _ = d.GoesOn(&ev, 1)
+		}
+		if got != c.want {
+			t.Errorf("%s: %t", name, got)
+		}
+	}
+}
+
+// Many forms begin with the same letters.
+func TestDraftsThatBeginAlike(t *testing.T) {
+	d, counted := NewDrafts(), 0
+	for i := range 300 {
+		name := "smith" + strings.Repeat(string(rune('a'+i/5%26)), 5+i/130)
+		body := fmt.Sprintf(`{"name":"%s"}`, name[:2+2*(i%5)])
+		ev := req(client("192.0.2.1", "a browser"), "POST", "/orders/check", "", body, 422)
+		ev.Time, ev.ContentType = t0.Add(time.Duration(i)*1500*time.Millisecond), "application/json"
+		ev.SearchGuess("", []byte(body), false)
+		if goesOn, _ := d.GoesOn(&ev, 1); !goesOn {
+			counted++
+		}
+	}
+	if counted > 3 {
+		t.Errorf("%d of 300 count", counted)
+	}
+}
+
+// Another password counts, however seldom there is one, and whatever goes on with it.
+func TestDraftsWithPasswords(t *testing.T) {
+	d, at := NewDrafts(), t0
+	for i := range 20 {
+		for step, more := range []string{"", `,"a":"1"`, `,"a":"1","b":"1"`} {
+			body := fmt.Sprintf(`{"user":"ann","password":"guess%d"%s}`, i*7919, more)
+			ev := req(client("192.0.2.1", "a browser"), "POST", "/login", "", body, 422)
+			ev.Time, ev.ContentType = at, "application/json"
+			ev.SearchGuess("", []byte(body), false)
+			if goesOn, _ := d.GoesOn(&ev, 1); i > 0 && goesOn != (step > 0) {
+				t.Fatalf("password %d, step %d: %t", i, step, goesOn)
+			}
+			at = at.Add(10 * time.Second)
 		}
 	}
 }

@@ -92,6 +92,7 @@ type Event struct {
 	sentBack           bool        // or by sending the visitor back to it
 	searched           bool        // by SearchGuess
 	draft              []formValue // see Drafts
+	draftAt            uint64      // a hash of the path and the query of that, as they are
 	like               uint64      // of all in a request with a password but that, who signs in, and tokens; 0 if that is not known. See Crowds
 
 	// Derived attributes used by detectors.

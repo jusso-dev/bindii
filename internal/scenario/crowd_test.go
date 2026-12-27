@@ -526,9 +526,13 @@ func TestFormsThatAreCheckedMeanwhile(t *testing.T) {
 		"an office, while typing":         {1, 5, 3 * time.Minute, 1500 * time.Millisecond, 4, 0},
 		"an office, after each field":     {1, 20, 3 * time.Minute, 5 * time.Second, 100, 0},
 		"forty shops, after each field":   {40, 2, 3 * time.Minute, 5 * time.Second, 100, 16},
-		"a hundred homes, while typing":   {100, 1, 10 * time.Minute, 1500 * time.Millisecond, 4, 2},
+		"a hundred homes, while typing":   {100, 1, 10 * time.Minute, 1500 * time.Millisecond, 4, 6},
 		"a hundred homes, after a field":  {100, 1, 10 * time.Minute, 5 * time.Second, 100, 2},
 		"a few homes, after two of three": {5, 1, 2 * time.Minute, 3 * time.Second, 7, 0},
+		"an office, all at once":          {1, 20, 2 * time.Minute, 1500 * time.Millisecond, 4, 0},
+		"ten offices":                     {10, 10, 3 * time.Minute, 1500 * time.Millisecond, 4, 4},
+		"one who types fast":              {1, 1, 20 * time.Second, 200 * time.Millisecond, 1, 0},
+		"a thousand homes, while typing":  {1000, 1, 10 * time.Minute, 1500 * time.Millisecond, 4, 8},
 	} {
 		n := 0
 		for seed := range uint64(4) {
@@ -618,5 +622,53 @@ func TestFormsWithManyPages(t *testing.T) {
 	}
 	if held > 140 { // about one in thirty; it was one in fourteen
 		t.Errorf("%d of 3,000 were held", held)
+	}
+}
+
+// Five who try things out, one request a second in turn, get a little further
+// among others with the same browser, but not if they use tricks.
+func TestSomeWhoTryThingsOutAmongMany(t *testing.T) {
+	for name, c := range map[string]struct {
+		others, least, most int
+		format              string
+	}{
+		"alone":                      {0, 12, 20, `{"q":"%s %s %d"}`},
+		"among others":               {10, 34, 40, `{"q":"%s %s %d"}`},
+		"among others, with a trick": {10, 12, 28, `{"q":"%%2527%s%%2520%s %d"}`},
+	} {
+		var all []form
+		for i := range 200 {
+			at := time.Duration(i) * time.Second
+			for h := range c.others {
+				all = append(all, form{at + time.Duration(h)*50*time.Millisecond, fmt.Sprint("10.1.0.", 1+h), fmt.Sprintf(`{"q":"%s %d"}`, kitchen[(i+h)%24], h), 200})
+			}
+			all = append(all, form{at + 700*time.Millisecond, fmt.Sprint("10.2.0.", 1+i%5), fmt.Sprintf(c.format, kitchen[i%24], kitchen[i*7%24], i), 422})
+		}
+		n := 0
+		for ip, after := range heldForForms(t, all) {
+			if ip[:4] == "10.1" {
+				t.Errorf("%s: %s is held", name, ip)
+			}
+			n += after
+		}
+		if n < c.least || n > c.most {
+			t.Errorf("%s: %d requests before all are held", name, n)
+		}
+	}
+}
+
+// Twelve addresses send three things each that they may not send. That others with
+// the same browser are served is no excuse where addresses are counted.
+func TestFewTriesFromEachAddress(t *testing.T) {
+	var all []form
+	for i := range 36 {
+		at := time.Duration(i) * 4 * time.Second
+		for h := range 10 {
+			all = append(all, form{at + time.Duration(h)*50*time.Millisecond, fmt.Sprint("10.1.0.", 1+h), fmt.Sprintf(`{"name":"%s","n":%d}`, kitchen[(i+h)%24], h), 200})
+		}
+		all = append(all, form{at + time.Second, fmt.Sprint("10.2.0.", 1+i%12), fmt.Sprintf(`{"name":"%s %s","n":%d}`, kitchen[i%24], kitchen[i*7%24], i), 403})
+	}
+	if caught := heldForForms(t, all); len(caught) != 12 || caught["10.1.0.1"] > 0 {
+		t.Errorf("held: %v", caught)
 	}
 }

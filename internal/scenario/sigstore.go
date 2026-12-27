@@ -399,9 +399,10 @@ func (s *sigStore) history(ev *scoring.Event, e *Evt) map[string]history {
 		h.rejected = true // others with the same browser may do well, but not this one
 		out["evt.Client.CorrelationKey"] = h
 	}
-	if s.drafts.GoesOn(ev, endpoint) { // somebody fills in a form, and tries nothing out
+	if goesOn, typed := s.drafts.GoesOn(ev, endpoint); goesOn { // somebody fills in a form, and tries nothing out
 		for k, h := range out {
 			h.similar = h.similar || h.changed
+			h.changed = h.changed && !typed // however many are at it
 			out[k] = h
 		}
 	}

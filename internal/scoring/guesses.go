@@ -454,7 +454,7 @@ func isCaption(value string) bool {
 func (ev *Event) SearchGuess(rawQuery string, body []byte, cut bool) {
 	ev.searchAttempt(rawQuery, body, cut)
 	if ev.draft = nil; !cut {
-		ev.draft = ev.readDraft(body)
+		ev.draft, ev.draftAt = ev.readDraft(body), maphash.String(basicSeed, ev.RawPath+"?"+rawQuery)
 	}
 	if ev.searched || !ev.judged() && (!ev.isForm() || ev.Status < 200 || ev.Status > 303) {
 		return

@@ -431,7 +431,9 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, o *observation
 	gen := shortGen(now)
 	ph := maphash.String(seed, Verb(ev.Method)+" "+strings.ToLower(ev.Path)) // many servers do not look at the case
 	if o.kind == KeyIP {
-		o.mistake = o.crowds.SameAddress(ev, ph, rejected) || o.drafts.GoesOn(ev, ph)
+		if o.mistake = o.crowds.SameAddress(ev, ph, rejected); !o.mistake {
+			o.mistake, _ = o.drafts.GoesOn(ev, ph)
+		}
 	}
 	rejected = rejected && !o.mistake
 	for _, b := range []*Bucket{w.bucket(w.short[:], now/int64(time.Second)), w.bucket(w.long[:], now/int64(time.Minute))} {

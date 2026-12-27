@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Drafts knows forms that are not complete yet. Many pages send what is there to
@@ -29,6 +30,11 @@ type Drafts struct {
 // desk has the latest drafts of an address for an endpoint, the latest last.
 type desk struct {
 	drafts []draft
+	// seen are the latest different forms, those that began one and those that went on.
+	seen []uint32
+	// starts are when the latest forms were begun, in nanoseconds.
+	starts [maxStarts]int64
+	next   int
 	names  map[uint32]struct{} // of all fields there have been
 	// goOn is the share of the latest that went on with one before, of n at most
 	// draftsOf. Among what somebody tries out there is always something that has all
@@ -40,7 +46,12 @@ type desk struct {
 type draft struct {
 	fields []field // by name
 	secret uint64  // Event.guess: for passwords there are other rules
+	where  uint64  // Event.draftAt: whoever fills in a form does not change the address
 	steps  int     // that it has taken
+	since  int64   // when the first of them was, in nanoseconds
+	// begun is whether one of the steps was new when the form began, and not only
+	// what goes on with it. An empty form before each try would make all of them free.
+	begun bool
 }
 
 type field struct {
@@ -54,14 +65,22 @@ const (
 	// fields that the application knows could add one after another.
 	maxDraft       = 8 << 10
 	maxDraftFields = 40
-	// maxSteps is how often a form is sent until it is complete.
-	maxSteps = 150
+	// maxDraftName is how long all the names on the way to a value are.
+	maxDraftName = 512
+	// typing is how long somebody takes at least for each, on average: a page may
+	// send every letter, but a program that waits for nothing is faster.
+	typing = 100 * time.Millisecond
 	// draftsOf is of about how many drafts the share is taken, and mostGoOn what it
 	// has to be. The second one of a form gets there.
 	draftsOf = 16
 	mostGoOn = 0.5
 	// maxDrafts is how many people are at it at the same time.
 	maxDrafts = 12
+	// maxSeen is how many forms are known again: as many as a scenario remembers.
+	maxSeen = 128
+	// maxStarts is how many forms people behind an address begin within a minute.
+	// Whoever sends more things and adds a little to each tries them out.
+	maxStarts = 12
 	// maxDesks bounds the places remembered, as in Crowds.
 	maxDesks = 2048
 )
@@ -104,7 +123,14 @@ func (ev *Event) readDraft(body []byte) (all []formValue) {
 }
 
 // flatten adds the values of a document, each with the names on the way to it.
+// One with too many, or too deep in it, gets more than maxDraftFields.
 func flatten(all []formValue, name string, doc any) []formValue {
+	switch {
+	case len(all) > maxDraftFields:
+		return all
+	case len(name) > maxDraftName:
+		return make([]formValue, maxDraftFields+1)
+	}
 	switch x := doc.(type) {
 	case map[string]any:
 		for k, v := range x {
@@ -126,10 +152,11 @@ func flatten(all []formValue, name string, doc any) []formValue {
 
 // GoesOn records a form that the application has refused, and reports whether the
 // address sends forms that somebody is still filling in: nearly each of them is one
-// that it has sent before, with more in it.
-func (d *Drafts) GoesOn(ev *Event, endpoint uint64) bool {
+// that it has sent before, with more in it. If this one does, and has grown no
+// faster than that, it is typed.
+func (d *Drafts) GoesOn(ev *Event, endpoint uint64) (goesOn, typed bool) {
 	if len(ev.draft) == 0 || ev.ByBindii || !ev.Client.IP.IsValid() || ev.tricks != 0 || ev.Encoding.Evasion() != 0 {
-		return false
+		return false, false
 	}
 	key := maphash.Comparable(d.seed, struct {
 		host     string
@@ -147,7 +174,7 @@ func (d *Drafts) GoesOn(ev *Event, endpoint uint64) bool {
 		}
 		d.cur[key] = at
 	}
-	now := draft{secret: ev.guess(), steps: 1}
+	now := draft{secret: ev.guess(), where: ev.draftAt, steps: 1, since: ev.Time.UnixNano()}
 	values := make(map[uint32]string, len(ev.draft))
 	for _, f := range ev.draft {
 		x := field{name: d.hash(f.name), value: d.hash(f.value), n: len(f.value)}
@@ -157,32 +184,59 @@ func (d *Drafts) GoesOn(ev *Event, endpoint uint64) bool {
 		}
 	}
 	if len(at.names) > maxDraftFields {
-		return false
+		return false, false
 	}
 	// The same once more is no more of it.
 	slices.SortFunc(now.fields, func(a, b field) int { return cmp.Compare(a.name, b.name) })
 	if slices.ContainsFunc(at.drafts, func(before draft) bool {
-		return before.secret == now.secret && slices.Equal(before.fields, now.fields)
+		return before.secret == now.secret && before.where == now.where && slices.Equal(before.fields, now.fields)
 	}) {
-		return false
+		return false, false
 	}
 	i := slices.IndexFunc(at.drafts, func(before draft) bool {
-		return before.secret == now.secret && before.steps < maxSteps && !slices.ContainsFunc(before.fields, func(f field) bool {
+		return before.secret == now.secret && before.where == now.where && !slices.ContainsFunc(before.fields, func(f field) bool {
 			v, ok := values[f.name]
 			return !ok || len(v) < f.n || d.hash(v[:f.n]) != f.value
 		})
 	})
+	form := uint32(maphash.Comparable(d.seed, [2]uint64{now.secret, now.where})) // #nosec G115 -- a hash
+	for _, f := range now.fields {
+		form = uint32(maphash.Comparable(d.seed, [3]uint32{form, f.name, f.value})) // #nosec G115 -- a hash
+	}
+	fresh := !slices.Contains(at.seen, form)
+	if fresh {
+		if len(at.seen) >= maxSeen {
+			at.seen = slices.Delete(at.seen, 0, 1)
+		}
+		at.seen = append(at.seen, form)
+	}
+	free := i >= 0 && at.drafts[i].begun
+	now.begun = free || fresh
+	switch {
+	case free:
+	case !fresh: // many begin with the same letters, and nobody learns anything from that
+		free = now.secret == 0
+	default:
+		oldest, t := &at.starts[at.next%maxStarts], ev.Time.UnixNano()
+		// Another password or code is never a draft.
+		free = now.secret == 0 && t-*oldest > int64(time.Minute)
+		*oldest = t
+		at.next++
+	}
 	at.n = min(at.n+1, draftsOf)
 	at.goOn -= at.goOn / float32(at.n)
 	if i >= 0 {
 		at.goOn += 1 / float32(at.n)
 		now.steps += at.drafts[i].steps
+		now.since = at.drafts[i].since
+		typed = ev.Time.UnixNano()-now.since >= int64(now.steps-1)*int64(typing)
 		at.drafts = slices.Delete(at.drafts, i, i+1)
 	} else if len(at.drafts) >= maxDrafts {
 		at.drafts = slices.Delete(at.drafts, 0, 1)
 	}
 	at.drafts = append(at.drafts, now)
-	return at.goOn >= mostGoOn
+	goesOn = free && at.goOn >= mostGoOn
+	return goesOn, goesOn && typed
 }
 
 func (d *Drafts) hash(s string) uint32 {

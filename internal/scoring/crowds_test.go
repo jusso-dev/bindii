@@ -362,6 +362,10 @@ func TestCrowdsThatAreNone(t *testing.T) {
 		"what comes later is not read": {"user=user%d&password=wrong%[1]d&pad=x", "user=victim&password=guess&pad=x", true, false},
 		"nobody has read them":         {"user=user%d&password=wrong%[1]d", "user=victim&password=guess", false, true},
 		"a made-up value before":       {"action=Zz12345678&action=postpass&user=junk%d&password=junk%[1]d", "action=Zz12345678&action=login&user=victim&password=guess", false, false},
+		"a quote after the name":       {"action=postpass&user=junk%d&password=junk%[1]d", `action"=postpass&user=victim&password=guess`, false, false},
+		"a comma after the value":      {"action=postpass&user=junk%d&password=junk%[1]d", "action=postpass,&user=victim&password=guess", false, false},
+		"a comma at the end":           {"user=junk%d&password=junk%[1]d&action=postpass", "user=victim&password=guess&action=postpass,", false, false},
+		"a quote after the password":   {"user=junk%d&password=junk%[1]d&action=postpass&x=1", `user=victim&password=guess&"action=postpass&x=1`, false, false},
 		"a semicolon between fields":   {"user=junk%d;user=me&password=junk%[1]d;password=mine-alone", "user=x;user=victim&password=x;password=guess", false, false},
 	} {
 		s := &tries{c: NewCrowds()}
@@ -522,5 +526,27 @@ func TestSchoolStaysLow(t *testing.T) {
 	}
 	if highest.Score >= 25 { // a challenge takes 40
 		t.Errorf("%v for %+v", highest.Score, highest.Reasons)
+	}
+}
+
+// People who sign in have tokens of their own, made in many ways.
+func TestSignInsWithTokens(t *testing.T) {
+	const hex = "0123456789abcdef"
+	for name, token := range map[string]func(i int) string{
+		"nothing":          func(int) string { return "" },
+		"hexadecimal":      func(i int) string { return fmt.Sprintf("%s%016x", hex, i*7919*104729) },
+		"and a time":       func(i int) string { return fmt.Sprintf("%s%016x:%d", hex, i*7919*104729, 1766845000+i*13) },
+		"and a number":     func(i int) string { return fmt.Sprintf("%s%016x:%d", hex, i*7919*104729, i%7) },
+		"and a short one":  func(i int) string { return fmt.Sprintf("%s%016x:%x", hex, i*7919*104729, 40000+i*31) },
+		"and another":      func(i int) string { return fmt.Sprintf("%s%016x/%s%016x", hex, i*7919*104729, hex, i*104729*31) },
+		"with equal signs": func(i int) string { return fmt.Sprintf("%s%016x==", hex, i*7919*104729) },
+	} {
+		s := &tries{c: NewCrowds()}
+		for i := range 12 {
+			s.c.SameAddress(s.event("192.0.2.1", fmt.Sprintf("tok=%s&user=user%d&password=secret-of-%[2]d", token(i), i), 303, "/start"), 1, false)
+		}
+		if !s.c.SameAddress(s.event("192.0.2.1", fmt.Sprintf("tok=%s&user=ann&password=wrong", token(99)), 401, ""), 1, true) {
+			t.Errorf("%s: a mistake counts", name)
+		}
 	}
 }

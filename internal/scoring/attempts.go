@@ -79,7 +79,19 @@ func (ev *Event) searchAttempt(rawQuery string, body []byte, cut bool) {
 	known, token := map[string]attemptName{}, ""
 	for i, part := range []string{rawQuery, text} {
 		f, length := fields{parts: i == 1 && ev.ContentType == "multipart/form-data"}, 0
-		eachToken(part, func(w word) bool {
+		// What stands between the words counts as well: an application that is asked for
+		// action"=x or action=x, has not got the action x. But the last letters of a
+		// value that is left out belong to that.
+		left := false
+		end := eachToken(part, func(w word) bool {
+			between := w.before
+			if left {
+				between = between[max(strings.LastIndexAny(between, "&,\n"), 0):]
+				if strings.IndexAny(between, "&,\n") != 0 {
+					between = ""
+				}
+			}
+			left = true
 			name := f.next(w)
 			secret := r.add(name, w.text)
 			_, _ = rest.WriteString(w.before)
@@ -110,18 +122,21 @@ func (ev *Event) searchAttempt(rawQuery string, body []byte, cut bool) {
 				case secret || r.kind == fieldUser && name != "":
 				case r.kind == fieldMaybeUser && name != "":
 					_, _ = maybe.WriteString(name + "\x00" + w.text + "\x00")
-				case name != "" && name == token && w.before == "/": // more of the same value
+				case name != "" && name == token && strings.Trim(w.before, "/:") == "": // more of the same value
 				case name != "" && madeUp(w.text): // new for each page, or for each browser
 					token = name
-					_, _ = like.WriteString(name + "\x00")
+					_, _ = like.WriteString(strings.TrimRight(between, "/") + "\x00" + name + "\x00")
 				default:
-					token = ""
-					_, _ = like.WriteString(name + "\x00" + w.text + "\x00")
+					left = false
+					_, _ = like.WriteString(between + "\x00" + name + "\x00" + w.text + "\x00")
 				}
 			}
 			_ = rest.WriteByte(1)
 			return len(known) <= maxAttemptNames
 		})
+		if !left {
+			_, _ = like.WriteString(part[end:])
+		}
 		count.next()
 		r.sectionEnds()
 	}
