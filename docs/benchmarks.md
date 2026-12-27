@@ -200,44 +200,44 @@ A run that does better than its baseline passes and prints each improvement (ove
 
 ### Recorded results
 
-Recorded on 27 December 2026 on an Apple M5 Max (18 cores), Go 1.27.5, bundled scenarios, and the default configuration except where the harness sets it: trusted proxies on loopback, campaign alerts off, no minimum shadow period, a tarpit cap of 8 seconds per connection (below the harness client's 10-second timeout), an inspection budget of 20 ms (profile `inspection_budget`), and the profile's allowlisted actor types.
+Recorded on 28 December 2026 on an Apple M5 Max (18 cores), Go 1.27.5, bundled scenarios, and the default configuration except where the harness sets it: trusted proxies on loopback, campaign alerts off, no minimum shadow period, a tarpit cap of 8 seconds per connection (below the harness client's 10-second timeout), an inspection budget of 20 ms (profile `inspection_budget`), and the profile's allowlisted actor types.
 
-Why the budget is raised: when a request's inspection overruns `inspection.budget` (default 1 ms), Bindii fails open and skips the stages that are left, so that request is not scored. That is the right production behaviour, but on a shared CI runner, with every actor starting at the same instant, it made the first requests' outcomes depend on the runner. The `ci` run on GitHub once lost both canary replayers' decoy fetches this way. The report counts overruns (`inspection_budget_exceeded`); the recorded runs, on a machine that was busy with other things, had between 1 and 77, fewer than one request in a thousand. Inspection latency itself is measured by the stage benchmarks and the load test below.
+Why the budget is raised: when a request's inspection overruns `inspection.budget` (default 1 ms), Bindii fails open and skips the stages that are left, so that request is not scored. That is the right production behaviour, but on a shared CI runner, with every actor starting at the same instant, it made the first requests' outcomes depend on the runner. The `ci` run on GitHub once lost both canary replayers' decoy fetches this way. The report counts overruns (`inspection_budget_exceeded`); the recorded runs had none in about 720,000 requests, on a machine that was busy with other things. Inspection latency itself is measured by the stage benchmarks and the load test below.
 
 | Profile | Mode | Actors (adversarial / benign) | Recall | Benign actor FP | Benign request FP | Median TTD |
 | --- | --- | --- | --- | --- | --- | --- |
-| `ci` (90s, speed 0.35) | shadow | 28 / 112 | 85.7% | 0% | 0% | 3.9 s (median 12 requests) |
-| `enforce` (2m, speed 0.35) | enforce | 20 / 97 | 100% | 0% | 0% | 4.6 s (median 13 requests) |
-| `mixed` (10m, full speed) | shadow | 70 / 397 | 85.7% | 0% | 0% | 9.6 s (median 12.5 requests) |
-| `mixed` with `--mode enforce` | enforce | 70 / 397 | 85.7% | 0% | 0% | 9.6 s (median 12 requests) |
+| `ci` (90s, speed 0.35) | shadow | 28 / 131 | 85.7% | 0% | 0% | 3.9 s (median 12 requests) |
+| `enforce` (2m, speed 0.35) | enforce | 20 / 116 | 100% | 0% | 0% | 4.5 s (median 13 requests) |
+| `mixed` (10m, full speed) | shadow | 70 / 433 | 85.7% | 0% | 0% | 10.0 s (median 12 requests) |
+| `mixed` with `--mode enforce` | enforce | 70 / 433 | 85.7% | 0% | 0% | 10.0 s (median 12 requests) |
 
 Per type (detected, median time to detect, median requests to detect):
 
 | Type | `ci` | `mixed` |
 | --- | --- | --- |
-| `decoy_seeker` | 2 / 2, 0.006 s, 1 | 5 / 5, 0.02 s, 1 |
-| `canary_replayer` | 2 / 2, 0.007 s, 1 | 5 / 5, 0.02 s, 1 |
+| `decoy_seeker` | 2 / 2, 0.0048 s, 1 | 5 / 5, 0.023 s, 1 |
+| `canary_replayer` | 2 / 2, 0.0055 s, 1 | 5 / 5, 0.022 s, 1 |
 | `schema_fuzzer` | 2 / 2, 1.7 s, 11 | 5 / 5, 5.0 s, 11 |
-| `ipv6_hopper` | 2 / 2, 1.7 s, 13 | 5 / 5, 5.2 s, 13 |
+| `ipv6_hopper` | 2 / 2, 1.6 s, 13 | 5 / 5, 5.0 s, 13 |
 | `encoding_rotation` | 2 / 2, 2.2 s, 6 | 5 / 5, 7.0 s, 6 |
-| `credential_guesser` | 2 / 2, 3.0 s, 11 | 5 / 5, 8.7 s, 11 |
-| `enumerator` | 2 / 2, 4.8 s, 45.5 | 5 / 5, 13 s, 44 |
-| `adaptive` | 2 / 2, 4.8 s, 15.5 | 5 / 5, 17 s, 20 |
-| `probe_mutate_retry` | 4 / 4, 6.3 s, 15.5 | 10 / 10, 19 s, 17 |
-| `proxy_rotator` | 2 / 2, 6.5 s, 18.5 | 5 / 5, 17 s, 17 |
-| `password_batcher` | 2 / 2, 8.5 s, 3 | 5 / 5, 26 s, 3 |
+| `credential_guesser` | 2 / 2, 3.2 s, 11 | 5 / 5, 9.8 s, 11 |
+| `enumerator` | 2 / 2, 4.6 s, 44 | 5 / 5, 13 s, 44 |
+| `adaptive` | 2 / 2, 5.7 s, 18.5 | 5 / 5, 17 s, 20 |
+| `probe_mutate_retry` | 4 / 4, 6.5 s, 16 | 10 / 10, 19 s, 17 |
+| `proxy_rotator` | 2 / 2, 7.3 s, 21 | 5 / 5, 17 s, 17 |
+| `password_batcher` | 2 / 2, 8.4 s, 3 | 5 / 5, 24 s, 3 |
 | `slow_low` | 0 / 2 | 0 / 5 |
 | `machine_cadence` | 0 / 2 | 0 / 5 |
 
-The `ci` profile gave the same recall (24 of 28) in each of the last three runs on this host, with a median time to detect of 3.8 or 3.9 s. GitHub's shared runners are slower and noisier; the one-actor tolerance absorbs a single timing-dependent loss.
+The `ci` profile gave the same recall (24 of 28) in each of the last three runs on this host, with a median time to detect of 3.9 s. GitHub's shared runners are slower and noisier; the one-actor tolerance absorbs a single timing-dependent loss.
 
-Times to detect are longer in `mixed` because it runs at full speed (no pause multiplier), so the same number of requests takes longer. No benign actor of any type (browsers, visitors with phones, dashboards, mobile and partner API clients, replayed sessions, shared NAT, crawlers, service clients, file synchronisation, visitors of a page that is broken, people who mistype their password, offices that sign in at once) was flagged in any profile. The figures are not comparable with those before 27 December 2026, because three types of attackers and two of visitors have been added.
+Times to detect are longer in `mixed` because it runs at full speed (no pause multiplier), so the same number of requests takes longer. No benign actor of any type (browsers, visitors with phones, dashboards, mobile and partner API clients, replayed sessions, shared NAT, crawlers, service clients, file synchronisation, visitors of a page that is broken, people who mistype their password, offices and schools that sign in at once, branches of a company, people whose form is checked while they fill it in) was flagged in any profile. The figures are not comparable with those before 27 December 2026, because three types of attackers and five of visitors have been added since.
 
 Canary replays from a fresh identity were recognised by a canary reuse record for 2 of 2 replayers in `ci`, and 5 of 5 in `mixed` in both modes. In enforce mode every replay was also stopped on arrival (`canary_replay_stopped` 5 of 5): the canary reuse is the only thing that links the replaying identity to the decoy fetch, so this shows Bindii's canary path working under enforcement. None of the 780 background population clients was flagged in any run.
 
-Shadow and enforce compared on the same `mixed` actors: detection is identical (the same 60 of 70 actors, the same times to detect), because shadow mode computes the same actions it would enforce. Enforcement changes what attackers get: in enforce mode, with the harness's tarpit cap of 8 seconds per connection (the default `tarpit.max_duration` is 10 minutes, so held time in production would be far higher), they were held in the tarpit for a total of 21,132 seconds (about 5.9 hours of attacker time in a 10-minute run) and came back 16,742 times after being stopped. The run fails if the [automatic rollback](rollout.md#automatic-rollback) switches enforcement off, which attackers who come back that often must not achieve. No benign actor was challenged, blocked or tarpitted.
+Shadow and enforce compared on the same `mixed` actors: detection is identical (the same 60 of 70 actors, the same times to detect), because shadow mode computes the same actions it would enforce. Enforcement changes what attackers get: in enforce mode, with the harness's tarpit cap of 8 seconds per connection (the default `tarpit.max_duration` is 10 minutes, so held time in production would be far higher), they were held in the tarpit for a total of 20,739 seconds (about 5.8 hours of attacker time in a 10-minute run) and came back 16,839 times after being stopped. The run fails if the [automatic rollback](rollout.md#automatic-rollback) switches enforcement off, which attackers who come back that often must not achieve. No benign actor was challenged, blocked or tarpitted.
 
-In the `enforce` run, with the same 8-second cap, agents were held in the tarpit for a total of 1,496 seconds (about 25 minutes of attacker time in a two-minute run) and came back 3,142 times after being challenged, blocked or tarpitted.
+In the `enforce` run, with the same 8-second cap, agents were held in the tarpit for a total of 1,496 seconds (about 25 minutes of attacker time in a two-minute run) and came back 3,165 times after being challenged, blocked or tarpitted.
 
 ### Known gaps
 
