@@ -317,20 +317,20 @@ func TestPicturesOverASlowLineArrive(t *testing.T) {
 func TestOneClientDoesNotShortenTheWaitOfOthers(t *testing.T) {
 	s := &slowReaders{few: 3, many: 10, turns: 2000, long: time.Hour, short: time.Minute}
 	for range 1000 {
-		s.tooLong("192.0.2.1", true, false, time.Second)
+		s.tooLong("192.0.2.1", true, usual, time.Second)
 	}
-	if s.tooLong("192.0.2.2", true, false, 2*time.Minute) {
+	if s.tooLong("192.0.2.2", true, usual, 2*time.Minute) {
 		t.Error("the only one of another client ended after the short time")
 	}
-	if !s.tooLong("192.0.2.1", false, false, 2*time.Minute) || s.tooLong("192.0.2.1", false, true, 2*time.Minute) {
+	if !s.tooLong("192.0.2.1", false, usual, 2*time.Minute) || s.tooLong("192.0.2.1", false, itsTurn, 2*time.Minute) {
 		t.Error("one of the thousand did not, or one that may be patient did")
 	}
 	for i := range 3 {
 		for range 3 {
-			s.tooLong(fmt.Sprint(i), true, false, time.Second)
+			s.tooLong(fmt.Sprint(i), true, usual, time.Second)
 		}
 	}
-	if !s.tooLong("192.0.2.2", false, false, 2*time.Minute) {
+	if !s.tooLong("192.0.2.2", false, usual, 2*time.Minute) {
 		t.Error("many clients with a few each do not count")
 	}
 	for range 999 {
@@ -573,5 +573,24 @@ func TestSlowApplicationIsRecordedAtTheEnd(t *testing.T) {
 	_ = resp.Body.Close()
 	if m := <-seen; n != 8*16 || m.Bytes != n || m.Duration < 2*time.Second {
 		t.Errorf("the client got %d bytes; %d are on record after %s", n, m.Bytes, m.Duration)
+	}
+}
+
+// A proxy in front has the responses of many, so any number of them may wait for
+// the long time, over HTTP/2 as well.
+func TestResponsesToAProxyInFrontMayWait(t *testing.T) {
+	for addr, proxy := range map[string]bool{"10.0.0.1:1": true, "198.51.100.7:1": false} {
+		s := &slowReaders{few: 3, many: 10, turns: 20, long: time.Hour, short: time.Minute}
+		w := testTable(1000).add(&fakeConn{from: addr}, s)
+		rw := &respWriter{w: httptest.NewRecorder()}
+		s.response(rw, w.client, w)
+		for name, p := range map[string]*pendingWrite{"HTTP/1.1": &w.pending, "HTTP/2": &rw.pending} {
+			for range 30 {
+				s.tooLong(name, true, p.patient(), time.Second)
+			}
+			if got := s.tooLong(name, false, p.patient(), 2*time.Minute); got == proxy {
+				t.Errorf("%s to %s: cut off after two minutes: %t", name, addr, got)
+			}
+		}
 	}
 }

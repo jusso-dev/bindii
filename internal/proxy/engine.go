@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jusso-dev/bindii/internal/config"
+	"github.com/jusso-dev/bindii/internal/deception"
 	"github.com/jusso-dev/bindii/internal/identity"
 	"github.com/jusso-dev/bindii/internal/logging"
 )
@@ -766,7 +767,7 @@ func writeGeneric(w http.ResponseWriter, status int) {
 	h.Set("Cache-Control", "no-store")
 	h.Set("X-Content-Type-Options", "nosniff")
 	body := http.StatusText(status) + "\n"
-	h.Set("Content-Length", strconv.Itoa(len(body)))
+	deception.SetLength(h, len(body))
 	w.WriteHeader(status)
 	_, _ = io.WriteString(w, body)
 }

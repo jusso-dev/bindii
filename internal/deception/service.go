@@ -234,9 +234,17 @@ func (s *Service) ServeDecoy(w http.ResponseWriter, r *http.Request, d *Decoy, k
 	writeWhole(w, status, body)
 }
 
+// SetLength sets the length of a response, unless an application that has Bindii
+// in it compresses what it gets: the length is another one then.
+func SetLength(h http.Header, n int) {
+	if h.Get("Content-Encoding") == "" {
+		h.Set("Content-Length", strconv.Itoa(n))
+	}
+}
+
 // writeWhole writes a response with its length, as any server does for a file.
 func writeWhole(w http.ResponseWriter, status int, body []byte) {
-	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	SetLength(w.Header(), len(body))
 	w.WriteHeader(status)
 	_, _ = w.Write(body) // #nosec G705 -- see the callers
 }

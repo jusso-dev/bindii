@@ -340,6 +340,24 @@ func TestOthersKeepTheirConnections(t *testing.T) {
 	}
 }
 
+// Nor does it help beyond twice the limit if nobody has a big part of them: a
+// site with many open WebSockets, for example.
+func TestManyBusyClientsCostNobodyAConnection(t *testing.T) {
+	tb := testTable(100)
+	for i := range 230 {
+		have(tb, 1, fmt.Sprintf("198.51.%d.%d", 100+i/200, i%200+1), 0)
+	}
+	visitors := []*fakeConn{}
+	for i := range 40 {
+		visitors = append(visitors, have(tb, 1, fmt.Sprintf("192.0.2.%d", i+1), 30*time.Second)...)
+	}
+	pool := have(tb, 20, "10.0.0.1", 30*time.Second)
+	time.Sleep(3 * lookAgain)
+	if n, m := gone(visitors), gone(pool); n+m != 0 {
+		t.Errorf("%d of 40 visitors and %d of 20 of the load balancer's closed for nothing", n, m)
+	}
+}
+
 // Somebody with a slow line needs more than a second to send the first request,
 // and somebody who fills in a form is about to send it.
 func TestFewConnectionsMayWait(t *testing.T) {

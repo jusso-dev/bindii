@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/jusso-dev/bindii/internal/config"
+	"github.com/jusso-dev/bindii/internal/deception"
 	"github.com/jusso-dev/bindii/internal/identity"
 )
 
@@ -341,7 +342,7 @@ func (c *Challenger) ServeChallenge(w http.ResponseWriter, r *http.Request, cl i
 func writePage(w http.ResponseWriter, t *template.Template, data any) {
 	var b bytes.Buffer
 	_ = t.Execute(&b, data)
-	w.Header().Set("Content-Length", strconv.Itoa(b.Len()))
+	deception.SetLength(w.Header(), b.Len())
 	w.WriteHeader(http.StatusForbidden)
 	_, _ = w.Write(b.Bytes())
 }

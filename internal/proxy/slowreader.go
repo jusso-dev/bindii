@@ -38,8 +38,7 @@ func newSlowReaders() *slowReaders {
 // tooLong counts a write of a client that waits, if it is seen for the first
 // time, and reports whether it has waited for too long. Then it does not count
 // any more, so that of many at the same moment only as many end as have to.
-// A write that may be patient has the long time in any case.
-func (s *slowReaders) tooLong(client string, first, patient bool, waited time.Duration) bool {
+func (s *slowReaders) tooLong(client string, first bool, p patience, waited time.Duration) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if first {
@@ -51,7 +50,8 @@ func (s *slowReaders) tooLong(client string, first, patient bool, waited time.Du
 		}
 	}
 	limit := s.long
-	if patient = patient && s.of[client] <= s.turns; !patient && (s.of[client] > s.few || s.total > s.many) {
+	patient := p == always || p == itsTurn && s.of[client] <= s.turns
+	if !patient && (s.of[client] > s.few || s.total > s.many) {
 		limit = s.short
 	}
 	if waited < limit {
@@ -91,6 +91,15 @@ var began = time.Now()
 // does not change it.
 func ticks() int64 { return int64(time.Since(began)) + 1 }
 
+// patience is why a write may wait for the long time.
+type patience uint8
+
+const (
+	usual   patience = iota // because its client has few that do
+	itsTurn                 // because others on the connection go first
+	always                  // because it is for a proxy in front, not for one client
+)
+
 // pendingWrite watches the writes of one connection or response, of which there
 // is one at a time.
 type pendingWrite struct {
@@ -98,12 +107,10 @@ type pendingWrite struct {
 	// returns, the write does not.
 	note func()
 
-	s   *slowReaders  // nil if nothing is ended
-	who func() string // the client
-	cut func()        // has the write fail, and those after it
-	// patient reports that it is not for the client that the write waits, or
-	// not for one client.
-	patient func() bool
+	s       *slowReaders  // nil if nothing is ended
+	who     func() string // the client
+	cut     func()        // has the write fail, and those after it
+	patient func() patience
 
 	since  atomic.Int64 // when the one under way began, in ticks, or 0
 	armed  atomic.Bool  // the timer runs, or there is nothing left to do
@@ -251,7 +258,17 @@ func (s *slowReaders) response(rw *respWriter, client func() string, conn *watch
 	// Apart from its connections, which must not end because many responses wait
 	// on one.
 	p.who = func() string { return "HTTP/2 " + client() }
-	p.patient = func() bool { return conn != nil && conn.sending(s.short) }
+	p.patient = func() patience {
+		switch {
+		case conn == nil:
+			return usual
+		case conn.exempt():
+			return always
+		case conn.sending(s.short):
+			return itsTurn
+		}
+		return usual
+	}
 	p.cut = func() {
 		rw.cut.Store(true)
 		cutOff(rw.w)

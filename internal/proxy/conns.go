@@ -155,7 +155,12 @@ func (t *connTable) add(c net.Conn, readers *slowReaders) *watchedConn {
 		w.from.Store(&peer{name: from})
 	}
 	// A proxy in front has the connections of many, and limits of its own.
-	w.pending.s, w.pending.who, w.pending.cut, w.pending.patient = readers, w.client, w.reset, w.exempt
+	w.pending.s, w.pending.who, w.pending.cut, w.pending.patient = readers, w.client, w.reset, func() patience {
+		if w.exempt() {
+			return always
+		}
+		return usual
+	}
 	w.idle.Store(ticks())
 	t.mu.Lock()
 	t.open[w] = struct{}{}
@@ -340,8 +345,10 @@ func (t *connTable) relieve() {
 				end(c, c.reset)
 			}
 		}
-		drop(everybody, enough)
-	case total-len(idle) <= t.limit: // or it would not help
+		if total-len(idle) <= enough { // or it would not help
+			drop(everybody, enough)
+		}
+	case total-len(idle) <= t.limit:
 		drop(everybody, enough)
 	}
 	t.closed.Add(uint64(closed)) // #nosec G115 -- a count
