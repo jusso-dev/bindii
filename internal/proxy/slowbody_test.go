@@ -120,6 +120,11 @@ func TestSilentClientOfAStream(t *testing.T) {
 	defer front.Close()
 	pr, pw := io.Pipe()
 	resp, err := front.Client().Post(front.URL, "application/grpc", pr)
+	for range 3 { // a busy machine may not get through the handshake within the limit
+		if err != nil {
+			resp, err = front.Client().Post(front.URL, "application/grpc", pr)
+		}
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

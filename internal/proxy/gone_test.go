@@ -99,7 +99,7 @@ func TestSiteThatIsAway(t *testing.T) {
 		"another is missing":            {8, 8, 5, false, goneShop + "/tea/zz", 404, time.Second, true},
 		"the gateway has nothing":       {8, 8, 5, false, goneShop + "/tea/zz", 502, time.Second, true},
 		"a picture, of another server":  {8, 8, 5, false, goneShop + "/a.png", 200, time.Second, true},
-		"another site works":            {8, 8, 5, false, "http://other.example/", 200, time.Second, true},
+		"another site of the route":     {8, 8, 5, false, "http://other.example/", 200, time.Second, false}, // any name leads there
 		"nobody gets ready for so long": {8, 8, 5, false, "", 0, 11 * time.Minute, false},
 	} {
 		s := &goneSite{start: time.Now()}
@@ -152,6 +152,77 @@ func (s *goneSite) had(pages, by int) {
 			}
 			n++
 		}
+	}
+}
+
+// goesAway has the whole site go away.
+func (s *goneSite) goesAway(t *testing.T) {
+	t.Helper()
+	s.had(awayPages, 5)
+	s.ask(0, goneLater(0), "GET", goneTea(0), 200)
+	for i := range awayPages {
+		s.ask(time.Minute, goneLater(i%awayHosts), "GET", goneTea(i), 404)
+	}
+	if !s.ask(time.Minute, goneLater(9), "GET", goneShop+"/new", 404) {
+		t.Fatal("the site is not away")
+	}
+}
+
+// If somebody manages to have a site taken for one that is away, a scan of it is
+// held a little later, but it is held.
+func TestFewPagesAreForgivenToEach(t *testing.T) {
+	s, n := &goneSite{start: time.Now()}, 0
+	s.goesAway(t)
+	for i := range 100 {
+		if s.ask(time.Minute, "192.0.2.7", "GET", fmt.Sprintf("%s/%d", goneShop, i), 404) {
+			n++
+		}
+	}
+	if n != awayEach {
+		t.Errorf("%d of 100 pages", n)
+	}
+	if !s.ask(time.Minute, "192.0.2.8", "GET", goneShop+"/new", 404) {
+		t.Error("nothing is left for others")
+	}
+	if !s.ask(time.Minute, goneLater(0), "GET", goneTea(0), 404) {
+		t.Error("a page that the address had is not forgiven")
+	}
+}
+
+// A visitor may send any name, and make up any query. Neither makes a site where
+// nobody else is, nor many pages of one.
+func TestNobodyHasASiteOfTheirOwn(t *testing.T) {
+	for name, url := range map[string]string{"a name of their own": "http://mine.example/tea/%d", "a port": "http://shop.example:4711/tea/%d", "one page": goneShop + "/me?n=%d"} {
+		s := &goneSite{start: time.Now()}
+		for i := range 40 {
+			for h := range 40 {
+				s.ask(0, gonePhone(h), "GET", fmt.Sprintf(url, i), 200)
+			}
+		}
+		for i := range 40 {
+			s.ask(time.Minute, gonePhone(i%5), "GET", fmt.Sprintf(url, i), 404)
+			if name != "one page" {
+				s.ask(time.Minute, "192.0.2.50", "GET", goneShop+"/", 200) // somebody else is there
+			}
+		}
+		if s.ask(time.Minute, "192.0.2.7", "GET", goneShop+"/backup", 404) {
+			t.Errorf("%s: the site is taken for one that is away", name)
+		}
+	}
+}
+
+// A page that was missing for a while has to be there for several again before it
+// can say anything.
+func TestPagesHaveToComeBack(t *testing.T) {
+	s := &goneSite{start: time.Now()}
+	s.goesAway(t)
+	s.ask(time.Minute, goneLater(0), "GET", goneShop+"/", 200)
+	s.ask(time.Minute, goneLater(0), "GET", goneTea(0), 200) // it has this one again, and nobody else
+	for i := range awayPages {
+		s.ask(2*time.Minute, goneLater(i%awayHosts), "GET", goneTea(i), 404)
+	}
+	if s.ask(2*time.Minute, goneLater(9), "GET", goneShop+"/new", 404) {
+		t.Error("the same pages did it twice")
 	}
 }
 
@@ -249,15 +320,12 @@ func (s *goneSite) kindOf(ip string) uint64 {
 
 func TestGonePagesAreBounded(t *testing.T) {
 	s := &goneSite{start: time.Now()}
-	for site := range maxAway + 50 {
-		url := fmt.Sprintf("http://s%d.example/", site)
-		for h := range 20 {
-			s.ask(0, gonePhone(h), "GET", url, 200)
-		}
-		s.ask(0, gonePhone(0), "GET", url, 404)
+	s.goesAway(t)
+	for i := range awaySpent + 100 {
+		s.ask(time.Minute, fmt.Sprintf("10.%d.%d.%d", i>>16, i>>8&255, i&255), "GET", goneShop+"/new", 404)
 	}
-	if n := len(s.g.sites); n != maxAway {
-		t.Errorf("%d sites", n)
+	if n := len(s.g.sites["*/"].spent); n != awaySpent {
+		t.Errorf("%d addresses", n)
 	}
 	for i := range 3 * maxGone {
 		s.ask(0, gonePhone(0), "GET", fmt.Sprintf("%s/%d", goneShop, i), 200)

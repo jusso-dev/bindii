@@ -415,12 +415,15 @@ type appState struct {
 func (d *DeceptionService) noteApps(answers map[site]deception.ProbeResult, now time.Time) (came, waits bool) {
 	apps := make(map[site]appState, len(answers))
 	for s, res := range answers {
+		if s.pages {
+			continue // what it answers without a name says nothing
+		}
 		before := d.apps[s]
 		var a appState
 		switch {
 		case res.Silent:
 			a.away = true
-		case res.Alike && !s.pages:
+		case res.Alike:
 			if a.alike = before.alike; a.alike.IsZero() {
 				a.alike = now
 			}
@@ -435,28 +438,35 @@ func (d *DeceptionService) noteApps(answers map[site]deception.ProbeResult, now 
 	return came, waits
 }
 
-// settle waits until every application has had time to get ready. One that goes
-// away again meanwhile is about to need that time once more.
+// settle waits until every application that has come up has had time to get
+// ready. It looks after them meanwhile: one that goes away again is about to need
+// that time once more, and another may come up.
 func (d *DeceptionService) settle(ctx context.Context, own []site) {
 	for {
 		var wait time.Duration
-		var starting []site
+		var watched []site
 		d.probeMu.Lock()
 		for _, s := range own {
-			if left := time.Until(d.apps[s].settled); left > 0 {
-				starting, wait = append(starting, s), max(wait, left)
+			left := time.Until(d.apps[s].settled)
+			if wait = max(wait, left); left > 0 || d.apps[s].away {
+				watched = append(watched, s)
 			}
 		}
 		wait = min(wait, d.probeRetry)
 		d.probeMu.Unlock()
-		if len(starting) == 0 || !sleep(ctx, wait) {
+		if wait <= 0 || !sleep(ctx, wait) {
 			return
 		}
-		for _, s := range starting {
+		for _, s := range watched {
 			res := deception.ProbeUpstream(ctx, s.upstream, s.host, nil, nil, slog.New(slog.DiscardHandler))
 			d.probeMu.Lock()
-			if ctx.Err() == nil && (res.Silent || res.Alike) {
-				d.apps[s] = appState{away: true}
+			switch a := d.apps[s]; {
+			case ctx.Err() != nil:
+			case res.Silent || res.Alike:
+				a.away, a.settled = true, time.Time{}
+				d.apps[s] = a
+			case a.away:
+				d.apps[s] = appState{settled: time.Now().Add(d.appSettles)}
 			}
 			d.probeMu.Unlock()
 		}

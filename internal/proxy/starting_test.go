@@ -234,3 +234,75 @@ func TestApplicationThatAnswersEverythingAlike(t *testing.T) {
 		t.Errorf("%d decoys", n)
 	}
 }
+
+// Without a name, many applications answer everything alike: they lead to their
+// name, or do not know the one that Bindii asks for. That is no application that
+// is about to start.
+func TestApplicationThatWantsItsName(t *testing.T) {
+	t.Parallel()
+	var asked atomic.Int64
+	name := func(cfg *config.Config) {
+		cfg.Upstream.PreserveHost = true
+		cfg.TLS.ACME.Domains = []string{"shop.example"}
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &startingApp{t: t, addr: ln.Addr().String()}
+	_ = ln.Close()
+	d, _ := a.protect(time.Minute, name)
+	waitFor(t, func() bool { return d.anyApp(isAway) })
+	if ln, err = net.Listen("tcp", a.addr); err != nil {
+		t.Skip(err)
+	}
+	a.srv = &http.Server{ReadHeaderTimeout: time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if asked.Add(1); r.Host != "shop.example" {
+			http.Redirect(w, r, "https://shop.example/", http.StatusMovedPermanently)
+			return
+		}
+		http.NotFound(w, r)
+	})}
+	t.Cleanup(a.down)
+	go func() { _ = a.srv.Serve(ln) }()
+	for start := time.Now(); ; time.Sleep(20 * time.Millisecond) {
+		if n, _ := a.decoys(d); n > 0 {
+			break
+		}
+		if time.Since(start) > 20*time.Second {
+			t.Fatalf("no decoys at all after %d requests", asked.Load())
+		}
+	}
+	time.Sleep(200 * time.Millisecond) // for what is on its way
+	n := asked.Load()
+	time.Sleep(time.Second)
+	if more := asked.Load() - n; more > 0 {
+		t.Errorf("%d more requests after the check", more)
+	}
+}
+
+// Two applications that start one after the other get their time each, and not
+// one the time after the other.
+func TestApplicationsThatStartOneAfterTheOther(t *testing.T) {
+	t.Parallel()
+	a, b := newStartingApp(t), newStartingApp(t)
+	d, _ := a.protect(time.Minute, func(cfg *config.Config) {
+		cfg.Proxy.Routes = []config.Route{
+			{Host: "*", PathPrefix: "/", Upstream: "http://" + a.addr},
+			{Host: "other.example", PathPrefix: "/", Upstream: "http://" + b.addr},
+		}
+	})
+	waitFor(t, func() bool { return d.anyApp(isAway) })
+	a.up()
+	waitFor(t, func() bool { return d.anyApp(isStarting) })
+	b.up()
+	waitFor(t, func() bool { return !d.anyApp(isAway) })
+	d.probeMu.Lock()
+	for s, x := range d.apps {
+		if left := time.Until(x.settled); left <= 0 || left > d.appSettles {
+			t.Errorf("%s has %s left", s.upstream, left)
+		}
+	}
+	d.probeMu.Unlock()
+	a.watch(d)
+}

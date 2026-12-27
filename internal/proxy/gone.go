@@ -20,22 +20,27 @@ import (
 // is no try. What it has served to others may be one, as some applications hide
 // with a 404 what somebody may not see. Only while the whole site is away does no
 // 404 say anything: several pages that many could have are missing for several
-// visitors, one of them for somebody who had it, and nothing has worked since.
+// visitors, one of them for somebody who had it, and nothing has worked since. A
+// site is all that a route leads to, because a visitor may send any name. Someone
+// with several addresses may bring that about where nobody else is, by leaving out
+// a cookie for example, so it goes for a few pages of each address only.
 type gonePages struct {
 	once  sync.Once
 	seed  maphash.Seed
 	mu    sync.Mutex
-	own   lately // pages with the address that had them
-	had   lately // pages with one of hostKinds, for the addresses that had them
-	sites map[uint64]*siteAway
+	own   lately               // pages with the address that had them
+	had   lately               // pages with one of hostKinds, for the addresses that had them
+	sites map[string]*siteAway // by route
 }
 
 // siteAway is what is missing on a site since something worked there last.
 type siteAway struct {
 	since time.Time
-	own   uint64 // a page with the address that had it
-	pages [awayPages]uint64
+	own   uint64            // a page with the address that had it
+	pages [awayPages]uint64 // as they were asked for, with the query
+	paths [awayPages]uint64 // of them, each once
 	hosts [awayHosts]uint64
+	spent map[uint64]int // by address, how many pages have been forgiven that it did not have
 }
 
 const (
@@ -47,8 +52,10 @@ const (
 	awayPages = 5
 	awayHosts = 3
 	awayFor   = 10 * time.Minute
-	// maxAway bounds the sites remembered.
-	maxAway = 1024
+	// awayEach is how many pages that an address did not have are forgiven while the
+	// site is away, and awaySpent bounds the addresses for which they are counted.
+	awayEach  = 15
+	awaySpent = 16384
 	// hostKinds is how many addresses are told apart for a page, at most.
 	hostKinds = 8
 )
@@ -70,11 +77,11 @@ func (g *gonePages) note(rc *RequestContext, status int, now time.Time) (blamele
 	} else {
 		had = !worked
 	}
-	g.once.Do(func() { g.seed, g.sites = maphash.MakeSeed(), map[uint64]*siteAway{} })
-	path := scoring.RequestPath(r.URL)
-	site := maphash.Comparable(g.seed, [2]string{rc.Route, hostName(truncHost(r.Host))})
+	g.once.Do(func() { g.seed, g.sites = maphash.MakeSeed(), map[string]*siteAway{} })
+	path, site := scoring.RequestPath(r.URL), rc.Route
 	host := g.hostHash(rc.Client.IP)
-	page := maphash.Comparable(g.seed, [4]any{site, truncMethod(r.Method), path, r.URL.RawQuery})
+	place := maphash.Comparable(g.seed, [4]string{site, hostName(truncHost(r.Host)), truncMethod(r.Method), path})
+	page := maphash.Comparable(g.seed, [2]any{place, r.URL.RawQuery})
 	own := maphash.Comparable(g.seed, [2]uint64{page, host})
 	read := r.Method == http.MethodGet || r.Method == http.MethodHead // others have more in the body
 
@@ -104,22 +111,18 @@ func (g *gonePages) note(rc *RequestContext, status int, now time.Time) (blamele
 	}
 	if read && g.common(page) {
 		if away == nil {
-			if len(g.sites) >= maxAway {
-				for old := range g.sites { // any, as the order is random
-					delete(g.sites, old)
-					break
-				}
-			}
-			away = &siteAway{since: now}
-			g.sites[site] = away
+			away = &siteAway{since: now, spent: map[uint64]int{}}
+			g.sites[site] = away // there are as many as routes
 		}
-		put(away.pages[:], page)
+		if put(away.paths[:], place) {
+			put(away.pages[:], page)
+		}
 		put(away.hosts[:], host)
 		if had {
 			away.own = own
 		}
 	}
-	return had || away != nil && away.whole(now), had
+	return had || away != nil && away.whole(now) && away.spend(host), had
 }
 
 func (g *gonePages) hostHash(ip netip.Addr) uint64 {
@@ -146,9 +149,22 @@ func (a *siteAway) whole(now time.Time) bool {
 	return a.own != 0 && !slices.Contains(a.pages[:], 0) && !slices.Contains(a.hosts[:], 0) && now.Sub(a.since) <= awayFor
 }
 
-// put adds x to a set that has room for a few.
-func put(set []uint64, x uint64) {
-	if i := slices.Index(set, 0); i >= 0 && !slices.Contains(set, x) {
-		set[i] = x
+// spend reports whether an address has any page left that is forgiven.
+func (a *siteAway) spend(host uint64) bool {
+	n, ok := a.spent[host]
+	if n >= awayEach || !ok && len(a.spent) >= awaySpent {
+		return false
 	}
+	a.spent[host] = n + 1
+	return true
+}
+
+// put adds x to a set that has room for a few, and reports whether it did.
+func put(set []uint64, x uint64) bool {
+	i := slices.Index(set, 0)
+	if i < 0 || slices.Contains(set, x) {
+		return false
+	}
+	set[i] = x
+	return true
 }
