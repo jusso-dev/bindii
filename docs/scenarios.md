@@ -187,7 +187,7 @@ Safety limits, enforced at load time because scenarios can come from feeds:
   - counter with `distinct`: at most 256 distinct hashes (distinct thresholds and `min_distinct` are capped at 256 at load time), and with `spread` the latest `min_spread` sources;
   - sequence: for each step, when the run up to it began, and the times of the events that count towards it, at most 256 for all steps together. Steps whose counts do not fit in that are counted in 32 time buckets, like a counter.
 
-  A group with as many distinct values from as many addresses as are remembered takes up about 25 KiB. All groups of all scenarios together, and what is remembered of clients for `evt.OftenRejected` and the like, take up no more than half of `state.max_memory_mb`: beyond that, those that have not been seen for longest are forgotten first. The work per event per scenario is bounded by the same constants, which keeps the per-event budget enforceable.
+  A group with as many distinct values from as many addresses as are remembered takes up 25 to 50 KiB. All groups of all scenarios together, and what is remembered of clients for `evt.OftenRejected` and the like, take up no more than half of `state.max_memory_mb`: beyond that, those that have not been seen for longest are forgotten first. The work per event per scenario is bounded by the same constants, which keeps the per-event budget enforceable.
 - Idle state is swept.
 - Hits expire by timestamp regardless of arrival order, so late events (responses complete out of order) cannot pin counts.
 - `evt.PayloadChanged` and `evt.OftenRejected` are computed once per event from a shared, bounded store of what each group sent to its latest 16 endpoints, not by every scenario.

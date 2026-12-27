@@ -91,7 +91,9 @@ resources:
     cpu: 100m
     memory: 192Mi
   limits:
-    memory: 512Mi
+    # maxMemoryMB, what else a busy site needs, up to 160 MB for decisions and
+    # canaries, and the connections. With less, an attack can use it up.
+    memory: 768Mi
 
 # Keep in step with resources: state.max_memory_mb is set from this.
 maxMemoryMB: 256

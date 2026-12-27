@@ -38,21 +38,27 @@ fi
 
 if [ "$running" = yes ]; then
 	# Restart onto the new binary, but only if that takes the configuration.
-	# Otherwise it would not start, and the site behind it would be gone.
-	if problems=$(/usr/bin/bindii config validate --config /etc/bindii/bindii.yaml 2>&1); then
-		systemctl try-restart bindii.service >/dev/null 2>&1 || true
-		echo "Bindii has been restarted onto the new version."
-	else
+	# Otherwise it would not start, and the site behind it would be gone. A
+	# reload checks it with the new binary, as the service and with its
+	# environment (ExecReload in the unit), and fails if it is not valid.
+	if ! systemctl reload bindii.service >/dev/null 2>&1; then
+		problems=$(/usr/bin/bindii config validate --config /etc/bindii/bindii.yaml 2>&1) || true
 		cat <<MSG
-WARNING: the new version of Bindii does not accept /etc/bindii/bindii.yaml:
+WARNING: the new version of Bindii does not accept the configuration:
 
 $problems
+See also: journalctl -u bindii
 
 The previous version is still running, until the service or the host is
-restarted. Correct the file, then:
+restarted. Correct the configuration, then:
   1. bindii config validate
   2. systemctl restart bindii
 MSG
+	elif systemctl try-restart bindii.service >/dev/null 2>&1; then
+		echo "Bindii has been restarted onto the new version."
+	else
+		echo "WARNING: Bindii could not be restarted onto the new version, and may not be"
+		echo "running. See: systemctl status bindii; journalctl -u bindii"
 	fi
 elif [ "$first" = yes ]; then
 	cat <<'MSG'

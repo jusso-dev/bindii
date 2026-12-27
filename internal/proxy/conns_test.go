@@ -301,14 +301,15 @@ func TestConnectionLimit(t *testing.T) {
 		want                 int
 	}{
 		{0, 256 * mb, 0, 16384},
-		{512 * mb, 256 * mb, 1 << 20, 1024}, // the Helm chart
-		{512 * mb, 128 * mb, 1 << 20, 1706}, // the Compose example
-		{1024 * mb, 256 * mb, 65536, 3754},  // a small machine
-		{64 << 30, 256 * mb, 65536, 13107},  // the service of the packages on a big one
-		{256 * mb, 256 * mb, 0, 256},        // more state than there is room for
-		{0, 256 * mb, 1024, 204},            // or the descriptors are used up
-		{0, 256 * mb, 1<<64 - 1, 16384},     // no limit for descriptors, but the memory is unknown
-		{64 << 30, 256 * mb, 0, 16384},      // the descriptors are unknown
+		{768 * mb, 256 * mb, 1 << 20, 2389}, // the Helm chart
+		{768 * mb, 128 * mb, 1 << 20, 3072}, // the Compose example
+		{512 * mb, 256 * mb, 1 << 20, 1024},
+		{1024 * mb, 256 * mb, 65536, 3754}, // a small machine
+		{64 << 30, 256 * mb, 65536, 13107}, // the service of the packages on a big one
+		{256 * mb, 256 * mb, 0, 256},       // more state than there is room for
+		{0, 256 * mb, 1024, 204},           // or the descriptors are used up
+		{0, 256 * mb, 1<<64 - 1, 16384},    // no limit for descriptors, but the memory is unknown
+		{64 << 30, 256 * mb, 0, 16384},     // the descriptors are unknown
 		{1 << 62, 256 * mb, 1 << 62, 1<<31 - 1},
 	} {
 		if got := autoConnLimit(c.memory, c.state, c.files); got != c.want {

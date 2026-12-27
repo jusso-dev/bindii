@@ -270,9 +270,14 @@ func scriptOnHost(t *testing.T, running, valid bool, script string, args ...stri
 	for _, n := range []string{"getent", "groupadd", "useradd", "chown", "chmod", "systemctl"} {
 		writeForTest(t, filepath.Join(dir, n), "#!/bin/sh\necho \""+n+" $*\" >> "+log+"\n", 0o755)
 	}
-	if !running {
-		writeForTest(t, filepath.Join(dir, "systemctl"), "#!/bin/sh\necho \"systemctl $*\" >> "+log+"\n[ \"$1\" != is-active ]\n", 0o755)
+	fails := "nothing"
+	switch {
+	case !running:
+		fails = "is-active"
+	case !valid:
+		fails = "reload" // ExecReload validates
 	}
+	writeForTest(t, filepath.Join(dir, "systemctl"), "#!/bin/sh\necho \"systemctl $*\" >> "+log+"\n[ \"$1\" != "+fails+" ]\n", 0o755)
 	bindii := "#!/bin/sh\necho \"bindii $*\" >> " + log + "\n"
 	if !valid {
 		bindii += "echo 'bindii.yaml: mode: unknown value' >&2\nexit 1\n"
@@ -321,6 +326,25 @@ func TestUpgradeKeepsBindiiRunning(t *testing.T) {
 		if !strings.Contains(said, c.says) || strings.Contains(said, c.not) {
 			t.Errorf("%s: %s", name, said)
 		}
+	}
+}
+
+// If the restart fails all the same, the package does not say that it went well.
+func TestUpgradeSaysThatTheRestartFailed(t *testing.T) {
+	body, err := os.ReadFile("../../deploy/packaging/postinstall.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	for _, n := range []string{"getent", "bindii"} {
+		writeForTest(t, filepath.Join(dir, n), "#!/bin/sh\n", 0o755)
+	}
+	writeForTest(t, filepath.Join(dir, "systemctl"), "#!/bin/sh\n[ \"$1\" != try-restart ]\n", 0o755)
+	src := strings.NewReplacer("/run/systemd/system", dir, "/usr/bin/bindii ", filepath.Join(dir, "bindii")+" ").Replace(string(body))
+	cmd := exec.Command("/bin/sh", "-c", src, "postinstall.sh", "configure", "0.1.0") // #nosec G204 -- repository script with stubs
+	cmd.Env = []string{"PATH=" + dir + ":/usr/bin:/bin"}
+	if out, err := cmd.CombinedOutput(); err != nil || strings.Contains(string(out), "has been restarted") || !strings.Contains(string(out), "could not be restarted") {
+		t.Errorf("%v: %s", err, out)
 	}
 }
 

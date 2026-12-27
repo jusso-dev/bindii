@@ -117,3 +117,37 @@ func TestMemoryOfClientsIsBounded(t *testing.T) {
 		t.Errorf("%d bytes", e.sigs.used)
 	}
 }
+
+// What is over does not take up space any longer than until the client comes again.
+func TestMemoryIsGivenBack(t *testing.T) {
+	s := mustParse(t, "name: t/many\nversion: 1\ntype: counter\nfilter: \"evt.Status == 401\"\ndistinct: evt.Path\nwindow: 1m\nthreshold: 256\ndecision: {action: log}\n")
+	e := engineWith(t, s)
+	send := func(n int, at time.Duration) int {
+		e.Process(ev("192.0.2.1", at, fmt.Sprintf("/%s%d", kitchen[n%24], n), 401), 0)
+		return e.states["t/many"].used
+	}
+	most := 0
+	for n := range 200 {
+		most = send(n, time.Duration(n)*time.Millisecond)
+	}
+	if left := send(1000, time.Hour); left > most/5 {
+		t.Errorf("%d of %d bytes are left", left, most)
+	}
+}
+
+// Of the clients that are remembered for evt.OftenRejected and the like, the latest
+// stay.
+func TestMemoryKeepsTheLatestClients(t *testing.T) {
+	e := NewEngine(EngineOptions{Budget: time.Second, MaxMemory: 1 << 20})
+	e.SetScenarios([]*Scenario{mustParse(t, "name: t/never\ntype: trigger\nversion: 1\nfilter: \"evt.Path == '/never'\"\ndecision: {action: log}\n")})
+	for client := range 3000 {
+		x := guessing(client, 1, time.Duration(client)*time.Millisecond)
+		e.Process(x, 0)
+		if e.sigs.m["evt.Client.CorrelationKey\x00"+x.Client.CorrelationKey] == nil {
+			t.Fatalf("client %d is forgotten at once", client)
+		}
+	}
+	if e.sigs.m["evt.Client.CorrelationKey\x00browser0"] != nil || e.sigs.m["evt.Client.CorrelationKey\x00browser2900"] == nil {
+		t.Error("the first is still there, or one of the latest is not")
+	}
+}

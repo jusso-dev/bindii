@@ -557,10 +557,9 @@ func (st *scenState) get(key string, now time.Time) *group {
 }
 
 // hitCap bounds the distinct hashes kept per group: enough to reach the
-// distinct threshold or minimum and never more than MaxHitsPerGroup, so
-// memory per scenario is at most max_keys * MaxHitsPerGroup * 88 bytes
-// (about 215 MiB at the default 10,000 keys), and the per-event scan is
-// bounded by the same constant.
+// distinct threshold or minimum and never more than MaxHitsPerGroup, which
+// bounds the scan for each event. EngineOptions.MaxMemory bounds what all
+// groups take up.
 func hitCap(s *Scenario) int {
 	n := s.MinDistinct
 	if s.Type == TypeCounter && s.Threshold > n {
@@ -827,6 +826,9 @@ func expire(hs []hit, cutoff time.Time) []hit {
 		if !h.at.Before(cutoff) {
 			out = append(out, h)
 		}
+	}
+	if cap(out) >= 32 && len(out) < cap(out)/4 {
+		return slices.Clone(out) // what is over gives back its space
 	}
 	return out
 }

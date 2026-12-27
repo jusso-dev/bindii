@@ -162,7 +162,7 @@ func truncate(s string, n int) string {
 	for n > 0 && s[n]&0xc0 == 0x80 {
 		n--
 	}
-	return s[:n]
+	return strings.Clone(s[:n]) // or all of it would stay in memory as long as this does
 }
 
 // plainAddr returns the address decisions and allowlists are written for:

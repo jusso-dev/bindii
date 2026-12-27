@@ -14,6 +14,7 @@ Nothing has to be converted. The new version reads the state directory of v0.1.0
 - **Feeds** may not list internal networks (`192.168.0.0/16`, for example) any more. `bindii feeds list` shows a feed that is refused for that.
 - **A site that used to run WordPress:** a visitor with an old bookmark for `/wp-login.php` hits a decoy. Leave that decoy out ([Deception](deception.md)).
 - **Docker:** give the container more than the 10 seconds it has by default to stop (`stop_grace_period: 35s` in the Compose example).
+- **Memory:** give a container 768 MB instead of 512, as the Helm chart and the Compose example do now. With less, an attack from many addresses can use it up, and the system ends Bindii then.
 
 ### Once, after the upgrade
 
