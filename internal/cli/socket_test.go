@@ -17,7 +17,9 @@ import (
 func TestNoAdminSocketIsNoError(t *testing.T) {
 	var log bytes.Buffer
 	c := &serverComponent{name: "admin-socket", srv: &http.Server{}, log: slog.New(slog.NewTextHandler(&log, nil)), optional: true, // #nosec G112 -- never serves
-		listen: func(context.Context) (net.Listener, error) { return nil, errors.New("mkdir /run: read-only file system") }}
+		listen: func(context.Context) (net.Listener, error) {
+			return nil, errors.New("mkdir /run: read-only file system")
+		}}
 	if err := c.Start(t.Context()); err != nil {
 		t.Fatal(err)
 	}
