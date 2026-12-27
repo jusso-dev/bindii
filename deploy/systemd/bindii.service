@@ -21,7 +21,9 @@ ExecReload=/usr/bin/bindii config validate --config /etc/bindii/bindii.yaml
 ExecReload=/bin/sh -c 'kill -HUP "$MAINPID"'
 Restart=on-failure
 RestartSec=5s
-TimeoutStopSec=30s
+# 15 seconds to finish requests (server.shutdown_timeout), as long again to
+# save the state, and a little to spare. More with server.shutdown_delay.
+TimeoutStopSec=35s
 
 # Writable paths: /var/lib/bindii (state), /var/log/bindii (logs, when
 # logging.file is set), /run/bindii (admin socket).

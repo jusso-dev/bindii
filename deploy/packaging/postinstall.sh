@@ -1,7 +1,8 @@
 #!/bin/sh
 # Bindii package post-install: create the service account, fix ownership
-# of the configuration, and reload systemd. Never starts or enables the
-# service: review /etc/bindii/bindii.yaml first.
+# of the configuration, and reload systemd. An upgrade restarts a running
+# service. Never starts or enables it otherwise: review
+# /etc/bindii/bindii.yaml first.
 set -e
 
 if ! getent group bindii >/dev/null 2>&1; then
@@ -12,27 +13,53 @@ if ! getent passwd bindii >/dev/null 2>&1; then
 		--shell /usr/sbin/nologin --comment "Bindii behavioural firewall" bindii
 fi
 
-# Configuration: readable by the service group, writable by root only.
-# Only on first install (deb: no previous version in $2; rpm: $1 is 1),
-# so an operator's own ownership and mode survive upgrades.
+# First install or upgrade? deb: no previous version in $2; rpm: $1 is 1.
+first=no
 if [ -z "${2:-}" ] && [ "${1:-}" != "2" ]; then
+	first=yes
+fi
+
+# Configuration: readable by the service group, writable by root only.
+# Only on first install, so an operator's own ownership and mode survive
+# upgrades.
+if [ "$first" = yes ]; then
 	chown root:bindii /etc/bindii /etc/bindii/bindii.yaml
 	chmod 0750 /etc/bindii
 	chmod 0640 /etc/bindii/bindii.yaml
 fi
 
+running=no
 if [ -d /run/systemd/system ]; then
 	systemctl daemon-reload >/dev/null 2>&1 || true
 	if systemctl is-active --quiet bindii.service; then
-		# An upgrade: restart onto the new binary.
-		systemctl try-restart bindii.service >/dev/null 2>&1 || true
+		running=yes
 	fi
 fi
 
-cat <<'MSG'
+if [ "$running" = yes ]; then
+	# Restart onto the new binary, but only if that takes the configuration.
+	# Otherwise it would not start, and the site behind it would be gone.
+	if problems=$(/usr/bin/bindii config validate --config /etc/bindii/bindii.yaml 2>&1); then
+		systemctl try-restart bindii.service >/dev/null 2>&1 || true
+		echo "Bindii has been restarted onto the new version."
+	else
+		cat <<MSG
+WARNING: the new version of Bindii does not accept /etc/bindii/bindii.yaml:
+
+$problems
+
+The previous version is still running, until the service or the host is
+restarted. Correct the file, then:
+  1. bindii config validate
+  2. systemctl restart bindii
+MSG
+	fi
+elif [ "$first" = yes ]; then
+	cat <<'MSG'
 Bindii is installed but not started. Next steps:
   1. Edit /etc/bindii/bindii.yaml (upstream.url, server.listen).
   2. bindii config validate
   3. systemctl enable --now bindii
 It starts in shadow mode; see /usr/share/doc/bindii/operator-guide.md.
 MSG
+fi

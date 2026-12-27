@@ -256,24 +256,72 @@ func TestChartBouncerManifestIsStrictYAML(t *testing.T) {
 // returns the calls it made.
 func scriptForTest(t *testing.T, script string, args ...string) string {
 	t.Helper()
+	calls, _ := scriptOnHost(t, true, true, script, args...)
+	return calls
+}
+
+// scriptOnHost is scriptForTest where the services are running or not, and the
+// configuration is one that the new version takes or not. It returns what the
+// script said as well.
+func scriptOnHost(t *testing.T, running, valid bool, script string, args ...string) (calls, said string) {
+	t.Helper()
 	dir := t.TempDir()
 	log := filepath.Join(dir, "log")
 	for _, n := range []string{"getent", "groupadd", "useradd", "chown", "chmod", "systemctl"} {
 		writeForTest(t, filepath.Join(dir, n), "#!/bin/sh\necho \""+n+" $*\" >> "+log+"\n", 0o755)
 	}
+	if !running {
+		writeForTest(t, filepath.Join(dir, "systemctl"), "#!/bin/sh\necho \"systemctl $*\" >> "+log+"\n[ \"$1\" != is-active ]\n", 0o755)
+	}
+	bindii := "#!/bin/sh\necho \"bindii $*\" >> " + log + "\n"
+	if !valid {
+		bindii += "echo 'bindii.yaml: mode: unknown value' >&2\nexit 1\n"
+	}
+	writeForTest(t, filepath.Join(dir, "bindii"), bindii, 0o755)
 	body, err := os.ReadFile("../../deploy/packaging/" + script)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Pretend systemd is running, whatever this host is.
-	src := strings.ReplaceAll(string(body), "/run/systemd/system", dir)
+	src := strings.NewReplacer("/run/systemd/system", dir, "/usr/bin/bindii ", filepath.Join(dir, "bindii")+" ").Replace(string(body))
 	cmd := exec.Command("/bin/sh", append([]string{"-c", src, script}, args...)...) // #nosec G204 -- repository script with stubs
 	cmd.Env = []string{"PATH=" + dir + ":/usr/bin:/bin"}
-	if out, err := cmd.CombinedOutput(); err != nil {
+	out, err := cmd.CombinedOutput()
+	if err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
 	b, _ := os.ReadFile(log)
-	return string(b)
+	return string(b), string(out)
+}
+
+// The package restarts a running Bindii onto the new version. If that does not take
+// the configuration, it would not start, and the site would be gone: the old one goes
+// on then.
+func TestUpgradeKeepsBindiiRunning(t *testing.T) {
+	for name, c := range map[string]struct {
+		args           []string
+		running, valid bool
+		restarted      bool
+		says, not      string
+	}{
+		"deb, first":                  {[]string{"configure", ""}, false, true, false, "not started", "restarted"},
+		"rpm, first":                  {[]string{"1"}, false, true, false, "not started", "restarted"},
+		"deb, upgrade":                {[]string{"configure", "0.1.0"}, true, true, true, "restarted", "not started"},
+		"rpm, upgrade":                {[]string{"2"}, true, true, true, "restarted", "not started"},
+		"upgrade, not running":        {[]string{"configure", "0.1.0"}, false, true, false, "", "restarted"},
+		"upgrade, no longer valid":    {[]string{"configure", "0.1.0"}, true, false, false, "unknown value", "restarted onto"},
+		"rpm, upgrade, not valid":     {[]string{"2"}, true, false, false, "systemctl restart bindii", "restarted onto"},
+		"not running, and not valid":  {[]string{"configure", "0.1.0"}, false, false, false, "", "restarted"},
+		"first, and nothing is there": {[]string{"configure"}, false, false, false, "not started", "restarted"},
+	} {
+		calls, said := scriptOnHost(t, c.running, c.valid, "postinstall.sh", c.args...)
+		if got := strings.Contains(calls, "restart bindii.service"); got != c.restarted {
+			t.Errorf("%s: restarted %t:\n%s", name, got, calls)
+		}
+		if !strings.Contains(said, c.says) || strings.Contains(said, c.not) {
+			t.Errorf("%s: %s", name, said)
+		}
+	}
 }
 
 func TestDaemonRemovalKeepsBouncer(t *testing.T) {
