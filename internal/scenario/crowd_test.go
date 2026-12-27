@@ -23,11 +23,13 @@ func (s signIn) event() *scoring.Event {
 	x := ev(s.ip, s.at, "/login", 401)
 	x.Method, x.ContentType, x.Took = "POST", "application/x-www-form-urlencoded", 20*time.Millisecond
 	x.Client.CorrelationKey = "the browser of all" + s.browser
-	x.SetText("/login", "", []byte("user="+s.user+"&password="+s.password))
+	body := []byte("user=" + s.user + "&password=" + s.password)
+	x.SetText("/login", "", body)
 	if s.ok {
 		x.SetStatus(303)
 		x.SetAnswer("", "/start")
 	}
+	x.SearchGuess("", body, false)
 	return x
 }
 

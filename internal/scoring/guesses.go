@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -397,7 +398,13 @@ func userName(s string) string {
 	if strings.ContainsAny(s, "<&%") {
 		s = removed.ReplaceAllString(s, "")
 	}
-	s = strings.ToLower(strings.Trim(s, "+ \x00\t"))
+	// Many applications leave out what nobody can see.
+	s = strings.Map(func(r rune) rune {
+		if unicode.In(r, unicode.Cc, unicode.Cf, unicode.Z, unicode.Mn) {
+			return -1
+		}
+		return unicode.ToLower(r)
+	}, strings.Trim(escaped.ReplaceAllString(s, ""), "+ "))
 	if strings.IndexFunc(s, func(r rune) bool { return r >= utf8.RuneSelf }) >= 0 {
 		s = accents.Replace(s)
 	}
@@ -445,7 +452,7 @@ func isCaption(value string) bool {
 // cut reports that the request was longer than what is known of it. Nobody has
 // to send so much to sign in, so each is a guess of its own.
 func (ev *Event) SearchGuess(rawQuery string, body []byte, cut bool) {
-	ev.searchAttempt(rawQuery, body)
+	ev.searchAttempt(rawQuery, body, cut)
 	if ev.searched || !ev.judged() && (!ev.isForm() || ev.Status < 200 || ev.Status > 303) {
 		return
 	}

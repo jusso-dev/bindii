@@ -91,6 +91,7 @@ type Event struct {
 	formAgain          bool     // a form was answered with a page, see SetAnswer
 	sentBack           bool     // or by sending the visitor back to it
 	searched           bool     // by SearchGuess
+	like               uint64   // of all in a request with a password but that, who signs in, and tokens; 0 if that is not known. See Crowds
 
 	// Derived attributes used by detectors.
 	Encoding      EncodingFlags // encoding indicators seen in path, query and body
@@ -278,6 +279,10 @@ var (
 	wentWrong  = regexp.MustCompile(`(?i)(^|[^a-z])(err|error|errors|fail|failed|failure|invalid|incorrect|wrong|denied|unauthori[sz]ed|badlogin)([^a-z]|$)`)
 )
 
+// moodleTest matches what Moodle adds to the address of its page to sign in when
+// somebody has got in: it looks whether their cookie comes back.
+var moodleTest = regexp.MustCompile(`^testsession=\d+$`)
+
 // leadsBack reports whether an address is that of the form that was sent, of a
 // page to sign in, of where the client says it came from, which is up to it, or
 // says that something went wrong.
@@ -290,8 +295,8 @@ func (ev *Event) leadsBack(location string) bool {
 		return true
 	}
 	path, _ := NormalisePath(u.EscapedPath())
-	if path == ev.Path && strings.HasPrefix(u.RawQuery, "testsession=") {
-		return false // Moodle looks whether the cookie of whoever got in comes back
+	if path == ev.Path && page(u) != ev.cameFrom && strings.HasSuffix(path, "/login/index.php") && moodleTest.MatchString(u.RawQuery) {
+		return false
 	}
 	// Whoever signs in for another site is sent there, often to /auth/callback.
 	elsewhere := u.Host != "" && ev.Host != "" && !strings.EqualFold(u.Hostname(), hostname(ev.Host))

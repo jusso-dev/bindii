@@ -5,6 +5,7 @@ import (
 	"hash/maphash"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -41,13 +42,16 @@ const longestPassword = 64
 // maxAttemptNames bounds the different names of fields that are looked at.
 const maxAttemptNames = 500
 
-// searchAttempt looks for passwords in all of a request, once it is answered.
-func (ev *Event) searchAttempt(rawQuery string, body []byte) {
+// searchAttempt looks for passwords in all of a request, once it is answered. cut
+// reports that the request was longer than what is known of it.
+func (ev *Event) searchAttempt(rawQuery string, body []byte, cut bool) {
 	page := signInPage.MatchString(ev.Path)
+	ev.like = 0
 	if ev.Status < 200 || ev.Status >= 500 || !page && !ev.passwordField {
 		return
 	}
 	body = Text(body, ev.fullType)
+	cut = cut || max(len(body), len(rawQuery)) > maxSearched
 	text := plainLetters(string(body[:min(len(body), maxSearched)]))
 	rawQuery = rawQuery[:min(len(rawQuery), maxSearched)]
 	if passwordFieldAt(text) < 0 && passwordFieldAt(rawQuery) < 0 {
@@ -60,8 +64,12 @@ func (ev *Event) searchAttempt(rawQuery string, body []byte) {
 		signs = signs || signsIn.MatchString(text[:min(len(text), 4<<10)])
 	}
 
-	var rest maphash.Hash
+	// like is of what is neither secret nor a name, and maybe of what may be one.
+	var rest, like, maybe maphash.Hash
 	rest.SetSeed(basicSeed)
+	like.SetSeed(basicSeed)
+	maybe.SetSeed(basicSeed)
+	_, _ = like.WriteString(ev.Method + "\x00" + ev.ContentType + "\x00")
 	_, _ = rest.WriteString(lowerASCII(ev.Host) + "\x00" + strings.ToLower(CleanPath(ev.RawPath)) + "\x00")
 	r, count, long, unclear := credentialReader{}, passwordCount{}, false, false
 	known := map[string]attemptName{}
@@ -94,12 +102,25 @@ func (ev *Event) searchAttempt(rawQuery string, body []byte) {
 			}
 			if !is.isNew {
 				_, _ = rest.WriteString(w.text)
+				switch {
+				case secret || r.kind == fieldUser && name != "":
+				case r.kind == fieldMaybeUser && name != "":
+					_, _ = maybe.WriteString(name + "\x00" + w.text + "\x00")
+				default:
+					_, _ = like.WriteString(name + "\x00" + w.text + "\x00")
+				}
 			}
 			_ = rest.WriteByte(1)
 			return len(known) <= maxAttemptNames
 		})
 		count.next()
 		r.sectionEnds()
+	}
+	if len(known) <= maxAttemptNames && !cut {
+		if len(r.users) > 0 { // then the others say something else
+			_, _ = like.WriteString(strconv.FormatUint(maybe.Sum64(), 36))
+		}
+		ev.like = max(like.Sum64(), 1)
 	}
 	c, users := r.credentials(), len(r.elsewhere)+len(r.users)+len(r.others)
 	if c.password == 0 || len(known) > maxAttemptNames || unclear && (!page || users == 0) {

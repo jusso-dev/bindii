@@ -3,6 +3,8 @@ package scoring
 import (
 	"fmt"
 	"math/rand/v2"
+	"net/http"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -55,6 +57,7 @@ func officesStayLow(t *testing.T, offices int) {
 		ev := req(client(fmt.Sprintf("10.%d.0.1", x.office), "the browser of a company"), x.method, x.path, "", x.body, x.status)
 		if x.method == "POST" {
 			ev.ContentType = "application/x-www-form-urlencoded"
+			ev.SearchGuess("", []byte(x.body), false)
 		}
 		s.now = t0.Add(x.at)
 		if got := s.step(ev, 0); got.Score > highest.Score {
@@ -76,6 +79,7 @@ func (s *tries) event(ip, body string, status int, location string) *Event {
 	ev := req(client(ip, "a browser"), "POST", "/login", "", body, status)
 	ev.Time, ev.ContentType = t0.Add(s.at), "application/x-www-form-urlencoded"
 	ev.SetAnswer("text/html", location)
+	ev.SearchGuess("", []byte(body), false)
 	return &ev
 }
 
@@ -106,8 +110,11 @@ func TestMistakesOfPeople(t *testing.T) {
 			t.Errorf("mistake %d of a pupil: %t %t", i+1, a, b)
 		}
 	}
-	if a, b := s.mistypes(school, "ben", "wrong4"); a || !b {
-		t.Errorf("five in a row of the same pupil: %t, and with the browser %t", a, b)
+	if a, b := s.mistypes(school, "ben", "wrong4"); a || b {
+		t.Errorf("five in a row of the same pupil: %t %t", a, b)
+	}
+	if _, b := s.mistypes("203.0.113.77", "ben", "wrong5"); b {
+		t.Error("the same pupil from another address")
 	}
 	s.getsIn(school, "ben")
 	if a, _ := s.mistypes(school, "ben", "wrong again"); !a {
@@ -118,6 +125,9 @@ func TestMistakesOfPeople(t *testing.T) {
 	}
 	if ev := s.event(school, "user=%2527+uN%2F**%2FiOn&password=wrong", 401, ""); s.c.SameBrowser(ev, 1, true) {
 		t.Error("a trick is a mistake")
+	}
+	if ev := s.event(school, "user=ben&password=wrong&action=other", 401, ""); s.c.SameAddress(ev, 1, true) || s.c.SameBrowser(ev, 1, true) {
+		t.Error("they are a crowd for another request")
 	}
 	if ev := s.event(school, "user=ben&password=wrong", 401, ""); s.c.SameAddress(ev, 2, true) {
 		t.Error("they are a crowd where they have not been")
@@ -199,6 +209,18 @@ func TestCrowdsThatAreNone(t *testing.T) {
 		"one account, and other passwords": func(s *tries, i int) *Event {
 			return s.event("192.0.2.1", fmt.Sprintf("user=me%%20%d&password=other%d&password=mine-alone", i, i), 303, "/start")
 		},
+		"one account, written in other ways": func(s *tries, i int) *Event {
+			return s.event("192.0.2.1", fmt.Sprintf("user=me%s&password=%s", strings.Repeat("%0A", i), strings.Repeat("long", 18)+fmt.Sprint(i)), 303, "/start")
+		},
+		"another request at the same path": func(s *tries, i int) *Event {
+			return s.event("192.0.2.1", fmt.Sprintf("action=postpass&user=user%d&password=wrong%d", i, i), 302, "/hello")
+		},
+		"one account after a lot of something else": func(s *tries, i int) *Event {
+			body := fmt.Sprintf("user=user%d&password=wrong%d&pad=%s&user=me&password=mine-alone", i, i, strings.Repeat("x", 70<<10))
+			ev := s.event("192.0.2.1", body[:64<<10], 303, "/start")
+			ev.SearchGuess("", []byte(body[:64<<10]), true)
+			return ev
+		},
 		"more names than are looked at": func(s *tries, i int) *Event {
 			var b strings.Builder
 			for n := range 8 {
@@ -228,39 +250,118 @@ func TestCrowdsThatAreNone(t *testing.T) {
 			t.Errorf("%s: %t %t", name, a, b)
 		}
 	}
-	// Moodle sends whoever got in to its page to sign in once more.
-	s := &tries{c: NewCrowds()}
-	for i := range 4 {
-		s.c.SameAddress(s.event("192.0.2.1", fmt.Sprintf("user=pupil%d&password=secret%d", i, i), 303, "http://school.example/login?testsession=42"), 1, false)
+	// The same, but the guess has all that the good requests had.
+	for name, c := range map[string]struct {
+		body, guess string // of a good request, with a number
+		cut         bool
+		unread      bool
+	}{
+		"other names of one account":   {"user=alias%d&password=mine-alone", "user=victim&password=guess", false, false},
+		"more names than are read":     {"user1=a%[1]d&user2=b%[1]d&user3=c%[1]d&user4=d%[1]d&user5=e%[1]d&user=me&password=mine-%[1]d", "user1=a&user2=b&user3=c&user4=d&user5=e&user=victim&password=guess", false, false},
+		"what comes later is not read": {"user=user%d&password=wrong%[1]d&pad=x", "user=victim&password=guess&pad=x", true, false},
+		"nobody has read them":         {"user=user%d&password=wrong%[1]d", "user=victim&password=guess", false, true},
+	} {
+		s := &tries{c: NewCrowds()}
+		ask := func(body string, status int, location string) *Event {
+			ev := s.event("192.0.2.1", body, status, location)
+			if ev.SearchGuess("", []byte(body), c.cut); c.unread {
+				ev.like = 0
+			}
+			return ev
+		}
+		for i := range 40 {
+			s.c.SameAddress(ask(fmt.Sprintf(c.body, i), 303, "/start"), 1, false)
+		}
+		if s.c.SameAddress(ask(c.guess, 401, ""), 1, true) {
+			t.Errorf("%s: a crowd", name)
+		}
 	}
-	if a, _ := s.mistypes("192.0.2.1", "ann", "wrong"); !a {
-		t.Error("nobody got in to Moodle")
+	// Two addresses with many accounts are no visitors for thirty that guess.
+	s := &tries{c: NewCrowds()}
+	for i := range 80 {
+		s.getsIn(fmt.Sprint("192.0.2.", i%2), fmt.Sprint("mine", i))
+	}
+	for i := range 30 {
+		if _, b := s.mistypes(fmt.Sprint("198.51.100.", i), fmt.Sprint("victim", i), "guess"); b && i > 2*maxMistakes+maxMistakes {
+			t.Fatalf("guess %d is a mistake", i+1)
+		}
+	}
+}
+
+// Moodle sends whoever got in to its page to sign in once more. Others send
+// whoever did not get in back to where they say they come from.
+func TestMoodleTestsTheSession(t *testing.T) {
+	for name, c := range map[string]struct {
+		path, location, referer string
+		want                    bool
+	}{
+		"Moodle":                       {"/login/index.php", "http://school.example/login/index.php?testsession=42", "http://school.example/login/index.php", true},
+		"in a folder":                  {"/moodle/login/index.php", "/moodle/login/index.php?testsession=42", "", true},
+		"wrong password":               {"/login/index.php", "/login/index.php", "", false},
+		"back to where they come from": {"/login/index.php", "/login/index.php?testsession=1", "http://school.example/login/index.php?testsession=1", false},
+		"another application":          {"/login", "/login?testsession=1", "", false},
+		"something else as well":       {"/login/index.php", "/login/index.php?testsession=1&error=1", "", false},
+	} {
+		crowds := NewCrowds()
+		ask := func(user string, status int, location string) *Event {
+			body := []byte("username=" + user + "&password=secret-of-" + user)
+			ev := Event{Client: client("192.0.2.1", "a browser"), Method: "POST", Time: t0}
+			ev.SetHeaders(http.Header{"Content-Type": {"application/x-www-form-urlencoded"}, "Referer": {c.referer}})
+			ev.ContentType, ev.Path = "application/x-www-form-urlencoded", c.path
+			ev.SetText(c.path, "", body)
+			ev.SetStatus(status)
+			ev.SetAnswer("text/html", location)
+			ev.SearchGuess("", body, false)
+			return &ev
+		}
+		for i := range 5 {
+			crowds.SameAddress(ask(fmt.Sprint("pupil", i), 303, c.location), 1, false)
+		}
+		if got := crowds.SameAddress(ask("ann", 401, ""), 1, true); got != c.want {
+			t.Errorf("%s: they got in: %t", name, got)
+		}
 	}
 }
 
 func TestCrowdsAreBounded(t *testing.T) {
 	s := &tries{c: NewCrowds()}
+	wrong := s.event("192.0.2.1", "user=ann&password=wrong", 401, "")
 	for i := range uint64(3 * maxCrowds) {
-		s.c.SameAddress(s.event("192.0.2.1", "user=ann&password=wrong", 401, ""), i, true)
+		s.c.SameAddress(wrong, i, true)
 	}
 	if n := len(s.c.cur) + len(s.c.old); n > 2*maxCrowds {
 		t.Errorf("%d places", n)
 	}
-	for i := range maxSeen {
-		s.getsIn("192.0.2.2", fmt.Sprint("user", i))
-	}
-	for i := range maxSeen + 100 {
-		s.mistypes("192.0.2.3", fmt.Sprint("user", i), "wrong")
-	}
-	for _, x := range s.c.cur {
-		for _, y := range x {
-			if n := len(y.cur.seen); n > maxSeen+8 {
-				t.Errorf("%d names and passwords", n)
-			}
-			if n := len(y.cur.by); n > maxSeen {
-				t.Errorf("%d users refused", n)
+	marks := func() (n int) {
+		for _, all := range []map[place]*signIns{s.c.cur, s.c.old} {
+			for _, x := range all {
+				for _, y := range x {
+					n += len(y.cur.n) + len(y.old.n)
+				}
 			}
 		}
+		return n
+	}
+	for i := range 100 {
+		wrong.Client.IP = netip.AddrFrom4([4]byte{192, 0, 2, byte(i)})
+		for user := range uint32(3000) {
+			wrong.credentials.users[0] = user + 1
+			s.c.SameAddress(wrong, 1, true)
+		}
+	}
+	if n := marks(); n > maxMarks+8 {
+		t.Errorf("%d marks", n)
+	}
+	s.at = 31 * time.Minute // everything is over
+	s.getsIn("192.0.2.1", "ann")
+	if n := marks(); n > 20 || len(s.c.cur)+len(s.c.old) > 2 {
+		t.Errorf("%d marks at %d places are left", n, len(s.c.cur)+len(s.c.old))
+	}
+	for i := range 4 {
+		s.getsIn("192.0.2.1", fmt.Sprint("user", i))
+	}
+	if a, _ := s.mistypes("192.0.2.1", "bob", "wrong"); !a {
+		t.Error("there is no room after it has been full")
 	}
 }
 
@@ -300,6 +401,7 @@ func TestSchoolStaysLow(t *testing.T) {
 		ev := req(client("203.0.113.9", "the browser of a school"), method, x.path, "", x.body, x.status)
 		if x.body != "" {
 			ev.ContentType = "application/x-www-form-urlencoded"
+			ev.SearchGuess("", []byte(x.body), false)
 			ev.SetAnswer("", "/start")
 		}
 		s.now = t0.Add(x.at)
