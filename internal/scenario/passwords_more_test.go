@@ -67,8 +67,8 @@ func pwList(n int, item func(i int) string) string {
 }
 
 // pwRun sends the requests the way the proxy does, and returns the first match
-// that does more than log.
-func pwRun(t *testing.T, c pwCase) string {
+// that does more than log, or with logs, is about passwords.
+func pwRun(t *testing.T, c pwCase, logs bool) string {
 	e := bundled(t)
 	for i := range c.n {
 		r := c.send(i)
@@ -93,9 +93,12 @@ func pwRun(t *testing.T, c pwCase) string {
 		x.SetStatus(status)
 		x.SearchGuess(r.query, []byte(r.body), false)
 		x.SetAnswer(answer, "")
-		if names := acted(run(e, x)); len(names) > 0 {
-			return fmt.Sprintf("%s after %d requests, %s", strings.Join(names, " "), i+1, time.Duration(i)*c.gap)
+		for _, m := range run(e, x) {
+			if m.Action != "log" || logs && m.Scenario == "bindii/credential-retry" {
+				return fmt.Sprintf("%s (%s) after %d requests, %s", m.Scenario, m.Action, i+1, time.Duration(i)*c.gap)
+			}
 		}
+
 	}
 	return ""
 }
@@ -107,7 +110,7 @@ func pwReport(t *testing.T, cases map[string]pwCase, wantHeld bool) {
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		got := pwRun(t, cases[name])
+		got := pwRun(t, cases[name], true)
 		if (got != "") != wantHeld {
 			t.Errorf("WRONG  %-62s %s", name, got)
 		}
@@ -366,4 +369,160 @@ func TestOrdinaryPasswordFields(t *testing.T) {
 			return pwPost("/api/auth/register", `{"invitedByEmail":"office@school.example","name":"`+pwWord(i+9)+`","password":"`+pwWord(i)+`"}`)
 		}},
 	}, false)
+}
+
+// pwNotHeld is for those who may be logged, because what they send could be
+// guesses as well, but must not be held.
+func pwNotHeld(t *testing.T, cases map[string]pwCase) {
+	t.Helper()
+	for name, c := range cases {
+		if got := pwRun(t, c, false); got != "" {
+			t.Errorf("%s: %s", name, got)
+		}
+	}
+}
+
+// Nobody here guesses at anything. Every case that is reported would be held
+// for an hour.
+func TestPasswordsOfGroups(t *testing.T) {
+	const s = time.Second
+	words := func(i int) string { return pwWord(i) }
+	pwNotHeld(t, map[string]pwCase{
+		// Who it is stands in the Authorization field or a cookie.
+		"header: a class changes its first password, /api/auth/change-password": {75, 7 * s, func(i int) pwReq {
+			return pwPost("/api/auth/change-password", `{"oldPassword":"`+words(i)+`","newPassword":"`+words(i+100)+`x","confirmPassword":"`+words(i+100)+`x"}`)
+		}},
+		"header: the same with 204": {75, 7 * s, func(i int) pwReq {
+			q := pwPost("/auth/password", `{"password":"`+words(i)+`"}`)
+			q.method, q.status = "PUT", 204
+			return q
+		}},
+		"header: the name first, then the password alone, /login/password": {75, 7 * s, func(i int) pwReq {
+			return pwPost("/login/password", `{"password":"`+words(i)+`"}`)
+		}},
+		"header: screens are unlocked, /api/session/unlock": {75, 7 * s, func(i int) pwReq {
+			return pwPost("/api/session/unlock", `{"password":"`+words(i)+`"}`)
+		}},
+		"header: Laravel, /user/confirm-password": {75, 7 * s, func(i int) pwReq {
+			return pwPost("/user/confirm-password", `{"password":"`+words(i)+`"}`)
+		}},
+		"header: accounts are activated, /api/account/activate": {75, 7 * s, func(i int) pwReq {
+			return pwPost("/api/account/activate", `{"password":"`+words(i)+`","passwordConfirmation":"`+words(i)+`"}`)
+		}},
+		// Tickets.
+		"pass: tickets at a gate, /api/passes/verify": {75, 7 * s, func(i int) pwReq {
+			return pwPost("/api/passes/verify", fmt.Sprintf(`{"gate":"north","pass":"K%06d"}`, i*7919))
+		}},
+		"pass: the same with GET": {75, 7 * s, func(i int) pwReq {
+			return pwGet("/api/verify", fmt.Sprintf("gate=north&pass=K%06d", i*7919))
+		}},
+		"pass: passNumber, /checkin/confirm": {75, 7 * s, func(i int) pwReq {
+			return pwPost("/checkin/confirm", fmt.Sprintf(`{"gate":"A4","passNumber":"%08d"}`, 1000000+i*7919))
+		}},
+		"pass: pass_id, /visitors/verify": {75, 7 * s, func(i int) pwReq {
+			return pwPost("/visitors/verify", fmt.Sprintf(`{"desk":2,"pass_id":%d}`, 700000+i*37))
+		}},
+		"pass: senha, a number in a queue, /api/senhas/confirmar": {75, 7 * s, func(i int) pwReq {
+			return pwPost("/api/senhas/confirmar", fmt.Sprintf(`{"local":"norte","senha":"A%04d"}`, i))
+		}},
+		// One user name, and what tells one from another stands elsewhere.
+		"tenant: admin at sixty companies, /api/auth/login": {75, 7 * s, func(i int) pwReq {
+			return pwPost("/api/auth/login", `{"tenant":"`+words(i+9)+`","username":"admin","password":"`+words(i)+`"}`)
+		}},
+		"tenant: SAP Business One, /b1s/v1/Login": {75, 7 * s, func(i int) pwReq {
+			return pwPost("/b1s/v1/Login", `{"CompanyDB":"`+words(i+9)+`","UserName":"manager","Password":"`+words(i)+`"}`)
+		}},
+		"device: an MQTT broker asks, /mqtt/auth, form": {75, 7 * s, func(i int) pwReq {
+			return pwForm("/mqtt/auth", "clientid=sensor-"+words(i+9)+"&username=device&password="+pwUUID(i))
+		}},
+		"device: an MQTT broker asks, /mqtt/auth, JSON": {75, 7 * s, func(i int) pwReq {
+			return pwPost("/mqtt/auth", `{"clientid":"sensor-`+words(i+9)+`","username":"device","password":"`+pwUUID(i)+`"}`)
+		}},
+		"device: cameras behind a gateway, /api/login": {75, 7 * s, func(i int) pwReq {
+			return pwPost("/api/login", fmt.Sprintf(`{"camera":"cam-%d","user":"admin","password":"%s"}`, i, words(i)))
+		}},
+		"name: a school in account, the pupil in matricule": {75, 7 * s, func(i int) pwReq {
+			return pwPost("/api/login", fmt.Sprintf(`{"account":"school-12","matricule":"%d","password":"%s"}`, 20261000+i, words(i)))
+		}},
+		"name: a company in customer, the person in identity": {75, 7 * s, func(i int) pwReq {
+			return pwPost("/api/login", `{"customer":"acme","identity":"`+words(i+9)+`","password":"`+words(i)+`"}`)
+		}},
+		"name: UserPrincipalName and an account": {75, 7 * s, func(i int) pwReq {
+			return pwPost("/api/login", `{"account":"acme","userPrincipalName":"`+words(i+9)+`@acme.example","password":"`+words(i)+`"}`)
+		}},
+		"name: a form with login=submit first": {75, 7 * s, func(i int) pwReq {
+			return pwForm("/login", "login=dologin&matricule="+words(i+9)+"&password="+words(i))
+		}},
+		// A box for each letter.
+		"boxes: six for a password, three people, /login": {3, 60 * s, func(i int) pwReq {
+			w := words(i*5) + "abcdef"
+			return pwForm("/login", fmt.Sprintf("user=cook%d&password1=%c&password2=%c&password3=%c&password4=%c&password5=%c&password6=%c", i, 'a'+i, 'g'+i, 'm'+i, 'q'+i, 't'+i, w[0]-32))
+		}},
+		"boxes: JSON, some letters of a password": {3, 60 * s, func(i int) pwReq {
+			return pwPost("/api/login", fmt.Sprintf(`{"customerNumber":"47%02d11","password2":"%c","password5":"%c","password6":"%c","password8":"%c","password9":"%c"}`, i, 'a'+i, 'g'+i, 'm'+i, 'q'+i, 't'+i))
+		}},
+		// Words that are a password only in another language.
+		"word: an Italian game with words, a nickname": {75, 7 * s, func(i int) pwReq {
+			return pwPost("/api/gioco", `{"nickname":"anna","parola":"`+words(i)+`"}`)
+		}},
+		"word: a Polish dictionary, GET, uid": {75, 7 * s, func(i int) pwReq {
+			return pwGet("/szukaj", "uid=4711abc&haslo="+words(i))
+		}},
+		// For comparison.
+		"control: a class signs in, names": {75, 7 * s, func(i int) pwReq {
+			return pwPost("/api/auth/login", `{"username":"`+words(i+9)+`","password":"`+words(i)+`"}`)
+		}},
+		"control: the password in the body, the token too": {75, 7 * s, func(i int) pwReq {
+			return pwPost("/auth/reset-password", `{"token":"`+pwUUID(i)+`","password":"`+words(i)+`"}`)
+		}},
+	})
+}
+
+// More fields that only look like users or passwords.
+func TestPasswordsOfMoreGroups(t *testing.T) {
+	const s = time.Second
+	pwNotHeld(t, map[string]pwCase{
+		"voucher: guests in a network, /api/auth/wifi": {75, 7 * s, func(i int) pwReq {
+			return pwPost("/api/auth/wifi", `{"ssid":"guests","password":"`+pwWord(i)+`"}`)
+		}},
+		"voucher: guest and a password each, /login": {75, 7 * s, func(i int) pwReq {
+			return pwPost("/login", `{"username":"guest","password":"`+pwWord(i)+`"}`)
+		}},
+		"count: a machine that has an id says what passes": {120, 5 * s, func(i int) pwReq {
+			return pwPost("/api/line/stats", fmt.Sprintf(`{"id":"press-3","pass":%d}`, 12034+i*9))
+		}},
+		"count: a test run says how far it is": {120, 5 * s, func(i int) pwReq {
+			return pwPost("/api/runs/progress", fmt.Sprintf(`{"name":"nightly","pass":%d,"fail":0}`, 1034+i*19))
+		}},
+		"exam: a personal password each, /api/exams/unlock": {75, 7 * s, func(i int) pwReq {
+			return pwPost("/api/exams/unlock", `{"exam":"maths","password":"`+pwWord(i)+`"}`)
+		}},
+		// These are fine, I think.
+		"fine: /session with a password alone": {75, 7 * s, func(i int) pwReq { return pwPost("/session", `{"password":"`+pwWord(i)+`"}`) }},
+		"fine: /oauth/token, one account for many devices": {75, 7 * s, func(i int) pwReq {
+			return pwForm("/oauth/token", "grant_type=password&username=device&device_id="+pwUUID(i)+"&password="+pwWord(i))
+		}},
+		"fine: /oauth/token, secrets of clients": {75, 7 * s, func(i int) pwReq {
+			return pwForm("/oauth/token", "grant_type=client_credentials&client_id="+pwUUID(i)+"&client_secret="+pwB64(i, 24))
+		}},
+		"fine: /auth/verify, a passcode": {75, 7 * s, func(i int) pwReq { return pwPost("/auth/verify", fmt.Sprintf(`{"passcode":"%06d"}`, i*7919)) }},
+		"fine: /auth/otp":                {75, 7 * s, func(i int) pwReq { return pwPost("/auth/otp", fmt.Sprintf(`{"user":"till","otp":"%06d"}`, i*7919)) }},
+		"fine: GraphQL changePassword with a token in the header": {75, 7 * s, func(i int) pwReq {
+			return pwPost("/graphql", `{"query":"mutation($a:String!,$b:String!){changePassword(currentPassword:$a,newPassword:$b){ok}}","variables":{"a":"`+pwWord(i)+`","b":"`+pwWord(i+50)+`"}}`)
+		}},
+		"fine: NextAuth with a CSRF token": {75, 7 * s, func(i int) pwReq {
+			return pwForm("/api/auth/callback/credentials", "matricule="+pwWord(i+9)+"&password="+pwWord(i)+"&csrfToken="+pwUUID(i)+"&json=true")
+		}},
+		"fine: Keycloak resets passwords": {75, 7 * s, func(i int) pwReq {
+			q := pwPost("/auth/admin/realms/school/users/"+pwUUID(i)+"/reset-password", `{"type":"password","value":"`+pwWord(i)+`","temporary":true}`)
+			q.method, q.status = "PUT", 204
+			return q
+		}},
+		"fine: HashiCorp Vault, userpass": {75, 7 * s, func(i int) pwReq {
+			return pwPost("/v1/auth/userpass/login/"+pwWord(i+9), `{"password":"`+pwWord(i)+`"}`)
+		}},
+		"fine: people register at /auth/register": {75, 7 * s, func(i int) pwReq {
+			return pwPost("/auth/register", `{"email":"`+pwWord(i+9)+`@example.com","password":"`+pwWord(i)+`"}`)
+		}},
+	})
 }

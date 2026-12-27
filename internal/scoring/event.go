@@ -76,19 +76,20 @@ type Event struct {
 	basic              uint64 // a hash of the user name and password of basic authentication
 	passwordField      bool
 	credentials        credentials
-	attempt            attempt
-	numbers            uint64 // see the function of that name
-	tricks             uint64 // see HeaderTricks
-	cameFrom           uint64 // a hash of the page that the Referer field names
-	key                uint64 // a hash of an API key in the header
-	queryKey           uint64 // the same for the query
-	boundary           string // between the parts of a form
-	unreadable         bool   // a form in an alphabet that is not made of ASCII
-	fullType           string // the content type with its parameters
-	passed             bool   // the password may have been refused all the same, see mayHaveRefused
-	formAgain          bool   // a form was answered with a page, see SetAnswer
-	sentBack           bool   // or by sending the visitor back to it
-	searched           bool   // by SearchGuess
+	attempt            *attempt // once it is answered, if it has a password
+	sender             uint64   // a hash of what the header says about who it is
+	numbers            uint64   // see the function of that name
+	tricks             uint64   // see HeaderTricks
+	cameFrom           uint64   // a hash of the page that the Referer field names
+	key                uint64   // a hash of an API key in the header
+	queryKey           uint64   // the same for the query
+	boundary           string   // between the parts of a form
+	unreadable         bool     // a form in an alphabet that is not made of ASCII
+	fullType           string   // the content type with its parameters
+	passed             bool     // the password may have been refused all the same, see mayHaveRefused
+	formAgain          bool     // a form was answered with a page, see SetAnswer
+	sentBack           bool     // or by sending the visitor back to it
+	searched           bool     // by SearchGuess
 
 	// Derived attributes used by detectors.
 	Encoding      EncodingFlags // encoding indicators seen in path, query and body
@@ -118,6 +119,7 @@ func (ev *Event) SetHeaders(header http.Header) {
 	ev.tricks, ev.key, ev.cameFrom, ev.boundary = HeaderTricks(header), headerKey(header), 0, boundaryOf(header)
 	ev.fullType = header.Get("Content-Type")
 	ev.unreadable = !readable(ev.fullType)
+	ev.sender = maphash.String(basicSeed, strings.Join(header["Authorization"], ",")+"\x00"+strings.Join(header["Cookie"], ";"))
 	if from := header.Get("Referer"); from != "" {
 		if u, err := url.Parse(from[:min(len(from), maxPathText)]); err == nil {
 			ev.cameFrom = page(u)
@@ -433,7 +435,8 @@ func inName(c byte) bool {
 // path, the raw query and the inspected body prefix. Its cost is bounded
 // whatever their size.
 func (ev *Event) SetText(rawPath, rawQuery string, body []byte) {
-	body = Text(body, ev.fullType)
+	first, other := readings(body, ev.fullType)
+	body = both(first, other)
 	ev.bodyBytes, ev.searched = len(body), false
 	ev.Path, ev.IDValue = NormalisePath(rawPath)
 	ev.RawPath = rawPath[:min(len(rawPath), MaxRawPath)]
@@ -468,7 +471,7 @@ func (ev *Event) SetText(rawPath, rawQuery string, body []byte) {
 		// The sample cuts parameters short; read the start in full too.
 		ev.EncodingInURL |= EncodingIndicators("", rawQuery, nil)
 	}
-	ev.Encoding = ev.EncodingInURL | EncodingIndicators("", "", body)
+	ev.Encoding = ev.EncodingInURL | EncodingIndicators("", "", first)
 	ev.SetStatus(ev.Status)
 }
 

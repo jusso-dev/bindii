@@ -539,3 +539,39 @@ func TestCopiesInParts(t *testing.T) {
 		}
 	}
 }
+
+// slowSource gives a part now and then.
+type slowSource struct {
+	parts int
+	pause time.Duration
+}
+
+func (s *slowSource) Read(b []byte) (int, error) {
+	if s.parts == 0 {
+		return 0, io.EOF
+	}
+	s.parts--
+	time.Sleep(s.pause)
+	return copy(b, "some part of it "), nil
+}
+
+// An application that takes its time is no client that does not read.
+func TestSlowApplicationIsRecordedAtTheEnd(t *testing.T) {
+	t.Parallel()
+	e := NewEngine(Settings{Budget: time.Second}, quietLog())
+	seen := make(chan ResponseMeta, 4)
+	e.AddObserver(ObserverFunc(func(rc *RequestContext) { seen <- *rc.Response }))
+	srv := httptest.NewServer(e.Handler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.Copy(w, &slowSource{8, 250 * time.Millisecond})
+	})))
+	defer srv.Close()
+	resp, err := http.Get(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, _ := io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	if m := <-seen; n != 8*16 || m.Bytes != n || m.Duration < 2*time.Second {
+		t.Errorf("the client got %d bytes; %d are on record after %s", n, m.Bytes, m.Duration)
+	}
+}

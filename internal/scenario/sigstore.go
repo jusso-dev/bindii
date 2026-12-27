@@ -32,7 +32,7 @@ type sigEntry struct {
 	// guesses are those at forms.
 	guesses scoring.Guesses
 	// retries are those where the answer says nothing.
-	retries scoring.Retries
+	retries *scoring.Retries
 }
 
 // endpointSig is the signature of the latest payload sent to an endpoint, and
@@ -142,7 +142,13 @@ func (e *sigEntry) seen(ev *scoring.Event, endpoint uint64, rejected bool) (h hi
 		share += rejectedWeight
 	}
 	e.last[0] = endpointSig{endpoint: endpoint, payload: payload, rejected: share, served: h.served || accepted}
-	h.guess, h.sprayed, h.retried = guess, verdict == scoring.Sprayed, e.retries.Note(ev)
+	h.guess, h.sprayed, h.retried = guess, verdict == scoring.Sprayed, false
+	if ev.MayRetry() {
+		if e.retries == nil {
+			e.retries = &scoring.Retries{}
+		}
+		h.retried = e.retries.Note(ev)
+	}
 	h.similar = h.similar || verdict == scoring.PerhapsGuess
 	return h
 }

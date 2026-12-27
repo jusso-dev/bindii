@@ -54,17 +54,17 @@ func TestTypicalAttacks(t *testing.T) {
 			r.header = http.Header{"Content-Type": {form + "; charset=ibm037"}}
 			return r
 		}, 200, page, 20},
-		"passwords, 200 with JSON": {func(i int) request { return post("/api/login", asJSON, `{"user":"cook","password":"`+word(i)+`"}`) }, 200, asJSON, 62},
+		"passwords, 200 with JSON": {func(i int) request { return post("/api/login", asJSON, `{"user":"cook","password":"`+word(i)+`"}`) }, 200, asJSON, -62},
 		"passwords, 200, random field": {func(i int) request {
 			return post("/api/login", asJSON, `{"user":"cook","password":"`+word(i)+`","r":"`+word(i*5+2)+`"}`)
-		}, 200, asJSON, 62},
+		}, 200, asJSON, 0},
 		"passwords in GraphQL": {func(i int) request {
 			return post("/graphql", asJSON, `{"query":"mutation { login(email: \"cook@example.com\", password: \"`+word(i)+`\") { token } }"}`)
-		}, 200, asJSON, 62},
+		}, 200, asJSON, -62},
 		"passwords in variables of GraphQL": {func(i int) request {
 			return post("/graphql", asJSON, `{"query":"mutation L($e: String!, $p: String!) { login(email: $e, password: $p) { token } }","variables":{"email":"cook@example.com","password":"`+word(i)+`"}}`)
-		}, 200, asJSON, 62},
-		"the password of a share": {func(i int) request { return post("/s/unlock", asJSON, `{"password":"`+word(i)+`"}`) }, 200, asJSON, 62},
+		}, 200, asJSON, -62},
+		"the password of a share": {func(i int) request { return post("/s/unlock", asJSON, `{"password":"`+word(i)+`"}`) }, 200, asJSON, -62},
 		"fifty passwords at once, GraphQL": {func(i int) request {
 			b := `{"query":"mutation {`
 			for n := range 50 {

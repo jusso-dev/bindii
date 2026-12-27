@@ -31,7 +31,7 @@ func TestScenariosList(t *testing.T) {
 }
 
 func TestScenariosValidate(t *testing.T) {
-	if code, out, errOut := run("scenarios", "validate", filepath.Join(repoRoot(t), "scenarios", "bindii")); code != 0 || !strings.Contains(out, "15 valid") {
+	if code, out, errOut := run("scenarios", "validate", filepath.Join(repoRoot(t), "scenarios", "bindii")); code != 0 || !strings.Contains(out, "16 valid") {
 		t.Fatalf("bundled: %d %q %q", code, out, errOut)
 	}
 	dir := t.TempDir()

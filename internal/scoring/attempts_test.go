@@ -27,15 +27,16 @@ func TestRetries(t *testing.T) {
 		bodies []string
 		want   string
 	}{
-		"another one each time":        {other, 200, []string{send("a", "kettle", ""), send("a", "teapot", ""), send("a", "saucer", "")}, "-++"},
-		"the same":                     {other, 200, []string{send("a", "kettle", ""), send("a", "kettle", "")}, "--"},
-		"two users in turn":            {other, 200, []string{send("a", "kettle", ""), send("b", "teapot", ""), send("a", "saucer", ""), send("b", "mustard", "")}, "--++"},
-		"something else is new":        {other, 200, []string{send("a", "kettle", `,"x":"one"`), send("a", "teapot", `,"x":"two"`)}, "--"},
-		"the same where one signs in":  {login, 200, []string{send("a", "kettle", `,"x":"one"`), send("a", "teapot", `,"x":"two"`)}, "-+"},
-		"typed":                        {other, 200, []string{send("a", "kett", ""), send("a", "kettl", ""), send("a", "kettle", ""), send("a", "kettl", "")}, "----"},
-		"refused, which counts anyway": {other, 401, []string{send("a", "kettle", ""), send("a", "teapot", "")}, "--"},
-		"created":                      {other, 201, []string{send("a", "kettle", ""), send("a", "teapot", "")}, "--"},
-		"encrypted":                    {other, 200, []string{send("a", long+"a", ""), send("a", long+"b", "")}, "--"},
+		"another one each time":               {other, 200, []string{send("a", "kettle", ""), send("a", "teapot", ""), send("a", "saucer", "")}, "-++"},
+		"the same":                            {other, 200, []string{send("a", "kettle", ""), send("a", "kettle", "")}, "--"},
+		"two users in turn":                   {other, 200, []string{send("a", "kettle", ""), send("b", "teapot", ""), send("a", "saucer", ""), send("b", "mustard", "")}, "--++"},
+		"something else is new":               {other, 200, []string{send("a", "kettle", `,"x":"one"`), send("a", "teapot", `,"x":"two"`)}, "--"},
+		"something is new where one signs in": {login, 200, []string{send("a", "kettle", `,"x":"one"`), send("a", "teapot", `,"x":"two"`)}, "--"},
+		"a token of the page is new":          {login, 200, []string{send("a", "kettle", `,"csrf_token":"one","nonce":"x"`), send("a", "teapot", `,"csrf_token":"two","nonce":"y"`)}, "-+"},
+		"typed":                               {other, 200, []string{send("a", "kett", ""), send("a", "kettl", ""), send("a", "kettle", ""), send("a", "kettl", "")}, "----"},
+		"refused, which counts anyway":        {other, 401, []string{send("a", "kettle", ""), send("a", "teapot", "")}, "--"},
+		"created":                             {other, 201, []string{send("a", "kettle", ""), send("a", "teapot", "")}, "--"},
+		"encrypted":                           {other, 200, []string{send("a", long+"a", ""), send("a", long+"b", "")}, "--"},
 	} {
 		var r Retries
 		got := ""
@@ -108,7 +109,7 @@ func FuzzAttempts(f *testing.F) {
 				return ev
 			}
 			a, b := send(body), send(body)
-			if a.attempt != b.attempt {
+			if (a.attempt == nil) != (b.attempt == nil) || a.attempt != nil && *a.attempt != *b.attempt {
 				t.Errorf("%q differs from itself", body)
 			}
 			if r.Note(a); r.Note(b) {

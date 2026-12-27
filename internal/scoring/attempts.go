@@ -1,7 +1,7 @@
 package scoring
 
 import (
-	"fmt"
+	"bytes"
 	"hash/maphash"
 	"regexp"
 	"slices"
@@ -18,7 +18,7 @@ import (
 // number for another, and then a class that signs in with the numbers of its
 // pupils would be one person.
 type attempt struct {
-	same uint64 // of all else, or where people sign in, of who does; 0 if it is none
+	same uint64 // of all else, or 0 if it is no try
 	credentials
 	several int // see Event.Passwords
 }
@@ -38,6 +38,9 @@ var (
 // encrypted by the page, and is new each time.
 const longestPassword = 64
 
+// maxAttemptNames bounds the different names of fields that are looked at.
+const maxAttemptNames = 500
+
 // searchAttempt looks for passwords in all of a request, once it is answered.
 func (ev *Event) searchAttempt(rawQuery string, body []byte) {
 	page := signInPage.MatchString(ev.Path)
@@ -46,6 +49,10 @@ func (ev *Event) searchAttempt(rawQuery string, body []byte) {
 	}
 	body = Text(body, ev.fullType)
 	text := plainLetters(string(body[:min(len(body), maxSearched)]))
+	rawQuery = rawQuery[:min(len(rawQuery), maxSearched)]
+	if passwordFieldAt(text) < 0 && passwordFieldAt(rawQuery) < 0 {
+		return
+	}
 	signs := page
 	if graphQL.MatchString(text[:min(len(text), 4<<10)]) {
 		// A string in a string: {"query":"mutation { login(password: \"x\") }"}.
@@ -55,52 +62,101 @@ func (ev *Event) searchAttempt(rawQuery string, body []byte) {
 
 	var rest maphash.Hash
 	rest.SetSeed(basicSeed)
-	place := lowerASCII(ev.Host) + "\x00" + strings.ToLower(CleanPath(ev.RawPath)) + "\x00"
-	_, _ = rest.WriteString(place)
-	r, count, long := credentialReader{}, passwordCount{}, false
-	for i, part := range []string{rawQuery[:min(len(rawQuery), maxSearched)], text} {
+	_, _ = rest.WriteString(lowerASCII(ev.Host) + "\x00" + strings.ToLower(CleanPath(ev.RawPath)) + "\x00")
+	r, count, long, unclear := credentialReader{}, passwordCount{}, false, false
+	known := map[string]attemptName{}
+	for i, part := range []string{rawQuery, text} {
 		f, length := fields{parts: i == 1 && ev.ContentType == "multipart/form-data"}, 0
 		eachToken(part, func(w word) bool {
 			name := f.next(w)
 			secret := r.add(name, w.text)
 			_, _ = rest.WriteString(w.before)
+			is, ok := known[name]
+			if !ok && len(known) <= maxAttemptNames {
+				is.password, is.clear = namesPassword(name)
+				is.isNew = isNew(name)
+				known[name] = is
+			}
 			if secret && r.kind == fieldPassword {
-				if length = count.password(name, w.text, length); length > longestPassword {
-					long = true
+				if is.password && (is.clear || !isInt(w.text)) {
+					unclear = unclear || !is.clear
+					if length = count.password(name, w.text, length); length > longestPassword {
+						long = true
+					}
+					_ = rest.WriteByte(2)
+					return true
 				}
-				_ = rest.WriteByte(2)
-				return true
 			}
 			length = 0
 			count.next()
 			if r.kind == fieldUser || r.kind == fieldMaybeUser {
 				count.user(w.text)
 			}
-			_, _ = rest.WriteString(w.text)
+			if !is.isNew {
+				_, _ = rest.WriteString(w.text)
+			}
 			_ = rest.WriteByte(1)
-			return true
+			return len(known) <= maxAttemptNames
 		})
 		count.next()
 		r.sectionEnds()
 	}
-	c := r.credentials()
-	if c.password == 0 {
+	c, users := r.credentials(), len(r.elsewhere)+len(r.users)+len(r.others)
+	if c.password == 0 || len(known) > maxAttemptNames || unclear && (!page || users == 0) {
 		return
 	}
-	ev.attempt.credentials = c
+	at := &attempt{credentials: c}
 	if signs {
-		ev.attempt.several = count.most()
+		at.several = count.most()
 	}
-	if ev.Status == 201 || ev.Status >= 300 || long || checks.MatchString(ev.Path) {
-		return
-	}
-	users := slices.Concat(r.elsewhere, r.users, r.others)
 	switch {
-	case page && len(users) > 0: // whatever else is new each time
-		ev.attempt.same = maphash.String(basicSeed, fmt.Sprintf("%s%q", place, users))
-	case len(users) > 0 || opens.MatchString(ev.Path):
-		ev.attempt.same = rest.Sum64()
+	case ev.Status == 201 || ev.Status >= 300 || long || checks.MatchString(ev.Path):
+	case users > 0:
+		at.same = rest.Sum64()
+	case opens.MatchString(ev.Path) && !severalValues(r.passwords): // but not an old one and a new one
+		// Whose password it is may be in the header.
+		at.same = rest.Sum64() ^ ev.sender
 	}
+	if at.same != 0 || at.several != 0 {
+		ev.attempt = at
+	}
+}
+
+// attemptName is what the name of a field says about it.
+type attemptName struct{ password, clear, isNew bool }
+
+// namesPassword reports whether a field is for a password, going by its name
+// alone, and whether that is clear. What is called pass may be a ticket, or how
+// many did, and parola is any word in Italian.
+func namesPassword(name string) (yes, clear bool) {
+	switch last, _ := lastWord(name); last {
+	case "id", "ids", "no", "nr", "number", "num", "count", "type", "kind", "encrypted", "encoding", "token", "hint", "length", "policy", "date", "expires", "expiry":
+		return false, false
+	}
+	lower := lowerASCII(name)
+	for _, s := range passwordFields {
+		if s != "parola" && s != "haslo" && strings.Contains(lower, s) {
+			return true, true
+		}
+	}
+	return true, false
+}
+
+// isNew reports names of fields that have another value in each request without
+// anybody changing it.
+func isNew(name string) bool {
+	if noSecret(name) {
+		return true
+	}
+	switch last, _ := lastWord(name); last {
+	case "nonce", "timestamp", "ts":
+		return true
+	}
+	return false
+}
+
+func severalValues(all [][]byte) bool {
+	return slices.ContainsFunc(all, func(v []byte) bool { return !bytes.Equal(v, all[0]) })
 }
 
 // passwordCount counts the passwords for each user in a request.
@@ -108,13 +164,13 @@ type passwordCount struct {
 	of map[passwordFor]map[uint64]bool
 	// who are the users named since the last password. If there are none, it is
 	// for the same as that.
-	who     uint64
-	named   bool
-	name    string // of the field that is being read, or "" if that is none for a password
-	last    string // the one before
-	field   string // what that is called without its number
-	value   uint64
-	tooLong bool
+	who    uint64
+	named  bool
+	name   string // of the field that is being read, or "" if that is none for a password
+	last   string // the one before
+	field  string // what that is called without its number
+	value  uint64
+	length int
 }
 
 type passwordFor struct {
@@ -125,12 +181,11 @@ type passwordFor struct {
 // password adds a word to a password, and returns how long that is so far.
 func (c *passwordCount) password(name, text string, length int) int {
 	if length == 0 {
-		c.name, c.value, c.tooLong = name, 0, false
+		c.name, c.value = name, 0
 	}
 	c.value = chain(c.value, text)
-	length += len(text)
-	c.tooLong = length > longestPassword
-	return length
+	c.length = length + len(text)
+	return c.length
 }
 
 // chain adds a word to the hash of those before it.
@@ -153,7 +208,7 @@ func (c *passwordCount) next() {
 	if c.name != c.last {
 		c.last, c.field = c.name, strings.TrimRight(lowerASCII(c.name), "0123456789")
 	}
-	if k := (passwordFor{c.field, c.who}); c.who != 0 && !c.tooLong {
+	if k := (passwordFor{c.field, c.who}); c.who != 0 && c.length >= minSecret && c.length <= longestPassword { // a bank may ask for single letters
 		if c.of == nil {
 			c.of = map[passwordFor]map[uint64]bool{}
 		}
@@ -178,11 +233,24 @@ func (c *passwordCount) most() (n int) {
 
 // Passwords returns how many different ones a request to sign in has for one
 // user, if there is more than one.
-func (ev *Event) Passwords() int { return ev.attempt.several }
+func (ev *Event) Passwords() int {
+	if ev.attempt == nil {
+		return 0
+	}
+	return ev.attempt.several
+}
 
 // Tried returns a hash of the user name and the password, whatever the answer
 // says about them.
-func (ev *Event) Tried() uint64 { return ev.attempt.all }
+func (ev *Event) Tried() uint64 {
+	if ev.attempt == nil {
+		return 0
+	}
+	return ev.attempt.all
+}
+
+// MayRetry reports a request for Retries.
+func (ev *Event) MayRetry() bool { return ev.attempt != nil && ev.attempt.same != 0 && !ev.ByBindii }
 
 // Retries are the latest requests of a client that had a password.
 type Retries struct {
@@ -200,10 +268,10 @@ type retry struct {
 // each key, is no other one. Once or twice says nothing, so it takes many to
 // count.
 func (r *Retries) Note(ev *Event) bool {
-	t := &ev.attempt
-	if t.same == 0 || ev.ByBindii {
+	if !ev.MayRetry() {
 		return false
 	}
+	t := ev.attempt
 	others := uint32(t.same) // #nosec G115 -- a part of a hash
 	i := slices.IndexFunc(r.latest[:], func(x retry) bool { return x.same == t.same })
 	if i < 0 {

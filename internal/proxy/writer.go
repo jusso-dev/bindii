@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"sync/atomic"
 	"time"
 )
@@ -168,6 +169,9 @@ func (rw *respWriter) ReadFrom(src io.Reader) (n int64, err error) {
 	if limited {
 		part.R = limit.R
 	}
+	if !isFile(part.R) { // the application may take its time
+		part.R = untimed{part.R, &rw.pending}
+	}
 	for {
 		want := int64(partSize)
 		if limited {
@@ -191,6 +195,29 @@ func (rw *respWriter) ReadFrom(src io.Reader) (n int64, err error) {
 			return n, err
 		}
 	}
+}
+
+// untimed is a source for a response. While it is waited for, nobody waits for
+// the client.
+type untimed struct {
+	io.Reader
+	p *pendingWrite
+}
+
+func (u untimed) Read(b []byte) (int, error) {
+	u.p.end()
+	defer u.p.begin()
+	return u.Reader.Read(b)
+}
+
+// isFile reports a file that the system can copy by itself.
+func isFile(r io.Reader) bool {
+	f, ok := r.(*os.File)
+	if !ok {
+		return false
+	}
+	st, err := f.Stat()
+	return err == nil && st.Mode().IsRegular()
 }
 
 // partSize is how much ReadFrom sends at once.

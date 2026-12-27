@@ -23,7 +23,7 @@ Nothing has to be converted. The new version reads the state directory of v0.1.0
 
 ### What is decided differently
 
-- **Four more scenarios.** `credential-guessing` answers sixty different wrong passwords from one address in ten minutes with a challenge, and `credential-batch` three requests that each try several. `object-enumeration` and `api-key-guessing` only log, because ordinary programs do the same: set `action: challenge` if yours do not ([Scenarios](scenarios.md)).
+- **Five more scenarios.** `credential-guessing` answers sixty different wrong passwords from one address in ten minutes with a challenge, and `credential-batch` three requests that each try several. `object-enumeration`, `api-key-guessing` and `credential-retry` only log, because ordinary programs do the same: set `action: challenge` if yours do not ([Scenarios](scenarios.md)).
 - **A fingerprint is not a person.** A decision for what a fingerprint did holds it at the addresses that took part (scope `client`). Others who have the same browser are asked to pass a challenge at most, and are left alone if they are known to visit. `scenarios.overrides.<name>.decision.others: tarpit` brings back the old behaviour.
 - **An IPv6 host is one client** with all addresses of its /64, for scenarios, scores and the canary. A decision is for the /64 (scope `cidr`) once the host has used more than one address of it.
 - **What other sites make a browser send** does not hold the visitor any more, nor does a picture that somebody has put on a page of your site ([Decisions](decisions.md)).

@@ -20,7 +20,17 @@ import (
 // The first bytes are up to the client. A form is read as it is, whatever it
 // begins with: \xff\xfe&user=cook&password=kettle has a field with a strange name.
 // So where the body could be plain text as well, it is read both ways.
-func Text(body []byte, contentType string) []byte {
+func Text(body []byte, contentType string) []byte { return both(readings(body, contentType)) }
+
+func both(first, other []byte) []byte {
+	if other == nil {
+		return first
+	}
+	return append(append(slices.Clone(first), '\n'), other...)
+}
+
+// readings returns what a body most likely says, and what else it may.
+func readings(body []byte, contentType string) (first, other []byte) {
 	whole := body
 	order, size := binary.ByteOrder(binary.LittleEndian), 0
 	switch {
@@ -42,7 +52,7 @@ func Text(body []byte, contentType string) []byte {
 		}
 	}
 	if size == 0 {
-		return fromMainframe(body, contentType)
+		return fromMainframe(body, contentType), nil
 	}
 	out := make([]byte, 0, len(body)/size+8)
 	for ; len(body) >= size; body = body[size:] {
@@ -61,22 +71,23 @@ func Text(body []byte, contentType string) []byte {
 	out = append(out, body...) // what is left is no character
 	switch mt := MediaType(contentType); {
 	case mt == "application/x-www-form-urlencoded" || mt == "multipart/form-data":
-		return append(append(slices.Clone(whole), '\n'), out...)
+		return whole, out
 	case hasWord(whole):
-		return append(append(out, '\n'), whole...)
+		return out, whole
 	}
-	return out
+	return out, nil
 }
 
-// hasWord reports four letters, digits or the like in a row. In UTF-16 there is a
-// zero between them, except in some words of Chinese.
+// hasWord reports twelve letters, digits or the like in a row, less than any JSON
+// with a password has. In UTF-16 there is a zero between them, except in Chinese,
+// where there are a few in a row now and then.
 func hasWord(b []byte) bool {
 	n := 0
 	for _, c := range b {
 		if n++; c <= ' ' || c >= 0x7f {
 			n = 0
 		}
-		if n == 4 {
+		if n == 12 {
 			return true
 		}
 	}
