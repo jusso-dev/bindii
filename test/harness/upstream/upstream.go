@@ -70,6 +70,7 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("GET /api/items/{id}", a.getItem)
 	mux.HandleFunc("POST /api/items", a.createItem)
 	mux.HandleFunc("GET /api/codes/{code}", a.code)
+	mux.HandleFunc("POST /api/orders/check", a.checkOrder)
 	mux.HandleFunc("POST /api/search", a.search)
 	mux.HandleFunc("GET /api/me", a.me)
 	mux.HandleFunc("GET /api/dash/{part}", a.me)
@@ -208,6 +209,20 @@ func (a *App) graphql(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.me(w, r)
+}
+
+// checkOrder says whether an order is complete.
+func (a *App) checkOrder(w http.ResponseWriter, r *http.Request) {
+	var o struct{ Name, Street, Town, Phone, Email string }
+	if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&o); err != nil {
+		a.fail(w, http.StatusBadRequest, "invalid JSON: "+err.Error(), "bad request")
+		return
+	}
+	if o.Name == "" || o.Street == "" || o.Town == "" || len(o.Phone) < 9 || !strings.HasSuffix(o.Email, ".example") {
+		a.fail(w, http.StatusUnprocessableEntity, "the order is not complete", "validation failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"complete": true})
 }
 
 // code looks up an item by its code. Those that end in x are not known.

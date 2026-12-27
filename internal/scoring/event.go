@@ -77,21 +77,22 @@ type Event struct {
 	basic              uint64 // a hash of the user name and password of basic authentication
 	passwordField      bool
 	credentials        credentials
-	attempt            *attempt // once it is answered, if it has a password
-	sender             uint64   // a hash of what the header says about who it is
-	numbers            uint64   // see the function of that name
-	tricks             uint64   // see HeaderTricks
-	cameFrom           uint64   // a hash of the page that the Referer field names
-	key                uint64   // a hash of an API key in the header
-	queryKey           uint64   // the same for the query
-	boundary           string   // between the parts of a form
-	unreadable         bool     // a form in an alphabet that is not made of ASCII
-	fullType           string   // the content type with its parameters
-	passed             bool     // the password may have been refused all the same, see mayHaveRefused
-	formAgain          bool     // a form was answered with a page, see SetAnswer
-	sentBack           bool     // or by sending the visitor back to it
-	searched           bool     // by SearchGuess
-	like               uint64   // of all in a request with a password but that, who signs in, and tokens; 0 if that is not known. See Crowds
+	attempt            *attempt    // once it is answered, if it has a password
+	sender             uint64      // a hash of what the header says about who it is
+	numbers            uint64      // see the function of that name
+	tricks             uint64      // see HeaderTricks
+	cameFrom           uint64      // a hash of the page that the Referer field names
+	key                uint64      // a hash of an API key in the header
+	queryKey           uint64      // the same for the query
+	boundary           string      // between the parts of a form
+	unreadable         bool        // a form in an alphabet that is not made of ASCII
+	fullType           string      // the content type with its parameters
+	passed             bool        // the password may have been refused all the same, see mayHaveRefused
+	formAgain          bool        // a form was answered with a page, see SetAnswer
+	sentBack           bool        // or by sending the visitor back to it
+	searched           bool        // by SearchGuess
+	draft              []formValue // see Drafts
+	like               uint64      // of all in a request with a password but that, who signs in, and tokens; 0 if that is not known. See Crowds
 
 	// Derived attributes used by detectors.
 	Encoding      EncodingFlags // encoding indicators seen in path, query and body

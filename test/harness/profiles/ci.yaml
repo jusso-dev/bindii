@@ -67,6 +67,8 @@ actors:
   - type: branch
     count: 12
     users_each: 8
+  - type: form_filler
+    count: 6
   - type: ipv6_hopper
     count: 2
   - type: credential_guesser

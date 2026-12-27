@@ -24,6 +24,7 @@ type sigStore struct {
 	lru     *list.List
 	seed    maphash.Seed
 	crowds  *scoring.Crowds
+	drafts  *scoring.Drafts
 }
 
 type sigEntry struct {
@@ -343,7 +344,7 @@ func newSigStore(max int) *sigStore {
 	if max <= 0 {
 		max = 40000
 	}
-	return &sigStore{max: max, m: map[string]*list.Element{}, lru: list.New(), seed: maphash.MakeSeed(), failing: map[string]*failing{}, crowds: scoring.NewCrowds()}
+	return &sigStore{max: max, m: map[string]*list.Element{}, lru: list.New(), seed: maphash.MakeSeed(), failing: map[string]*failing{}, crowds: scoring.NewCrowds(), drafts: scoring.NewDrafts()}
 }
 
 // groupKinds lists the groupby fields that history is kept for.
@@ -396,6 +397,12 @@ func (s *sigStore) history(ev *scoring.Event, e *Evt) map[string]history {
 	if h, ok := out["evt.Client.CorrelationKey"]; ok && out["evt.Client.IP"].rejected {
 		h.rejected = true // others with the same browser may do well, but not this one
 		out["evt.Client.CorrelationKey"] = h
+	}
+	if s.drafts.GoesOn(ev, endpoint) { // somebody fills in a form, and tries nothing out
+		for k, h := range out {
+			h.similar = h.similar || h.changed
+			out[k] = h
+		}
 	}
 	rejected := e.Rejected || out["evt.Client.IP"].guess
 	e.crowd = s.crowds.SameBrowser(ev, endpoint, rejected)

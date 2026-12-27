@@ -77,6 +77,7 @@ Benign:
 | `office_sign_in` | The morning of an office: all of its people sign in within two minutes from one address, and mistype as often. All offices have the same company browser, which is not common |
 | `school` | A lesson begins: 60 or 100 pupils sign in within two minutes from one address and with the same managed browser, and mistype as often |
 | `branch` | A branch of a company, whose eight people enter one thing a minute each into the same form, get every tenth wrong at first, and look up codes before, one in twenty of which is unknown. All branches have the same company browser, which is not common |
+| `form_filler` | Somebody who orders with a form that the page has checked every few letters while they fill it in. The application refuses it until all is there |
 
 Adversarial:
 
@@ -151,6 +152,7 @@ For an external target, set `observability.decisions_log.format: json` and point
     "dashboard": 3,
     "file_sync": 2,
     "forgetful_user": 6,
+    "form_filler": 6,
     "mobile_api": 10,
     "office_sign_in": 8,
     "partner_api": 2,

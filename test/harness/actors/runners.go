@@ -3,6 +3,7 @@ package actors
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/url"
@@ -32,6 +33,7 @@ var runners = map[string]func(ctx context.Context, a *Actor, env *Env){
 	"office_sign_in":     runOfficeSignIn,
 	"school":             runOfficeSignIn, // when a lesson begins
 	"branch":             runBranch,
+	"form_filler":        runFormFiller,
 	"probe_mutate_retry": runProbeMutateRetry,
 	"encoding_rotation":  runEncodingRotation,
 	"enumerator":         runEnumerator,
@@ -394,6 +396,33 @@ func runOfficeSignIn(ctx context.Context, a *Actor, env *Env) {
 		})
 	}
 	wg.Wait()
+}
+
+// runFormFiller orders something with a form that the page has checked while it is
+// filled in, every few letters. It is refused until all is there.
+func runFormFiller(ctx context.Context, a *Actor, env *Env) {
+	names := []string{"name", "street", "town", "phone", "email"}
+	for pause(ctx, env, a.jittered(20*time.Second, 15*time.Second)) {
+		word := func() string { return wordlist[a.rng.IntN(len(wordlist))] }
+		full := []string{word() + " " + word(), word() + " street", word() + "ville", fmt.Sprint(400000000 + a.rng.IntN(99999999)), word() + "@" + word() + ".example"}
+		have := map[string]string{}
+		for _, name := range names {
+			have[name] = ""
+		}
+		for i, value := range full {
+			for n := 3; ; n += 4 {
+				have[names[i]] = value[:min(n, len(value))]
+				body, _ := json.Marshal(have)
+				a.do(ctx, env, a.ip(0), "POST", "/api/orders/check", "application/json", string(body), nil)
+				if !pause(ctx, env, a.jittered(1500*time.Millisecond, 700*time.Millisecond)) {
+					return
+				}
+				if n >= len(value) {
+					break
+				}
+			}
+		}
+	}
 }
 
 // runBranch is a branch of a company, whose people enter one thing after another

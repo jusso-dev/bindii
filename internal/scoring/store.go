@@ -384,7 +384,8 @@ func (w *Window) decay(now int64) {
 type observation struct {
 	kind    KeyKind // of the window
 	crowds  *Crowds
-	mistake bool // see Crowds.SameAddress; known from the window of the address on, which comes first
+	drafts  *Drafts
+	mistake bool // see Crowds.SameAddress and Drafts; known from the window of the address on, which comes first
 }
 
 // bucket returns the bucket for slot, or nil when the ring position
@@ -430,7 +431,7 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, o *observation
 	gen := shortGen(now)
 	ph := maphash.String(seed, Verb(ev.Method)+" "+strings.ToLower(ev.Path)) // many servers do not look at the case
 	if o.kind == KeyIP {
-		o.mistake = o.crowds.SameAddress(ev, ph, rejected)
+		o.mistake = o.crowds.SameAddress(ev, ph, rejected) || o.drafts.GoesOn(ev, ph)
 	}
 	rejected = rejected && !o.mistake
 	for _, b := range []*Bucket{w.bucket(w.short[:], now/int64(time.Second)), w.bucket(w.long[:], now/int64(time.Minute))} {
@@ -733,6 +734,7 @@ type StoreStats struct {
 
 // MemStore is the sharded, bounded, LRU state store.
 type MemStore struct {
+	drafts       *Drafts
 	crowds       *Crowds
 	maxSessPerIP int
 	shards       []*shard
@@ -783,7 +785,7 @@ func NewStore(o StoreOptions) *MemStore {
 	if o.MaxSessionsPerIP <= 0 {
 		o.MaxSessionsPerIP = 64
 	}
-	s := &MemStore{maxSessPerIP: o.MaxSessionsPerIP, perShard: limit / o.Shards, idle: o.IdleTTL, seed: maphash.MakeSeed(), now: time.Now, crowds: NewCrowds()}
+	s := &MemStore{maxSessPerIP: o.MaxSessionsPerIP, perShard: limit / o.Shards, idle: o.IdleTTL, seed: maphash.MakeSeed(), now: time.Now, crowds: NewCrowds(), drafts: NewDrafts()}
 	for i := 0; i < o.Shards; i++ {
 		s.shards = append(s.shards, &shard{m: map[Key]*list.Element{}, lru: list.New()})
 	}
@@ -803,7 +805,7 @@ func (s *MemStore) shardFor(k Key) *shard {
 func (s *MemStore) Observe(ev *Event, keys []Key) {
 	now := ev.Time.UnixNano()
 	ipSessions := 0
-	o := observation{crowds: s.crowds}
+	o := observation{crowds: s.crowds, drafts: s.drafts}
 	for _, k := range keys {
 		if k.Val == "" {
 			continue

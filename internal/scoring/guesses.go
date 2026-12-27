@@ -453,6 +453,9 @@ func isCaption(value string) bool {
 // to send so much to sign in, so each is a guess of its own.
 func (ev *Event) SearchGuess(rawQuery string, body []byte, cut bool) {
 	ev.searchAttempt(rawQuery, body, cut)
+	if ev.draft = nil; !cut {
+		ev.draft = ev.readDraft(body)
+	}
 	if ev.searched || !ev.judged() && (!ev.isForm() || ev.Status < 200 || ev.Status > 303) {
 		return
 	}

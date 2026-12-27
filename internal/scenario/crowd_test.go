@@ -1,6 +1,7 @@
 package scenario
 
 import (
+	"encoding/json"
 	"fmt"
 	"math/rand/v2"
 	"slices"
@@ -393,6 +394,7 @@ func heldForForms(t *testing.T, all []form) map[string]int {
 		x.Method, x.ContentType, x.Took = "POST", "application/json", 40*time.Millisecond
 		x.Client.CorrelationKey = "the browser of all"
 		x.SetText("/api/orders", "", []byte(f.body))
+		x.SearchGuess("", []byte(f.body), false)
 		for _, m := range run(e, x) {
 			if m.Action == "log" {
 				continue
@@ -484,6 +486,111 @@ func TestLookUpsOfSomebodyWhoSearches(t *testing.T) {
 			if caught < 18 {
 				t.Errorf("%s, seed %d: %d of 20 addresses held", name, seed, caught)
 			}
+		}
+	}
+}
+
+// drafts are what a page sends to be checked while somebody fills in a form, after
+// each field or after every four letters. The application refuses all but the last.
+func drafts(r *rand.Rand, ip string, at, pause time.Duration, letters int) (all []form, end time.Duration) {
+	word := func() string { return kitchen[r.IntN(24)] }
+	names := []string{"name", "street", "town", "phone", "email"}
+	full := []string{word() + " " + word(), word() + " street " + fmt.Sprint(1+r.IntN(200)), word() + "ville", fmt.Sprint(400000000 + r.IntN(99999999)), word() + "@" + word() + ".example"}
+	body := func(have []string) string {
+		b := ""
+		for i, v := range have {
+			b += fmt.Sprintf(",%q:%q", names[i], v)
+		}
+		return "{" + b[1:] + "}"
+	}
+	have := make([]string, len(full))
+	for f, value := range full {
+		for n := min(letters, len(value)); have[f] != value; n = min(n+letters, len(value)) {
+			have[f] = value[:n]
+			all = append(all, form{at, ip, body(have), 422})
+			at += pause/2 + time.Duration(r.Int64N(int64(pause)))
+		}
+	}
+	all[len(all)-1].status = 200
+	return all, at
+}
+
+func TestFormsThatAreCheckedMeanwhile(t *testing.T) {
+	for name, c := range map[string]struct {
+		addresses, each int
+		every, pause    time.Duration
+		letters         int
+		most            int // addresses held in all runs together, by chance
+	}{
+		"one person, while typing":        {1, 1, 3 * time.Minute, 1500 * time.Millisecond, 4, 0},
+		"an office, while typing":         {1, 5, 3 * time.Minute, 1500 * time.Millisecond, 4, 0},
+		"an office, after each field":     {1, 20, 3 * time.Minute, 5 * time.Second, 100, 0},
+		"forty shops, after each field":   {40, 2, 3 * time.Minute, 5 * time.Second, 100, 16},
+		"a hundred homes, while typing":   {100, 1, 10 * time.Minute, 1500 * time.Millisecond, 4, 2},
+		"a hundred homes, after a field":  {100, 1, 10 * time.Minute, 5 * time.Second, 100, 2},
+		"a few homes, after two of three": {5, 1, 2 * time.Minute, 3 * time.Second, 7, 0},
+	} {
+		n := 0
+		for seed := range uint64(4) {
+			r := rand.New(rand.NewPCG(seed, 9)) // #nosec G404 -- the same each time
+			var all []form
+			for a := range c.addresses {
+				for range c.each {
+					for at := time.Duration(r.Int64N(int64(c.every))); at < 10*time.Minute; at += c.every/2 + time.Duration(r.Int64N(int64(c.every))) {
+						var more []form
+						more, at = drafts(r, fmt.Sprintf("10.1.%d.%d", a/250, 1+a%250), at, c.pause, c.letters)
+						all = append(all, more...)
+					}
+				}
+			}
+			n += len(heldForForms(t, all))
+		}
+		if n > c.most {
+			t.Errorf("%s: %d of %d addresses were held", name, n, 4*c.addresses)
+		}
+	}
+}
+
+// An agent that knows a good request, and changes, empties, adds or leaves out
+// something each time, is held as if there were no such pages.
+func TestFormsThatAnAgentChanges(t *testing.T) {
+	names := []string{"name", "price", "size", "colour", "email", "town"}
+	for _, fields := range []int{2, 4, 6} {
+		var after []int
+		for seed := range uint64(20) {
+			r := rand.New(rand.NewPCG(seed, 10)) // #nosec G404 -- the same each time
+			var all []form
+			for i := range 200 {
+				doc := map[string]any{}
+				for _, f := range names[:fields] {
+					doc[f] = "tea"
+				}
+				for range 1 + r.IntN(2) {
+					switch f := names[r.IntN(fields)]; r.IntN(5) {
+					case 0:
+						delete(doc, f)
+					case 1:
+						doc[f] = ""
+					case 2:
+						doc[f] = r.IntN(1000)
+					case 3:
+						doc[f] = "tea" + kitchen[r.IntN(24)]
+					case 4:
+						doc[kitchen[r.IntN(12)]] = true
+					}
+				}
+				body, _ := json.Marshal(doc)
+				all = append(all, form{time.Duration(i) * 1200 * time.Millisecond, "10.2.0.1", string(body), 422})
+			}
+			n := heldForForms(t, all)["10.2.0.1"]
+			if n == 0 {
+				n = 999
+			}
+			after = append(after, n)
+		}
+		slices.Sort(after)
+		if after[len(after)/2] > 25 || after[len(after)-1] > 60 {
+			t.Errorf("%d fields: held after %v requests", fields, after)
 		}
 	}
 }
