@@ -35,6 +35,9 @@ func TestKnownEndpoints(t *testing.T) {
 		{"POST", "/v1/embeddings", 201, true},
 		{"POST", "/v1/embeddings?a=b", 404, true},
 		{"GET", "/v1/embeddings", 404, false}, // a page for everything has every GET
+		{"GET", "/news", 404, false},
+		{"GET", "/news", 304, true}, // the browser has it already
+		{"GET", "/news", 404, true},
 		{"HEAD", "/users/7", 200, true},
 		{"GET", "/users/8", 404, true},
 	} {

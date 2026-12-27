@@ -104,4 +104,6 @@ user: "65532:65532"
 tmpfs: [/tmp, /run/bindii]
 ```
 
-Its health check is `bindii healthcheck` (the image has no shell). The configuration is `bindii.yaml`, mounted read-only. State (decisions, the admin token) is on the `bindii-state` volume.
+Bindii starts once the application is healthy, so that it compares its decoys with one that is ready. If you put your own image in place of the sample, replace its `healthcheck` as well: the one here needs `wget` and a page at `/` on port 8080. Without one, write `depends_on: [upstream]` for `bindii`.
+
+Its own health check is `bindii healthcheck` (the image has no shell). The configuration is `bindii.yaml`, mounted read-only. State (decisions, the admin token) is on the `bindii-state` volume.

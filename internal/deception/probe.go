@@ -22,6 +22,9 @@ type ProbeResult struct {
 	// Clear holds decoys the upstream answered 404 or 410 for, on the path
 	// and every variant: safe to enable.
 	Clear map[string]bool
+	// Silent says that the upstream was not there, or had nothing but errors,
+	// and Alike that it answers any path, as a catch-all does.
+	Silent, Alike bool
 	// Errors counts decoys whose probes were inconclusive (transport
 	// errors or 5xx); they stay pending and are retried.
 	Errors int
@@ -102,6 +105,7 @@ func ProbeUpstream(ctx context.Context, upstream, host string, decoys []*Decoy, 
 				return http.ErrUseLastResponse
 			},
 		}
+		defer client.CloseIdleConnections()
 	}
 	at := func(path string) string {
 		u := *base
@@ -122,11 +126,15 @@ func ProbeUpstream(ctx context.Context, upstream, host string, decoys []*Decoy, 
 	}
 	switch classify(ask(http.MethodGet, random)) {
 	case verdictUnknown:
-		res.Errors = len(decoys)
+		res.Errors, res.Silent = len(decoys), true
+		if ctx.Err() != nil { // nobody waits for the answer any more
+			return res
+		}
 		log.Warn("decoy conflict check could not reach the upstream; decoys stay disabled until a probe succeeds",
 			"component", "deception", "upstream", base.Host, "host", host)
 		return res
 	case verdictServed:
+		res.Alike = true
 		for _, d := range decoys {
 			res.Served[d.Key()] = ReasonCatchAll
 		}
@@ -220,7 +228,8 @@ func ProbeUpstream(ctx context.Context, upstream, host string, decoys []*Decoy, 
 	}
 	close(jobs)
 	wg.Wait()
-	if res.Errors > 0 {
+	res.Silent = len(decoys) > 0 && res.Errors == len(decoys)
+	if res.Errors > 0 && ctx.Err() == nil {
 		log.Warn("decoy conflict check was inconclusive for some decoys; they stay disabled until a retry succeeds",
 			"component", "deception", "upstream", base.Host, "pending", res.Errors)
 	}

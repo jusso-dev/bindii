@@ -41,14 +41,13 @@ type DeceptionService struct {
 	known       *knownEndpoints // is told what the upstreams have
 	streams     *streams        // that are open
 	upstreams   string          // the upstreams probed and clear are for (see upstreamsOf)
-	probe       int             // the latest probe; results of earlier ones are dropped
-	away        bool            // the upstream was not there the last time
-	settled     time.Time       // when it has had time to get ready since
+	stopProbe   func()          // ends the latest probe, whose results do not count then
+	apps        map[site]appState
 	cfg         *config.Config
 	watch       map[string]*decoyWatch          // by decoy key; see recheck
 	pages       atomic.Pointer[map[pageAt]bool] // replaced as a whole
 	// These are the constants of these names, but in tests.
-	recheckEvery, probeRetry, appSettles time.Duration
+	recheckEvery, probeRetry, appSettles, appStarts time.Duration
 	// sessionKey hashes the request's session token (set by FeedScoring).
 	sessionKey func(*RequestContext) string
 	// shared reports whether visitors who had no part in what the given
@@ -132,7 +131,7 @@ func NewDeceptionService(cfg *config.Config, pipeline *Engine, scen *ScenarioSer
 	store := NewMemoryDecisions(cfg.DecisionAPI.MaxDecisions)
 	d := &DeceptionService{Svc: svc, log: log.With("component", "deception"),
 		probed: map[string]string{}, clear: map[string]bool{}, decoyCfg: decoys, probeOn: probeOn, known: pipeline.known, streams: &pipeline.streams, upstreams: upstreamsOf(cfg),
-		cfg: cfg, watch: map[string]*decoyWatch{}, recheckEvery: recheckEvery, probeRetry: probeRetry, appSettles: appSettles}
+		cfg: cfg, watch: map[string]*decoyWatch{}, recheckEvery: recheckEvery, probeRetry: probeRetry, appSettles: appSettles, appStarts: appStarts, stopProbe: func() {}}
 	d.store.Store(store)
 	d.rebuild()
 	d.mode.Store(cfg.Mode)
@@ -270,13 +269,15 @@ func leadsTo(routes []config.Route, r config.Route, name string) bool {
 // probeAll probes every site that requests may go to (see sites). A decoy is
 // clear only when it is on all of them; served on any wins. What an upstream has
 // is noted in known. pages are the names, of those that visitors have asked for,
-// under which there is a page where a decoy is.
-func probeAll(ctx context.Context, cfg *config.Config, asked []string, decoys []*deception.Decoy, known *knownEndpoints, log *slog.Logger) (served map[string]string, clear map[string]bool, pages map[string][]string, pending int) {
+// under which there is a page where a decoy is. answers has those of the sites
+// that are sure to be there.
+func probeAll(ctx context.Context, cfg *config.Config, asked []string, decoys []*deception.Decoy, known *knownEndpoints, log *slog.Logger) (served map[string]string, clear map[string]bool, pages map[string][]string, pending int, answers map[site]deception.ProbeResult) {
 	own, visited, routes := sites(cfg, asked)
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	served = map[string]string{}
 	clear = map[string]bool{}
+	answers = map[site]deception.ProbeResult{}
 	votes := map[string]int{}
 	quiet := slog.New(slog.DiscardHandler) // where it has no effect that a site answers everything alike, or not at all
 	for _, s := range own {
@@ -285,6 +286,7 @@ func probeAll(ctx context.Context, cfg *config.Config, asked []string, decoys []
 			siteLog = quiet
 		}
 		res := deception.ProbeUpstream(ctx, s.upstream, s.host, decoys, nil, siteLog)
+		answers[s] = res
 		for k, v := range res.Served {
 			if !s.pages || v != deception.ReasonCatchAll {
 				served[k] = v
@@ -328,7 +330,7 @@ func probeAll(ctx context.Context, cfg *config.Config, asked []string, decoys []
 			}
 		}
 	}
-	return served, clear, pages, pending
+	return served, clear, pages, pending, answers
 }
 
 // rebuild publishes the decoy configuration. With the conflict check on, a
@@ -354,10 +356,10 @@ func (d *DeceptionService) rebuild() {
 // applyProbe replaces the results for the probed decoys (a decoy that now
 // answers 404 is re-enabled; one that now serves content is disabled).
 // It reports false, and changes nothing, when another probe has replaced
-// this one.
-func (d *DeceptionService) applyProbe(probe int, decoys []*deception.Decoy, served map[string]string, clear map[string]bool) bool {
+// this one, whose context has ended then.
+func (d *DeceptionService) applyProbe(ctx context.Context, decoys []*deception.Decoy, served map[string]string, clear map[string]bool) bool {
 	d.probeMu.Lock()
-	if probe != d.probe {
+	if ctx.Err() != nil {
 		d.probeMu.Unlock()
 		return false
 	}
@@ -395,63 +397,130 @@ const (
 	// servers answer everything with 404 until the application in them is ready,
 	// and then have a page where a decoy would be.
 	appSettles = 2 * time.Minute
+	// appStarts is how long an application may answer everything alike before
+	// that is taken for the way it is, and not for a page that asks to wait.
+	appStarts = 10 * time.Minute
 )
 
+// appState is what the probes know about the application of a site.
+type appState struct {
+	away    bool      // it was not ready the last time
+	alike   time.Time // since when it answers everything alike
+	settled time.Time // when it will have had time to get ready since it came up
+}
+
+// noteApps records what a probe has found. came reports that an application has
+// just come up, so that its answers do not count yet, and waits that one may be
+// about to: it has a page that asks to wait, perhaps. The caller holds probeMu.
+func (d *DeceptionService) noteApps(answers map[site]deception.ProbeResult, now time.Time) (came, waits bool) {
+	apps := make(map[site]appState, len(answers))
+	for s, res := range answers {
+		before := d.apps[s]
+		var a appState
+		switch {
+		case res.Silent:
+			a.away = true
+		case res.Alike && !s.pages:
+			if a.alike = before.alike; a.alike.IsZero() {
+				a.alike = now
+			}
+			a.away = now.Sub(a.alike) < d.appStarts
+			waits = waits || a.away
+		case before.away:
+			a.settled, came = now.Add(d.appSettles), true
+		}
+		apps[s] = a
+	}
+	d.apps = apps
+	return came, waits
+}
+
+// settle waits until every application has had time to get ready. One that goes
+// away again meanwhile is about to need that time once more.
+func (d *DeceptionService) settle(ctx context.Context, own []site) {
+	for {
+		var wait time.Duration
+		var starting []site
+		d.probeMu.Lock()
+		for _, s := range own {
+			if left := time.Until(d.apps[s].settled); left > 0 {
+				starting, wait = append(starting, s), max(wait, left)
+			}
+		}
+		wait = min(wait, d.probeRetry)
+		d.probeMu.Unlock()
+		if len(starting) == 0 || !sleep(ctx, wait) {
+			return
+		}
+		for _, s := range starting {
+			res := deception.ProbeUpstream(ctx, s.upstream, s.host, nil, nil, slog.New(slog.DiscardHandler))
+			d.probeMu.Lock()
+			if ctx.Err() == nil && (res.Silent || res.Alike) {
+				d.apps[s] = appState{away: true}
+			}
+			d.probeMu.Unlock()
+		}
+	}
+}
+
+// sleep reports whether ctx has not ended meanwhile.
+func sleep(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+	case <-t.C:
+	}
+	return ctx.Err() == nil
+}
+
 // startProbe probes the current decoys in the background, retrying with
-// backoff while any result is inconclusive.
+// backoff while any result is inconclusive. It takes the place of a probe that
+// is still running or waiting.
 func (d *DeceptionService) startProbe(ctx context.Context, cfg *config.Config) {
 	cp := *cfg
+	own, _, _ := sites(&cp, nil)
+	ctx, stop := context.WithCancel(ctx)
 	d.probeMu.Lock()
-	d.probe++ // replaces a probe that is still running or waiting to retry
-	probe := d.probe
+	d.stopProbe()
+	d.stopProbe = stop
 	d.probeMu.Unlock()
 	d.wg.Add(1)
 	go func() {
 		defer d.wg.Done()
-		for factor := time.Duration(1); ; {
-			d.probeMu.Lock()
-			wait := time.Until(d.settled)
-			d.probeMu.Unlock()
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(max(wait, 0)):
-			}
+		defer stop()
+		log, factor := d.log, time.Duration(1)
+		for {
+			d.settle(ctx, own)
 			d.probeMu.Lock()
 			decoys := d.decoyCfg
 			d.probeMu.Unlock()
-			served, clear, _, pending := probeAll(ctx, &cp, nil, decoys, d.known, d.log)
-			// A reload starts another probe, which has to know this too.
+			served, clear, _, pending, answers := probeAll(ctx, &cp, nil, decoys, d.known, log)
 			d.probeMu.Lock()
-			if probe != d.probe {
+			if ctx.Err() != nil {
 				d.probeMu.Unlock()
 				return
 			}
-			settles, came := d.appSettles, d.away && len(served)+len(clear) > 0
-			if d.away = pending > 0 && len(served)+len(clear) == 0; came {
-				d.settled = time.Now().Add(settles)
-			}
+			came, waits := d.noteApps(answers, time.Now()) // known to the next probe, too
+			settles, retry := d.appSettles, d.probeRetry
 			d.probeMu.Unlock()
 			if came {
 				d.log.Info("the upstream has just come up; decoys stay disabled until it has had time to get ready", "wait", settles.String())
+				log, factor = d.log, 1
 				continue
 			}
-			if !d.applyProbe(probe, decoys, served, clear) {
+			if !d.applyProbe(ctx, decoys, served, clear) {
 				return
 			}
-			if pending == 0 || ctx.Err() != nil {
-				if pending == 0 {
-					d.log.Info("decoy conflict check completed", "disabled", len(served), "enabled", len(clear))
-				}
+			if pending == 0 && !waits {
+				d.log.Info("decoy conflict check completed", "disabled", len(served), "enabled", len(clear))
 				return
 			}
-			d.probeMu.Lock()
-			retry := d.probeRetry
-			d.probeMu.Unlock()
-			select {
-			case <-ctx.Done():
+			if waits {
+				log = slog.New(slog.DiscardHandler) // it has been said
+			}
+			if !sleep(ctx, min(factor*retry, 10*time.Minute)) {
 				return
-			case <-time.After(min(factor*retry, 10*time.Minute)):
 			}
 			factor = min(factor*2, 64)
 		}
@@ -474,8 +543,7 @@ func (d *DeceptionService) Apply(cfg *config.Config) {
 		// What was clear on the old upstream may be a real page on this one.
 		d.upstreams, d.probed, d.clear = us, map[string]string{}, map[string]bool{}
 		d.known.forget()
-		d.probe++ // results still to come are for the old one
-		d.away, d.settled = false, time.Time{}
+		d.stopProbe() // its results are for the old one
 		clear(d.watch)
 		d.pages.Store(nil)
 	}

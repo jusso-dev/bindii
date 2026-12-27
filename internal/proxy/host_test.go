@@ -198,13 +198,13 @@ func TestScannersDoNotSwitchDecoysOff(t *testing.T) {
 	cfg := deceptionConfig(t, shops(t), config.ModeEnforce)
 	cfg.Upstream.PreserveHost = true
 	decoys := decoysFromConfig(&cfg)
-	served, clear, _, pending := probeAll(t.Context(), &cfg, []string{"203.0.113.200", "nothing.invalid"}, decoys, newKnownEndpoints(), slog.New(slog.DiscardHandler))
+	served, clear, _, pending, _ := probeAll(t.Context(), &cfg, []string{"203.0.113.200", "nothing.invalid"}, decoys, newKnownEndpoints(), slog.New(slog.DiscardHandler))
 	if len(served) != 0 || len(clear) != len(decoys) || pending != 0 {
 		t.Errorf("served %v, %d of %d clear, %d pending", served, len(clear), len(decoys), pending)
 	}
 	// A name in the settings is taken at its word.
 	cfg.TLS.ACME.Domains = []string{"203.0.113.200"}
-	if served, _, _, _ = probeAll(t.Context(), &cfg, []string{"203.0.113.200"}, decoys, newKnownEndpoints(), slog.New(slog.DiscardHandler)); len(served) != len(decoys) {
+	if served, _, _, _, _ = probeAll(t.Context(), &cfg, []string{"203.0.113.200"}, decoys, newKnownEndpoints(), slog.New(slog.DiscardHandler)); len(served) != len(decoys) {
 		t.Errorf("a site that answers everything alike has %d decoys", len(decoys)-len(served))
 	}
 }
@@ -225,7 +225,7 @@ func TestTheAddressOfASiteWithANameDoesNotCount(t *testing.T) {
 	decoys := decoysFromConfig(&cfg)
 	for _, names := range [][]string{nil, {"shop.example"}} {
 		cfg.TLS.ACME.Domains = names
-		served, clear, _, pending := probeAll(t.Context(), &cfg, nil, decoys, newKnownEndpoints(), slog.New(slog.DiscardHandler))
+		served, clear, _, pending, _ := probeAll(t.Context(), &cfg, nil, decoys, newKnownEndpoints(), slog.New(slog.DiscardHandler))
 		if want := len(decoys) * len(names); len(clear) != want || len(served) != len(decoys)-want || pending != 0 {
 			t.Errorf("with the names %v: %d served, %d of %d clear, %d pending", names, len(served), len(clear), len(decoys), pending)
 		}
@@ -261,7 +261,7 @@ func TestConflictCheckOfASiteThatInsistsOnHTTPS(t *testing.T) {
 	t.Cleanup(up.Close)
 	cfg := deceptionConfig(t, up.URL, config.ModeEnforce)
 	decoys := decoysFromConfig(&cfg)
-	served, clear, _, pending := probeAll(t.Context(), &cfg, nil, decoys, newKnownEndpoints(), slog.New(slog.DiscardHandler))
+	served, clear, _, pending, _ := probeAll(t.Context(), &cfg, nil, decoys, newKnownEndpoints(), slog.New(slog.DiscardHandler))
 	if len(served) != 1 || len(clear) != len(decoys)-1 || pending != 0 {
 		t.Errorf("served %v, %d of %d clear, %d pending", served, len(clear), len(decoys), pending)
 	}

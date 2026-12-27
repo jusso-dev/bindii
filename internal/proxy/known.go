@@ -63,7 +63,7 @@ func (e *knownEndpoints) note(rc *RequestContext, status int) bool {
 	k := e.key(rc.Route, rc.Request.Method, path)
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if status >= 200 && status < 300 {
+	if status >= 200 && status < 300 || status == http.StatusNotModified {
 		e.set.add(k, maxKnown)
 		return true
 	}
