@@ -104,3 +104,78 @@ func TestTrackerKeepsWhatVisitorsHave(t *testing.T) {
 		tr.check(t)
 	}
 }
+
+// What is over gives back its space, also where a key stays in use.
+func TestTrackerGivesBackSpace(t *testing.T) {
+	now, window := time.Unix(1_800_000_000, 0), 10*time.Minute
+	tr := newDistinctTracker(100000, 50)
+	for i := range 1000 {
+		tr.observe("many", net64(i), now, window)
+	}
+	tr.observe("many", net64(0), now.Add(time.Hour), window)
+	if s := tr.keys["many"]; len(s.seen) != 1 || s.most != 1 {
+		t.Errorf("%d addresses, with space for %d", len(s.seen), s.most)
+	}
+	tr.check(t)
+}
+
+// Somebody has 100 networks, and as many fingerprints as it takes to use up all there
+// is room for, each used all the time. On a small site, visitors come less often.
+func TestTrackerKeepsWhatFewVisitorsHave(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	tr := newDistinctTracker(10000, 50)
+	tr.most = 50_000
+	for i := range 100 {
+		tr.observe("popular", net64(1<<20+i), now, 10*time.Minute)
+	}
+	for i := range 200_000 {
+		at := now.Add(time.Duration(i) * time.Millisecond)
+		tr.observe(fmt.Sprint("invented", i%510), net64(i/510%100), at, 10*time.Minute)
+	}
+	if n := tr.count("popular", now); n != 100 {
+		t.Errorf("the popular browser has %d addresses", n)
+	}
+	tr.check(t)
+}
+
+// The key that is seen just then had an address already when it had to go.
+func TestTrackerCountsWhatComesBack(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	tr := newDistinctTracker(1_000_000, 50)
+	tr.most = 401
+	for i := range 5000 {
+		tr.observe(fmt.Sprint("invented", i/2), net64(i), now.Add(time.Duration(i)*time.Millisecond), 10*time.Minute)
+		tr.check(t)
+	}
+}
+
+// Keys that go because there are too many of them take their addresses along.
+func TestTrackerCountsWhatIsEvicted(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	tr := newDistinctTracker(100, 50)
+	for i := range 2000 {
+		tr.observe(fmt.Sprint("invented", i/2), net64(i), now.Add(time.Duration(i)*time.Millisecond), 10*time.Minute)
+		tr.check(t)
+	}
+}
+
+// People behind one address have several browsers, up to some dozens in an office.
+// They are not taken for somebody who invents them.
+func TestTrackerKeepsOffices(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	tr := newDistinctTracker(10000, 50)
+	tr.most = 50_000
+	for office := range 100 {
+		for browser := range 40 {
+			tr.observe(fmt.Sprint("browser", browser), net64(1<<20+office), now, 10*time.Minute)
+		}
+	}
+	for i := range 200_000 {
+		tr.observe(fmt.Sprint("invented", i%510), net64(i/510%100), now.Add(time.Duration(i)*time.Millisecond), 10*time.Minute)
+	}
+	for browser := range 40 {
+		if n := tr.count(fmt.Sprint("browser", browser), now); n < 90 { // some share a counter with others
+			t.Errorf("browser %d has %d of 100 addresses", browser, n)
+		}
+	}
+}

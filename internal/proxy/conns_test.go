@@ -301,10 +301,10 @@ func TestConnectionLimit(t *testing.T) {
 		want                 int
 	}{
 		{0, 256 * mb, 0, 16384},
-		{768 * mb, 256 * mb, 1 << 20, 2389}, // the Helm chart
-		{768 * mb, 128 * mb, 1 << 20, 3072}, // the Compose example
-		{512 * mb, 256 * mb, 1 << 20, 1024},
-		{1024 * mb, 256 * mb, 65536, 3754}, // a small machine
+		{768 * mb, 256 * mb, 1 << 20, 1536}, // the Helm chart
+		{768 * mb, 128 * mb, 1 << 20, 2218}, // the Compose example
+		{512 * mb, 256 * mb, 1 << 20, 341},
+		{1024 * mb, 256 * mb, 65536, 2901}, // a small machine
 		{64 << 30, 256 * mb, 65536, 13107}, // the service of the packages on a big one
 		{256 * mb, 256 * mb, 0, 256},       // more state than there is room for
 		{0, 256 * mb, 1024, 204},           // or the descriptors are used up

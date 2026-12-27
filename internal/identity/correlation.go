@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"hash/maphash"
+	"maps"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -195,6 +196,7 @@ type ipSet struct {
 	seen      map[uint64]int64 // hashed IP (or IPv6 /64) -> last seen unix nanos
 	lastUsed  int64
 	lastPrune int64
+	most      int // addresses there have been, for which seen has space
 }
 
 // maxIPsPerKey bounds memory per key; counts saturate here, which is far
@@ -204,6 +206,11 @@ const maxIPsPerKey = 1024
 // maxPairs bounds the addresses of all keys together, at about 30 bytes each.
 // Whoever has many addresses can send as many fingerprints from each.
 const maxPairs = 500_000
+
+// maxKeysPerIP is how many fingerprints an address may have when room is needed.
+// Whoever has more invents them, or is many people: these are not needed to tell
+// that a browser is popular.
+const maxKeysPerIP = 64
 
 func newDistinctTracker(maxKeys, threshold int) *distinctTracker {
 	if maxKeys <= 0 {
@@ -262,6 +269,7 @@ func (t *distinctTracker) observe(key string, ip netip.Addr, now time.Time, wind
 			}
 		}
 		s.seen[h] = nowN
+		s.most = max(s.most, len(s.seen))
 		t.pairs++
 	}
 	// Pruning is amortised: at most once per second per key, so a busy
@@ -294,6 +302,16 @@ func (t *distinctTracker) prune(s *ipSet, cutoff int64) {
 			t.pairs--
 		}
 	}
+	s.compact()
+}
+
+// compact gives back the space of what was forgotten: a map does not get smaller.
+func (s *ipSet) compact() {
+	if s.most >= 32 && len(s.seen) < s.most/4 {
+		seen := make(map[uint64]int64, len(s.seen))
+		maps.Copy(seen, s.seen)
+		s.seen, s.most = seen, len(seen)
+	}
 }
 
 // shrink makes room for more addresses, until a quarter of it is free: what is over
@@ -309,6 +327,9 @@ func (t *distinctTracker) shrink(cutoff int64) {
 			delete(t.keys, k)
 		}
 	}
+	if t.pairs > target {
+		t.forgetInventors()
+	}
 	for most := maxIPsPerKey; t.pairs > target && most > t.enough; {
 		most = max(most/2, t.enough)
 		for _, s := range t.keys {
@@ -323,7 +344,7 @@ func (t *distinctTracker) shrink(cutoff int64) {
 				kept[k] = ts
 			}
 			t.pairs -= len(s.seen) - most
-			s.seen = kept
+			s.seen, s.most = kept, most
 		}
 	}
 	if t.pairs <= target {
@@ -347,6 +368,23 @@ func (t *distinctTracker) shrink(cutoff int64) {
 			return
 		}
 		t.drop(x.key, t.keys[x.key])
+	}
+}
+
+// forgetInventors forgets the addresses that have very many fingerprints. Some
+// share a counter, which gets to 8 on average if all addresses differ.
+func (t *distinctTracker) forgetInventors() {
+	has := make([]uint32, 1<<16)
+	for _, s := range t.keys {
+		for h := range s.seen {
+			has[h&0xffff]++
+		}
+	}
+	for _, s := range t.keys {
+		before := len(s.seen)
+		maps.DeleteFunc(s.seen, func(h uint64, _ int64) bool { return has[h&0xffff] > maxKeysPerIP })
+		t.pairs -= before - len(s.seen)
+		s.compact()
 	}
 }
 

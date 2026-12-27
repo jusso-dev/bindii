@@ -267,7 +267,7 @@ func scriptOnHost(t *testing.T, running, valid bool, script string, args ...stri
 	t.Helper()
 	dir := t.TempDir()
 	log := filepath.Join(dir, "log")
-	for _, n := range []string{"getent", "groupadd", "useradd", "chown", "chmod", "systemctl"} {
+	for _, n := range []string{"getent", "groupadd", "useradd", "chown", "chmod", "systemctl", "sleep"} {
 		writeForTest(t, filepath.Join(dir, n), "#!/bin/sh\necho \""+n+" $*\" >> "+log+"\n", 0o755)
 	}
 	fails := "nothing"
@@ -336,7 +336,7 @@ func TestUpgradeSaysThatTheRestartFailed(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	for _, n := range []string{"getent", "bindii"} {
+	for _, n := range []string{"getent", "bindii", "sleep"} {
 		writeForTest(t, filepath.Join(dir, n), "#!/bin/sh\n", 0o755)
 	}
 	writeForTest(t, filepath.Join(dir, "systemctl"), "#!/bin/sh\n[ \"$1\" != try-restart ]\n", 0o755)
@@ -344,6 +344,45 @@ func TestUpgradeSaysThatTheRestartFailed(t *testing.T) {
 	cmd := exec.Command("/bin/sh", "-c", src, "postinstall.sh", "configure", "0.1.0") // #nosec G204 -- repository script with stubs
 	cmd.Env = []string{"PATH=" + dir + ":/usr/bin:/bin"}
 	if out, err := cmd.CombinedOutput(); err != nil || strings.Contains(string(out), "has been restarted") || !strings.Contains(string(out), "could not be restarted") {
+		t.Errorf("%v: %s", err, out)
+	}
+}
+
+// The new version starts, and ends at once, because something else has the port.
+func TestUpgradeThatDoesNotLast(t *testing.T) {
+	body, err := os.ReadFile("../../deploy/packaging/postinstall.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	for _, n := range []string{"getent", "bindii", "sleep"} {
+		writeForTest(t, filepath.Join(dir, n), "#!/bin/sh\n", 0o755)
+	}
+	gone := filepath.Join(dir, "gone")
+	writeForTest(t, filepath.Join(dir, "systemctl"), "#!/bin/sh\ncase $1 in try-restart) : > "+gone+" ;; is-active) [ ! -e "+gone+" ] ;; esac\n", 0o755)
+	src := strings.NewReplacer("/run/systemd/system", dir, "/usr/bin/bindii ", filepath.Join(dir, "bindii")+" ").Replace(string(body))
+	cmd := exec.Command("/bin/sh", "-c", src, "postinstall.sh", "configure", "0.1.0") // #nosec G204 -- repository script with stubs
+	cmd.Env = []string{"PATH=" + dir + ":/usr/bin:/bin"}
+	if out, err := cmd.CombinedOutput(); err != nil || strings.Contains(string(out), "has been restarted") || !strings.Contains(string(out), "could not be restarted") {
+		t.Errorf("%v: %s", err, out)
+	}
+}
+
+// An operator's own unit may have no ExecReload.
+func TestUpgradeWithoutReload(t *testing.T) {
+	body, err := os.ReadFile("../../deploy/packaging/postinstall.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	for _, n := range []string{"getent", "bindii", "sleep"} {
+		writeForTest(t, filepath.Join(dir, n), "#!/bin/sh\n", 0o755)
+	}
+	writeForTest(t, filepath.Join(dir, "systemctl"), "#!/bin/sh\n[ \"$1\" != show ] || echo no\n[ \"$1\" != reload ]\n", 0o755)
+	src := strings.NewReplacer("/run/systemd/system", dir, "/usr/bin/bindii ", filepath.Join(dir, "bindii")+" ").Replace(string(body))
+	cmd := exec.Command("/bin/sh", "-c", src, "postinstall.sh", "configure", "0.1.0") // #nosec G204 -- repository script with stubs
+	cmd.Env = []string{"PATH=" + dir + ":/usr/bin:/bin"}
+	if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "has been restarted") {
 		t.Errorf("%v: %s", err, out)
 	}
 }

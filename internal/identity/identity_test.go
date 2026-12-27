@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"golang.org/x/net/http2/hpack"
 )
@@ -601,5 +602,13 @@ func TestOwnKeyOfEmbedded(t *testing.T) {
 	}
 	if c := resolve("192.0.2.1", true); !c.CommonKey {
 		t.Error("a browser that everybody has is none with the mark")
+	}
+}
+
+// What is kept of a long header does not keep all of it.
+func TestTruncateLetsGo(t *testing.T) {
+	long := strings.Repeat("a", 1000)
+	if short := truncate(long, 10); short != long[:10] || unsafe.StringData(short) == unsafe.StringData(long) {
+		t.Errorf("%q is a part of the header", short)
 	}
 }

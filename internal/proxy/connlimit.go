@@ -11,8 +11,9 @@ const (
 	// and what the garbage collector has not got round to. A request with a body
 	// counts twice (see connTable.request).
 	connMemory = 64 << 10
-	// baseMemory is what Bindii takes up when nothing happens.
-	baseMemory = 64 << 20
+	// baseMemory is what Bindii takes up besides: 64 MB when nothing happens, and
+	// up to 160 MB for the decisions and canaries that an attack brings about.
+	baseMemory = 224 << 20
 	minConns   = 256
 	// maxConnsUnknown is the most where the memory or the number of file
 	// descriptors is not known.
