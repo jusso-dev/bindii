@@ -25,10 +25,6 @@ type credentials struct {
 	cuts  [12]uint32
 	rest  uint32 // of all that is not secret in the request
 	marks uint64 // of what is between the words, whether there is a password or not
-	// several is how many passwords there are for one user, see Event.Passwords,
-	// and long is set if the password is longer than anybody guesses at.
-	several uint8
-	long    bool
 }
 
 // maxUsers is how many fields for a user name are looked at.
@@ -63,8 +59,13 @@ type typedPassword struct {
 // another one. Otherwise the start of a list of guesses, before each of them,
 // would do. Nothing else in the request changes meanwhile.
 func (t *typedPassword) goesOn(ev *Event, known bool) bool {
-	last, c := *t, ev.credentials
-	*t = typedPassword{others: hash32(fmt.Sprint(c.rest, ev.tricks)), value: c.typed, cuts: c.cuts, shorter: known || last.value == c.typed}
+	return t.next(&ev.credentials, hash32(fmt.Sprint(ev.credentials.rest, ev.tricks)), known)
+}
+
+// next is goesOn with what is not secret in the request as others.
+func (t *typedPassword) next(c *credentials, others uint32, known bool) bool {
+	last := *t
+	*t = typedPassword{others: others, value: c.typed, cuts: c.cuts, shorter: known || last.value == c.typed}
 	switch {
 	case last.value == 0 || last.others != t.others:
 		return false
@@ -172,7 +173,6 @@ type credentialReader struct {
 	names int
 	// Values of several words are put together again.
 	passwords, codeValues, users, others [][]byte
-	passwordNames                        []string // without digits
 	elsewhere                            [][]byte // users in the query, if the password is in the body
 	digits                               bool     // on a card: there are three
 }
@@ -209,10 +209,7 @@ func (r *credentialReader) add(name, value string) (secret bool) {
 	}
 	switch r.kind {
 	case fieldPassword:
-		n := len(r.passwords)
-		if put(&r.passwords); len(r.passwords) > n {
-			r.passwordNames = append(r.passwordNames, strings.TrimRight(lowerASCII(name), "0123456789"))
-		}
+		put(&r.passwords)
 	case fieldCode:
 		put(&r.codeValues)
 		lower := lowerASCII(name)
@@ -297,7 +294,7 @@ func (r *credentialReader) credentials() (c credentials) {
 	if letters < minSecret {
 		return c
 	}
-	c.password, c.long = hash32(password), letters > longestPassword && len(r.passwords) == 1
+	c.password = hash32(password)
 	n := 0
 	for i, user := range users {
 		if i > 0 && i == maxSecrets-1 { // all that did not fit, see add
@@ -317,30 +314,7 @@ func (r *credentialReader) credentials() (c credentials) {
 		c.users[n] = h
 		n++
 	}
-	if n == 1 {
-		c.several = r.several()
-	}
 	return c
-}
-
-// several counts the different passwords in fields of one name.
-func (r *credentialReader) several() (most uint8) {
-	for i, name := range r.passwordNames {
-		if slices.Contains(r.passwordNames[:i], name) {
-			continue
-		}
-		n := uint8(0)
-		for j, p := range r.passwords {
-			if r.passwordNames[j] == name && !slices.ContainsFunc(r.passwords[:j], func(q []byte) bool { return bytes.Equal(p, q) }) {
-				n++
-			}
-		}
-		most = max(most, n)
-	}
-	if most < 2 {
-		return 0
-	}
-	return most
 }
 
 // longestCode is more than any code has that somebody types. A longer one is a
@@ -466,6 +440,7 @@ func isCaption(value string) bool {
 // cut reports that the request was longer than what is known of it. Nobody has
 // to send so much to sign in, so each is a guess of its own.
 func (ev *Event) SearchGuess(rawQuery string, body []byte, cut bool) {
+	ev.searchAttempt(rawQuery, body)
 	if ev.searched || !ev.judged() && (!ev.isForm() || ev.Status < 200 || ev.Status > 303) {
 		return
 	}

@@ -126,6 +126,7 @@ func TestTypicalAttacks(t *testing.T) {
 				}
 			}
 			x.SetStatus(status)
+			x.SearchGuess(r.query, []byte(r.body), false)
 			x.SetAnswer(c.answer, "")
 			for _, m := range run(e, x) {
 				if m.Action != "log" && first == 0 {

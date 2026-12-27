@@ -89,7 +89,7 @@ The challenge page is served with status 403 and is fully self-contained: no thi
 
 A valid pass lets the client through challenge decisions for `pass_duration`. Tarpit and block decisions still apply: when a client with a pass matches both a challenge and a block, the block is enforced.
 
-**What it does not stop:** the challenge tells scripts from browsers, not people from machines. An agent that drives a real browser passes it like a person, and a script that is written for it computes the answer in a moment. Either can go on for `pass_duration` with what is only challenged. Four of the bundled scenarios ask for no more, because ordinary people and programs can match them as well: `agentic-rapid-enumeration`, `agentic-error-feedback-chase`, `credential-guessing` and `mcp-endpoint-recon`. If your site has no large networks among its visitors, hold their matches in the tarpit instead:
+**What it does not stop:** the challenge tells scripts from browsers, not people from machines. An agent that drives a real browser passes it like a person, and a script that is written for it computes the answer in a moment. Either can go on for `pass_duration` with what is only challenged. Five of the bundled scenarios ask for no more, because ordinary people and programs can match them as well: `agentic-rapid-enumeration`, `agentic-error-feedback-chase`, `credential-guessing`, `credential-batch` and `mcp-endpoint-recon`. If your site has no large networks among its visitors, hold their matches in the tarpit instead:
 
 ```yaml
 scenarios:

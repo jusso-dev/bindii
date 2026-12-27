@@ -83,7 +83,7 @@ type Evt struct {
 	Key            int  // see scoring.Event.Key
 	Sprayed        bool // the password was that of another user a moment ago; see scoring.Guesses
 	// PasswordRetried reports the same request as before with another password,
-	// see scoring.Retries, and Passwords how many there are, see
+	// see scoring.Retries, and Passwords how many it has for one user, see
 	// scoring.Event.Passwords.
 	PasswordRetried bool
 	Passwords       int
@@ -395,7 +395,7 @@ func FromEvent(ev *scoring.Event, score float64) Evt {
 func guessOf(ev *scoring.Event) int {
 	g := ev.Guess()
 	if g == 0 && ev.Passwords() > 0 {
-		g = ev.Credential()
+		g = ev.Tried()
 	}
 	return int(g) // #nosec G115 -- a hash
 }

@@ -186,7 +186,7 @@ func (e *Engine) Process(ev *scoring.Event, score float64) []Match {
 			evt.PayloadChanged, evt.PayloadSimilar, evt.OftenRejected = h.changed, h.similar, h.rejected
 			evt.Rejected, evt.Sprayed, evt.OftenCreates = evt.Rejected || h.guess, h.sprayed, h.creates
 			if evt.PasswordRetried = h.retried; h.retried {
-				evt.Guess = int(ev.Credential()) // #nosec G115 -- a hash
+				evt.Guess = int(ev.Tried()) // #nosec G115 -- a hash
 			}
 			*in = newInput(&evt)
 		}

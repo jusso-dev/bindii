@@ -76,6 +76,7 @@ type Event struct {
 	basic              uint64 // a hash of the user name and password of basic authentication
 	passwordField      bool
 	credentials        credentials
+	attempt            attempt
 	numbers            uint64 // see the function of that name
 	tricks             uint64 // see HeaderTricks
 	cameFrom           uint64 // a hash of the page that the Referer field names

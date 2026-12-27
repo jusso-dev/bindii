@@ -72,6 +72,7 @@ func TestManyPasswordsOfOrdinaryPeople(t *testing.T) {
 			x.Method, x.ContentType, x.Client.CorrelationKey, x.Took = "POST", r.contentType, "browser", 20*time.Millisecond
 			x.SetText(r.path, "", []byte(r.body))
 			x.SetStatus(200)
+			x.SearchGuess("", []byte(r.body), false)
 			x.SetAnswer(asJSON, "")
 			for _, m := range run(e, x) {
 				if m.Action != "log" {
