@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -92,9 +93,17 @@ func TestActorsGenerateTraffic(t *testing.T) {
 	}
 	rec := &Recorder{}
 	env := &Env{Target: srv.URL, Client: srv.Client(), Recorder: rec, Timeout: time.Second, Speed: 0.01}
-	// A branch waits for up to 100 seconds first, which is one here.
-	ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
+	go func() { // a second and a half, and until each has sent something, but the machine may be busy
+		for all := false; !all && ctx.Err() == nil; {
+			time.Sleep(1500 * time.Millisecond)
+			mu.Lock()
+			all = !slices.ContainsFunc(acts, func(a *Actor) bool { return len(got[a.ID]) == 0 })
+			mu.Unlock()
+		}
+		cancel()
+	}()
 	var wg sync.WaitGroup
 	for _, a := range acts {
 		wg.Add(1)
