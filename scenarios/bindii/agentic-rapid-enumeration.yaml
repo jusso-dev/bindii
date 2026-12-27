@@ -1,14 +1,16 @@
 name: bindii/agentic-rapid-enumeration
 description: Many distinct normalised paths that the application refuses in a short window, typical of automated content enumeration.
 type: counter
-version: 4
+version: 5
 # File managers ask for files of their own next to every file or folder.
 # Many scripts take any path behind their name (/search.php/x), so whoever sends
 # something to another each time tries it out at the same place, and gets other
 # errors than 404. Elsewhere these errors say nothing: a WebDAV server answers 405
 # for each folder that is there already, and an import may be refused as a whole.
+# While an application is replaced, its server may answer everything with 404. An
+# office asks for dozens of pages then that were there a moment ago.
 filter: >-
-  !evt.IsAsset && (evt.Status == 401 || evt.Rejected && evt.Status in [403, 404]) &&
+  !evt.IsAsset && (evt.Status == 401 || evt.Rejected && (evt.Status == 403 || evt.Status == 404 && !evt.KnownEndpoint)) &&
   !(evt.Path matches `(?i)/(\._[^/]+|\.DS_Store|desktop\.ini|Thumbs\.db|autorun\.inf)$`) ||
   evt.Rejected && evt.Status in [400, 405, 422, 500, 501] &&
   (evt.QueryKeys != [] || evt.Method == "POST" && evt.ContentType != "") &&

@@ -149,3 +149,32 @@ func TestRefusedPathsAreNoEnumeration(t *testing.T) {
 		}
 	}
 }
+
+// While an application is replaced, many servers answer everything with 404. An
+// office asks for dozens of pages then that were there a moment ago, and learns
+// nothing from it. Whoever asks for what nobody has ever seen does.
+func TestRedeploymentIsNoScan(t *testing.T) {
+	word := func(i int) string { return kitchen[i%24] + "-" + kitchen[(i*7+i/24)%24] }
+	for name, c := range map[string]struct {
+		status int
+		known  func(i int) bool
+		held   bool
+	}{
+		"pages that were there":           {404, func(int) bool { return true }, false},
+		"pages for others, 403":           {403, func(int) bool { return true }, true}, // somebody goes through what there is
+		"pages that nobody has seen":      {404, func(int) bool { return false }, true},
+		"every other page was there":      {404, func(i int) bool { return i%2 == 0 }, true},
+		"a session that has ended at all": {401, func(int) bool { return true }, true},
+	} {
+		e, held := bundled(t), false
+		for i := range 200 {
+			x := ev("203.0.113.50", time.Duration(i)*300*time.Millisecond, "/shop/"+word(i), c.status)
+			x.Known, x.Took = c.known(i), 5*time.Millisecond
+			x.Client.CorrelationKey = "browser-" + word(i%40)
+			held = held || len(acted(run(e, x))) > 0
+		}
+		if held != c.held {
+			t.Errorf("%s: held %t", name, held)
+		}
+	}
+}
