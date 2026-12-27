@@ -17,8 +17,9 @@ import (
 // folders and scripts by putting the name of a package behind them.
 const aPackage = "{package}"
 
-// script matches files that many servers run whatever follows in the path.
-var script = regexp.MustCompile(`(?i)\.(php[0-9]?|phtml|f?cgi|pl|py|rb|aspx?|ashx|jspx?|cfm)$`)
+// script matches names of programs that many servers run whatever follows in
+// the path.
+var script = regexp.MustCompile(`(?i)\.(php[0-9]?|phtml|phar|f?cgi|pl|py|rb|lua|sh|exe|dll|as[pmh]x?|ashx|asmx|svc|axd|jsp[xf]?|jsf|do|action|cf[mc])$`)
 
 // inRepository matches the folder of a Maven repository, or one above it.
 var inRepository = regexp.MustCompile(`(?i)maven|^(m2|repository|repositories|artifactory|nexus|releases|snapshots)$`)
@@ -57,29 +58,22 @@ func hidePackage(segs []string) []string {
 	return segs
 }
 
-// hideModule does it for a Go module, github.com/owner/name for example.
+// hideModule does it for a Go module, github.com/owner/name for example. Its host
+// stays: there are not many, and a script or a file could have such a name.
 func hideModule(segs []string) []string {
 	n := len(segs)
-	end := n - 1 // of the module
-	file := segs[n-1]
+	end, file := n-1, segs[n-1] // end of the module
 	if file != "@latest" {
-		ext := path.Ext(file)
-		if end--; file != "list" {
-			if !isPackageName(file) || !slices.Contains([]string{".info", ".mod", ".zip"}, ext) {
-				return segs
-			}
-			file = aPackage + ext
+		end--
+		if !isPackageName(file) || file != "list" && !slices.Contains([]string{".info", ".mod", ".zip"}, path.Ext(file)) {
+			return segs
 		}
 	}
 	start := slices.IndexFunc(segs, moduleHost.MatchString)
 	if start < 1 || start >= end || !arePackageNames(segs[start:end]) {
 		return segs
 	}
-	out := append(slices.Clone(segs[:start]), aPackage)
-	if file != "@latest" {
-		out = append(out, "@v")
-	}
-	return append(out, file)
+	return append(slices.Clone(segs[:start+1]), aPackage)
 }
 
 // hideArtefact does it for Maven: group/name/version/name-version.pom, where

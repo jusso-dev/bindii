@@ -88,7 +88,9 @@ func TestMachineClientsMatchNothing(t *testing.T) {
 			return "GET /p2/open/" + slug(i) + ".json 404, GET /p2/open/" + slug(i) + "~dev.json 404"
 		}},
 		"Go with a second proxy": {20 * time.Millisecond, false, func(i int) string {
-			return "GET /example.net/" + slug(i) + "/@v/list 404, GET /example.net/" + slug(i) + "/@latest 404"
+			// About as many hosts as a big project has modules from.
+			host := []string{"github.com", "golang.org", "example.net", "k8s.io", "go.uber.org", "gopkg.in"}[i%6]
+			return "GET /" + host + "/x/" + slug(i) + "/@v/list 404, GET /" + host + "/" + slug(i) + "/@latest 404, GET /" + host + "/" + slug(i) + "/@v/v1.2.3.mod 404"
 		}},
 		"Gradle with a second repository": {20 * time.Millisecond, false, func(i int) string {
 			p := "/repository/maven/net/example/" + slug(i) + "/2.1." + strconv.Itoa(i) + "/" + slug(i) + "-2.1." + strconv.Itoa(i)
@@ -100,6 +102,8 @@ func TestMachineClientsMatchNothing(t *testing.T) {
 		// What stands before the name of a package is as good a guess as any.
 		"scripts before a package":   {30 * time.Millisecond, true, func(i int) string { return "GET /" + slug(i) + ".php/simple/a/ 404" }},
 		"scripts before a module":    {30 * time.Millisecond, true, func(i int) string { return "GET /" + slug(i) + ".php/a/@v/list 404" }},
+		"services before a module":   {30 * time.Millisecond, true, func(i int) string { return "GET /" + slug(i) + ".asmx/a/@v/list 404" }},
+		"files before a module":      {30 * time.Millisecond, true, func(i int) string { return "GET /" + slug(i) + ".backup/a/@latest 404" }},
 		"scripts before a namespace": {30 * time.Millisecond, true, func(i int) string { return "GET /" + slug(i) + ".php/p2/a/a.json 404" }},
 		"folders before a module":    {30 * time.Millisecond, true, func(i int) string { return "GET /" + slug(i) + "/@v/list 404" }},
 		"folders before a list":      {30 * time.Millisecond, true, func(i int) string { return "GET /" + slug(i) + "/maven-metadata.xml 404" }},
