@@ -151,6 +151,7 @@ type Engine struct {
 	responders sync.Map // ActionKind -> Responder
 	breaker    *breaker
 	broken     brokenRequests
+	gone       gonePages
 	streams    streams
 	readers    *slowReaders // nil in an application, whose server it is
 	known      *knownEndpoints
@@ -455,6 +456,7 @@ func (e *Engine) serve(w http.ResponseWriter, r *http.Request, next http.Handler
 		if rc.FromApp {
 			rc.useKeptBody()
 			rc.resp.Broken, rc.resp.Worked = e.broken.note(rc, status, start)
+			rc.resp.Broken = e.gone.note(rc, status, start) || rc.resp.Broken
 			rc.resp.Known = e.known.note(rc, status)
 		}
 		if rw.bytes == 0 && !early {

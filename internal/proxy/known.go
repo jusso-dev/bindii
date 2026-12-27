@@ -28,6 +28,11 @@ func (l *lately) add(k uint64, n int) {
 	l.cur[k] = struct{}{}
 }
 
+func (l *lately) drop(k uint64) {
+	delete(l.cur, k)
+	delete(l.old, k)
+}
+
 // maxKnown bounds the endpoints remembered, see lately.
 const maxKnown = 16384
 

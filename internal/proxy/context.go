@@ -82,7 +82,7 @@ type ResponseMeta struct {
 	answered time.Duration
 	Type     string // the Content-Type field
 	Location string // the field of that name, where a redirect leads
-	// Broken reports a server error for which the request is not to blame (see
+	// Broken reports an error for which the request is not to blame (see
 	// brokenRequests).
 	Broken bool
 	// Worked tells, of a server error, how often exactly the same request worked
