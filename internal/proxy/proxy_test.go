@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -975,5 +976,64 @@ func TestBreakerSkipsResolver(t *testing.T) {
 	serve(h)
 	if calls != before {
 		t.Fatal("resolver ran while breaker open")
+	}
+}
+
+// Some frameworks and servers take the path from a header field, if there is
+// one. The application must not serve another path than the one that was
+// inspected, whether the client is a visitor or a proxy that passes everything
+// on. A login service that nginx asks (auth_request) needs the whole address.
+func TestNoHeaderReplacesThePath(t *testing.T) {
+	seen := make(chan http.Header, 1)
+	up := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { seen <- r.Header.Clone() }))
+	defer up.Close()
+	for trusted, nets := range map[bool][]netip.Prefix{false: nil, true: {netip.MustParsePrefix("127.0.0.0/8")}} {
+		front := httptest.NewServer(NewEngine(Settings{Budget: time.Second}, quietLog()).Handler(mustRouter(t, RouterOptions{DefaultUpstream: up.URL, TrustedProxies: nets})))
+		for _, name := range []string{"X-Original-URL", "X-Rewrite-URL", "x-original-url"} {
+			for value, stays := range map[string]bool{"/admin/users": false, "admin": false, "//app/admin": false, " /admin": false, "https://app.example/page?x=1": trusted} {
+				req, _ := http.NewRequest(http.MethodGet, front.URL+"/status/", nil)
+				req.Header[name] = []string{value}
+				resp, err := http.DefaultClient.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_ = resp.Body.Close()
+				if h := <-seen; (h.Get(name) != "") != stays {
+					t.Errorf("trusted %t, %s: %q arrives as %q", trusted, name, value, h.Get(name))
+				}
+			}
+		}
+		front.Close()
+	}
+}
+
+// PHP, WSGI and Rack know no difference between X_Forwarded_For and
+// X-Forwarded-For.
+func TestUnderscoresForgeNoAddress(t *testing.T) {
+	seen := make(chan http.Header, 1)
+	up := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { seen <- r.Header.Clone() }))
+	defer up.Close()
+	for trusted, nets := range map[bool][]netip.Prefix{false: nil, true: {netip.MustParsePrefix("127.0.0.0/8")}} {
+		front := httptest.NewServer(mustRouter(t, RouterOptions{DefaultUpstream: up.URL, TrustedProxies: nets}))
+		req, _ := http.NewRequest(http.MethodGet, front.URL+"/", nil)
+		for _, name := range []string{"X_Forwarded_For", "x_forwarded-proto", "X-Forwarded_Host", "X_Real_IP", "X_Original_URL", "X_REWRITE_URL"} {
+			req.Header[name] = []string{"/6.6.6.6"}
+		}
+		req.Header["User_Name"] = []string{"sam"} // the application may want to have it
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		h := <-seen
+		for name, values := range h {
+			if strings.Contains(strings.Join(values, " "), "6.6.6.6") {
+				t.Errorf("trusted %t: %s arrives", trusted, name)
+			}
+		}
+		if h.Get("User_name") != "sam" {
+			t.Errorf("trusted %t: another field is lost: %v", trusted, h)
+		}
+		front.Close()
 	}
 }

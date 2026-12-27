@@ -234,9 +234,7 @@ func (b *Bindii) Handler(next http.Handler) http.Handler {
 	// Strip spoofable forwarding headers before inspection, so neither the
 	// stages nor the wrapped handler see values from untrusted peers.
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !proxy.PeerTrusted(r.RemoteAddr, *b.trusted.Load()) {
-			proxy.StripForwarded(r.Header)
-		}
+		proxy.StripForwarded(r.Header, proxy.PeerTrusted(r.RemoteAddr, *b.trusted.Load()))
 		inner.ServeHTTP(w, r)
 	})
 }

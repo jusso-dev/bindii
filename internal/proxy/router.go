@@ -198,6 +198,7 @@ func newReverseProxy(target *url.URL, tr *http.Transport, preserveHost bool, o R
 			// Rewrite starts from a copy without Forwarded or X-Forwarded-*.
 			// Keep the inbound chain only from a trusted peer.
 			if PeerTrusted(pr.In.RemoteAddr, trusted) {
+				StripForwarded(pr.Out.Header, true)
 				if v := pr.In.Header.Values("X-Forwarded-For"); len(v) > 0 {
 					pr.Out.Header["X-Forwarded-For"] = append([]string(nil), v...)
 				}
@@ -213,7 +214,7 @@ func newReverseProxy(target *url.URL, tr *http.Transport, preserveHost bool, o R
 				}
 				return
 			}
-			StripForwarded(pr.Out.Header)
+			StripForwarded(pr.Out.Header, false)
 			pr.SetXForwarded()
 		},
 		ModifyResponse: func(res *http.Response) error {
@@ -282,13 +283,32 @@ func upgradesToHTTP(h http.Header) bool {
 }
 
 // StripForwarded removes the headers a proxy uses to describe the client:
-// Forwarded, X-Real-Ip and everything under X-Forwarded-.
-func StripForwarded(h http.Header) {
-	delete(h, "Forwarded")
-	delete(h, "X-Real-Ip")
-	for k := range h {
-		if strings.HasPrefix(k, "X-Forwarded-") {
-			delete(h, k)
+// Forwarded, X-Real-Ip and everything under X-Forwarded-. From a peer that is
+// trusted they stay.
+//
+// Two things go whoever sends them, because a proxy in front passes on what the
+// client sent. One is a path in X-Original-Url or X-Rewrite-Url, which some
+// frameworks and servers serve instead of the one that was asked for, and
+// inspected. A login service that nginx asks (auth_request) gets a whole
+// address there, which stays. The other is any of these names with underscores:
+// to CGI, WSGI and Rack they are the same.
+func StripForwarded(h http.Header, trusted bool) {
+	for k, values := range h {
+		name, lookalike := k, strings.IndexByte(k, '_') >= 0
+		if lookalike {
+			name = http.CanonicalHeaderKey(strings.ReplaceAll(k, "_", "-"))
+		}
+		switch {
+		case name == "Forwarded" || name == "X-Real-Ip" || strings.HasPrefix(name, "X-Forwarded-"):
+			if lookalike || !trusted {
+				delete(h, k)
+			}
+		case name == "X-Original-Url" || name == "X-Rewrite-Url":
+			if lookalike || !trusted || slices.ContainsFunc(values, func(v string) bool {
+				return !strings.HasPrefix(v, "http://") && !strings.HasPrefix(v, "https://")
+			}) {
+				delete(h, k)
+			}
 		}
 	}
 }

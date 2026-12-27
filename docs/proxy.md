@@ -64,7 +64,14 @@ With no routes, every request goes to `upstream.url`. With routes, nothing does.
 
 ## Forwarding headers
 
-`httputil.ReverseProxy` with `Rewrite` removes inbound `Forwarded`, `X-Real-IP` and `X-Forwarded-*` headers. Bindii keeps the inbound chain only when the TCP peer is inside `server.trusted_proxies`, then appends the peer address. Hop-by-hop headers (including any listed in `Connection`) are never forwarded. Request smuggling defences rely on Go's HTTP parser, which rejects conflicting `Content-Length` and `Transfer-Encoding`.
+`httputil.ReverseProxy` with `Rewrite` removes inbound `Forwarded`, `X-Real-IP` and `X-Forwarded-*` headers. Bindii keeps the inbound chain only when the TCP peer is inside `server.trusted_proxies`, then appends the peer address.
+
+Some headers are removed whoever sends them, because a proxy in front passes on what the client sent:
+
+- **A path in `X-Original-URL` or `X-Rewrite-URL`.** Some frameworks and servers (IIS with URL rewriting, Zend Framework 1, old versions of Symfony and Drupal) serve it instead of the path that was asked for, which is the one that Bindii has inspected and compared with the allowlist. A whole address (`https://...`) from a trusted proxy stays: nginx tells a login service with it what the visitor wants (`auth_request`).
+- **Names with underscores**, such as `X_Forwarded_For`. CGI, PHP, WSGI and Rack do not tell them from `X-Forwarded-For`.
+
+Hop-by-hop headers (including any listed in `Connection`) are never forwarded. Request smuggling defences rely on Go's HTTP parser, which rejects conflicting `Content-Length` and `Transfer-Encoding`.
 
 ### The Host header
 
