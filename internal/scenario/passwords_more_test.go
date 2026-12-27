@@ -336,6 +336,11 @@ func TestPasswordsWithoutAnError(t *testing.T) {
 	}, true)
 	// What the docs name as limits.
 	pwReport(t, map[string]pwCase{
+		"another host each time": {300, gap, func(i int) pwReq {
+			q := pwPost("/api/login", `{"user":"cook","password":"`+pwWord(i)+`"}`)
+			q.host = fmt.Sprintf("x%d.example", i)
+			return q
+		}},
 		"another user field that is new each time": {300, gap, func(i int) pwReq {
 			return pwPost("/api/login", `{"user":"cook","password":"`+pwWord(i)+`","email":"`+pwWord(i*5+2)+`"}`)
 		}},
