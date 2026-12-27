@@ -76,7 +76,7 @@ YAML anchors and aliases work. Merge keys (`<<:`) are not supported by the stric
 | `logging.file` | empty | Empty means stderr |
 | `logging.max_size_mb`, `logging.max_files` | `0`, `10` | At this size a new file is begun, and so many full ones are kept, as `file.1` (the most recent), `file.2` and so on. `0` means no limit |
 | `state.data_dir` | `/var/lib/bindii` | |
-| `state.max_memory_mb` | `256` | How much memory what Bindii knows about clients may take up, 32 to 65536. It is no limit for the whole process: that needs about 60 MB besides, up to 110 MB for 200,000 decisions, and 64 KB for each connection. If you limit the memory of the container or the service (`MemoryMax` in systemd), leave room for these ([benchmarks.md](benchmarks.md)) |
+| `state.max_memory_mb` | `256` | How much memory what Bindii knows about clients may take up, 32 to 65536: half of it for the behaviour score, and half for scenarios. Beyond that, whoever has not been seen for longest is forgotten (`bindii_state_evictions_total`). It is no limit for the whole process: that needs about 60 MB besides, and 100 MB while very many clients come, up to 110 MB for 200,000 decisions, and 64 KB for each connection. If you limit the memory of the container or the service (`MemoryMax` in systemd), leave room for these ([benchmarks.md](benchmarks.md)) |
 
 Durations use Go syntax such as `15s`, `2m` or `1h30m`. Bare numbers are rejected to avoid unit confusion.
 

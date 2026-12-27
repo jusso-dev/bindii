@@ -2,10 +2,13 @@ package proxy
 
 import (
 	"bytes"
+	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,7 +17,9 @@ import (
 	"time"
 
 	"github.com/jusso-dev/bindii/internal/config"
+	"github.com/jusso-dev/bindii/internal/identity"
 	"github.com/jusso-dev/bindii/internal/scenario"
+	"github.com/jusso-dev/bindii/internal/scoring"
 )
 
 type matchRecorder struct {
@@ -114,5 +119,29 @@ func TestUnknownScenarioNamesAreLoggedOnce(t *testing.T) {
 		if n := strings.Count(logged.String(), name); n != want {
 			t.Errorf("%s: %d lines, want %d:\n%s", name, n, want, logged.String())
 		}
+	}
+}
+
+// state.max_memory_mb is for the scenarios as well.
+func TestScenariosKeepToTheMemoryLimit(t *testing.T) {
+	for mb, want := range map[int]bool{32: true, 1024: false} {
+		cfg := config.Defaults()
+		cfg.State.MaxMemoryMB = mb
+		eng := NewEngine(SettingsFromConfig(&cfg), quietLog())
+		score := NewScoringService(&cfg, eng, []byte("salt"), quietLog())
+		s := NewScenarioService(&cfg, eng, score, quietLog())
+		for i := range 9000 {
+			ev := scoring.Event{Time: time.Unix(1_800_000_000, int64(i)), Method: "GET", Status: 404, Path: "/x",
+				Client: identity.Client{IP: netip.AddrFrom4([4]byte{10, 0, byte(i >> 8), byte(i)}), CorrelationKey: fmt.Sprint(i)}} // #nosec G115 -- bytes of a counter
+			for n := range 9 {
+				ev.Path = fmt.Sprintf("/page-%c", 'a'+n)
+				s.Engine.Process(&ev, 0)
+			}
+		}
+		if got := s.Engine.Stats().Evicted > 0; got != want {
+			t.Errorf("%d MB: %t", mb, got)
+		}
+		_ = s.Close(context.Background())
+		_ = score.Engine.Close(context.Background())
 	}
 }

@@ -316,7 +316,12 @@ func registerObsMetrics() {
 		})
 		reg.CounterFunc("bindii_state_evictions_total", "Behaviour state entries evicted to stay within memory.", nil, func() []observe.Sample {
 			var n uint64
-			eachObs(func(o *ObservabilityService) { n += o.s.score.Engine.Store().Stats().Evictions })
+			eachObs(func(o *ObservabilityService) {
+				n += o.s.score.Engine.Store().Stats().Evictions
+				if o.s.scen != nil {
+					n += o.s.scen.Engine.Stats().Evicted
+				}
+			})
 			return []observe.Sample{{Value: float64(n)}}
 		})
 		reg.GaugeFunc("bindii_feed_version_info", "Installed feed versions (1 for the active version).", []string{"source", "version"}, func() []observe.Sample {

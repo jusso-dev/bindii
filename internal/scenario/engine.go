@@ -51,6 +51,8 @@ type EngineOptions struct {
 	Budget time.Duration
 	// MaxKeysPerScenario bounds per-scenario group state (LRU).
 	MaxKeysPerScenario int
+	// MaxMemory bounds what all groups take up together, in bytes; 0 for no bound.
+	MaxMemory int
 	// PanicLimit disables a scenario after this many recovered panics.
 	PanicLimit int
 	Log        *slog.Logger
@@ -61,6 +63,7 @@ type Stats struct {
 	Events            uint64
 	Matches           uint64
 	BudgetExceeded    uint64
+	Evicted           uint64 // groups forgotten for MaxMemory
 	Panics            uint64
 	MatchesByScenario map[string]uint64
 	Disabled          []string
@@ -72,6 +75,7 @@ type Engine struct {
 	log                                     *slog.Logger
 	set                                     atomic.Pointer[scenarioSet]
 	events, matches, budgetExceeded, panics atomic.Uint64
+	evicted                                 atomic.Uint64
 	now                                     func() time.Time
 
 	mu     sync.Mutex // guards state maps and per-scenario counters
@@ -129,7 +133,7 @@ func (e *Engine) Scenarios() []*Scenario { return e.set.Load().list }
 
 // Stats returns counters.
 func (e *Engine) Stats() Stats {
-	st := Stats{Events: e.events.Load(), Matches: e.matches.Load(), BudgetExceeded: e.budgetExceeded.Load(), Panics: e.panics.Load(), MatchesByScenario: map[string]uint64{}}
+	st := Stats{Events: e.events.Load(), Matches: e.matches.Load(), BudgetExceeded: e.budgetExceeded.Load(), Panics: e.panics.Load(), Evicted: e.evicted.Load(), MatchesByScenario: map[string]uint64{}}
 	e.mu.Lock()
 	for name, s := range e.states {
 		st.MatchesByScenario[name] = s.matches
@@ -191,12 +195,14 @@ func (e *Engine) Process(ev *scoring.Event, score float64) []Match {
 			*in = newInput(&evt)
 		}
 		m, ok := e.evalSafe(s, st, ev, *in)
+		st.measure()
 		if ok {
 			st.matches++
 			e.matches.Add(1)
 			out = append(out, m)
 		}
 	}
+	e.fit()
 	return out
 }
 
@@ -228,6 +234,8 @@ type scenState struct {
 	m        map[string]*list.Element
 	lru      *list.List
 	seed     maphash.Seed
+	used     int    // about what the groups take up, in bytes
+	touched  *group // by the last event
 }
 
 // hit is one counted event: when it happened and, for distinct counting,
@@ -256,6 +264,7 @@ const (
 
 type group struct {
 	key         string
+	size        int     // what it took up when it was last measured
 	level       float64 // leaky bucket level
 	lastLeak    time.Time
 	hits        []hit         // distinct values (counter or leaky); at most MaxHitsPerGroup
@@ -536,15 +545,14 @@ func newScenState(s *Scenario, max int) *scenState {
 func (st *scenState) get(key string, now time.Time) *group {
 	if el, ok := st.m[key]; ok {
 		st.lru.MoveToFront(el)
-		return el.Value.(*group)
+		st.touched = el.Value.(*group)
+		return st.touched
 	}
 	for st.lru.Len() >= st.max {
-		back := st.lru.Back()
-		delete(st.m, back.Value.(*group).key)
-		st.lru.Remove(back)
+		st.drop(st.lru.Back())
 	}
 	g := &group{key: key, lastLeak: now}
-	st.m[key] = st.lru.PushFront(g)
+	st.m[key], st.touched = st.lru.PushFront(g), g
 	return g
 }
 
@@ -656,6 +664,7 @@ func (st *scenState) process(s *Scenario, ev *scoring.Event, in input) (Match, b
 		if ok {
 			st.lru.MoveToFront(g)
 			gr = g.Value.(*group)
+			st.touched = gr
 		} else {
 			if !anyStep(s, in) {
 				return Match{}, false
@@ -990,8 +999,7 @@ func (e *Engine) Sweep(now time.Time, maxIdle time.Duration) {
 			if back == nil || !back.Value.(*group).lastSeen.Before(cutoff) {
 				break
 			}
-			delete(st.m, back.Value.(*group).key)
-			st.lru.Remove(back)
+			st.drop(back)
 		}
 	}
 }

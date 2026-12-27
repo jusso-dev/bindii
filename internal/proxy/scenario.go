@@ -113,7 +113,7 @@ func NewScenarioService(cfg *config.Config, pipeline *Engine, score *ScoringServ
 	}
 	sc := cfg.Scenarios
 	s := &ScenarioService{
-		Engine: scenario.NewEngine(scenario.EngineOptions{Budget: sc.Budget.D(), MaxKeysPerScenario: sc.MaxKeys, Log: log}),
+		Engine: scenario.NewEngine(scenario.EngineOptions{Budget: sc.Budget.D(), MaxKeysPerScenario: sc.MaxKeys, MaxMemory: cfg.State.MaxMemoryMB << 20 / 2, Log: log}),
 		Loader: scenario.NewLoader(LoaderOptionsFromConfig(cfg, log)),
 		log:    log.With("component", "scenario"),
 		queue:  make(chan scenarioItem, sc.QueueSize),

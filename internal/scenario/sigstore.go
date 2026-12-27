@@ -20,6 +20,7 @@ import (
 type sigStore struct {
 	failing map[string]*failing // by host
 	max     int
+	used    int // about what the entries take up, in bytes
 	m       map[string]*list.Element
 	lru     *list.List
 	seed    maphash.Seed
@@ -29,6 +30,7 @@ type sigStore struct {
 
 type sigEntry struct {
 	key  string
+	size int           // what it took up when it was last measured
 	last []endpointSig // latest first, at most maxEndpoints
 	// folders have the latest last, at most maxEndpoints: each page that is looked
 	// up by its name is an endpoint of its own.
@@ -414,9 +416,7 @@ func (s *sigStore) history(ev *scoring.Event, e *Evt) map[string]history {
 			s.lru.MoveToFront(el)
 		} else {
 			for s.lru.Len() >= s.max {
-				back := s.lru.Back()
-				delete(s.m, back.Value.(*sigEntry).key)
-				s.lru.Remove(back)
+				s.drop(s.lru.Back())
 			}
 			el = s.lru.PushFront(&sigEntry{key: key})
 			s.m[key] = el
@@ -433,6 +433,9 @@ func (s *sigStore) history(ev *scoring.Event, e *Evt) map[string]history {
 			}
 			known = known || enough || !welcome // or has been refused already
 		}
+		n := ent.takes()
+		s.used += n - ent.size
+		ent.size = n
 		out[k] = h
 	}
 	if h, ok := out["evt.Client.CorrelationKey"]; ok && out["evt.Client.IP"].rejected {
