@@ -432,7 +432,7 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, o *observation
 	ph := maphash.String(seed, Verb(ev.Method)+" "+strings.ToLower(ev.Path)) // many servers do not look at the case
 	if o.kind == KeyIP {
 		if o.mistake = o.crowds.SameAddress(ev, ph, rejected); !o.mistake {
-			o.mistake, _ = o.drafts.GoesOn(ev, ph)
+			o.mistake = o.drafts.Note(ev, ph).GoesOn
 		}
 	}
 	rejected = rejected && !o.mistake

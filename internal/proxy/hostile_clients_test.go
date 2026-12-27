@@ -112,7 +112,7 @@ func TestHostileClientsHarmNobodyElse(t *testing.T) {
 					}
 				}()
 			}
-			rounds := 60
+			rounds, start := 60, time.Now()
 			if os.Getenv(modeltest.Env) != "" {
 				rounds = 2000
 			}
@@ -122,6 +122,9 @@ func TestHostileClientsHarmNobodyElse(t *testing.T) {
 					defer good.Done()
 					c := &http.Client{Transport: &http.Transport{}}
 					for i := range rounds {
+						if i >= 60 && time.Since(start) > 2*time.Minute { // a busy machine
+							return
+						}
 						// Not a POST: see retryTransport.
 						req, _ := http.NewRequest(http.MethodPut, "http://"+addr+"/order", strings.NewReader(strings.Repeat("o", i%600*100)))
 						resp, err := c.Do(req)

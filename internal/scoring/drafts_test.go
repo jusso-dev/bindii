@@ -48,8 +48,7 @@ func (s *refusals) send(ip, contentType, body string, status int) bool {
 	ev := req(client(ip, "a browser"), "POST", "/orders/check", "", body, status)
 	ev.Time, ev.ContentType = t0.Add(time.Duration(s.n)*2*time.Second), contentType
 	ev.SearchGuess("", []byte(body), false)
-	goesOn, _ := s.d.GoesOn(&ev, 1)
-	return goesOn
+	return s.d.Note(&ev, 1).GoesOn
 }
 
 func TestDraftsOfForms(t *testing.T) {
@@ -157,7 +156,7 @@ func TestDraftsThatHideSomething(t *testing.T) {
 			ev := req(client("192.0.2.1", "a browser"), "POST", "/orders/check", query, body, 422)
 			ev.Time, ev.ContentType = t0.Add(time.Duration(i)*time.Second), "application/json"
 			ev.SearchGuess(query, []byte(body), false)
-			if goesOn, _ := d.GoesOn(&ev, 1); !goesOn {
+			if !d.Note(&ev, 1).GoesOn {
 				counted++
 			}
 		}
@@ -178,7 +177,7 @@ func TestDraftsAreBounded(t *testing.T) {
 	ev.ContentType = "application/json"
 	ev.SearchGuess("", []byte(`{"a":"1"}`), false)
 	for i := range uint64(3 * maxDesks) {
-		s.d.GoesOn(&ev, i)
+		s.d.Note(&ev, i)
 	}
 	if n := len(s.d.cur) + len(s.d.old); n > 2*maxDesks {
 		t.Errorf("%d desks", n)
@@ -248,7 +247,8 @@ func TestDraftsThatAreTyped(t *testing.T) {
 					ev := req(client("192.0.2.1", "a browser"), "POST", "/orders/check", "", body, 422)
 					ev.Time, ev.ContentType = at, "application/json"
 					ev.SearchGuess("", []byte(body), false)
-					if goesOn, typed := d.GoesOn(&ev, 1); step != 1 && goesOn != (step > 1) || typed != (want && goesOn) {
+					is := d.Note(&ev, 1)
+					if goesOn, typed := is.GoesOn, is.Typed; step != 1 && goesOn != (step > 1) || typed != (want && goesOn) || is.Second != (typed && step == 1) {
 						t.Fatalf("%d forms, one every %s, step %d: goes on %t, typed %t", forms, pause, step, goesOn, typed)
 					}
 				}
@@ -280,7 +280,7 @@ func TestDraftsThatAreNone(t *testing.T) {
 			ev.Time, ev.ContentType = t0.Add(time.Duration(i)*time.Second), "application/json"
 			c.change(&ev)
 			ev.SearchGuess("", []byte(body), c.cut)
-			got, _ = d.GoesOn(&ev, 1)
+			got = d.Note(&ev, 1).GoesOn
 		}
 		if got != c.want {
 			t.Errorf("%s: %t", name, got)
@@ -297,7 +297,7 @@ func TestDraftsThatBeginAlike(t *testing.T) {
 		ev := req(client("192.0.2.1", "a browser"), "POST", "/orders/check", "", body, 422)
 		ev.Time, ev.ContentType = t0.Add(time.Duration(i)*1500*time.Millisecond), "application/json"
 		ev.SearchGuess("", []byte(body), false)
-		if goesOn, _ := d.GoesOn(&ev, 1); !goesOn {
+		if !d.Note(&ev, 1).GoesOn {
 			counted++
 		}
 	}
@@ -315,8 +315,8 @@ func TestDraftsWithPasswords(t *testing.T) {
 			ev := req(client("192.0.2.1", "a browser"), "POST", "/login", "", body, 422)
 			ev.Time, ev.ContentType = at, "application/json"
 			ev.SearchGuess("", []byte(body), false)
-			if goesOn, _ := d.GoesOn(&ev, 1); i > 0 && goesOn != (step > 0) {
-				t.Fatalf("password %d, step %d: %t", i, step, goesOn)
+			if is := d.Note(&ev, 1); i > 0 && is.GoesOn != (step > 0) || is.Second {
+				t.Fatalf("password %d, step %d: %+v", i, step, is)
 			}
 			at = at.Add(10 * time.Second)
 		}

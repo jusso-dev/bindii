@@ -6,6 +6,7 @@ import (
 	"math/rand/v2"
 	"slices"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -383,6 +384,16 @@ func forms(r *rand.Rand, addresses, each int, every time.Duration, wrong float64
 	return all
 }
 
+// event is the form as all with the same browser send it.
+func (f form) event() *scoring.Event {
+	x := ev(f.ip, f.at, "/api/orders", f.status)
+	x.Method, x.ContentType, x.Took = "POST", "application/json", 40*time.Millisecond
+	x.Client.CorrelationKey = "the browser of all"
+	x.SetText("/api/orders", "", []byte(f.body))
+	x.SearchGuess("", []byte(f.body), false)
+	return x
+}
+
 // heldForForms returns how many forms each address had sent when it was held.
 func heldForForms(t *testing.T, all []form) map[string]int {
 	t.Helper()
@@ -390,12 +401,7 @@ func heldForForms(t *testing.T, all []form) map[string]int {
 	e, n, out := bundled(t), map[string]int{}, map[string]int{}
 	for _, f := range all {
 		n[f.ip]++
-		x := ev(f.ip, f.at, "/api/orders", f.status)
-		x.Method, x.ContentType, x.Took = "POST", "application/json", 40*time.Millisecond
-		x.Client.CorrelationKey = "the browser of all"
-		x.SetText("/api/orders", "", []byte(f.body))
-		x.SearchGuess("", []byte(f.body), false)
-		for _, m := range run(e, x) {
+		for _, m := range run(e, f.event()) {
 			if m.Action == "log" {
 				continue
 			}
@@ -551,6 +557,30 @@ func TestFormsThatAreCheckedMeanwhile(t *testing.T) {
 		}
 		if n > c.most {
 			t.Errorf("%s: %d of %d addresses were held", name, n, 4*c.addresses)
+		}
+	}
+}
+
+// Fifteen homes begin the form within half a minute. Nobody has done enough to be
+// held, but there must be no match either, because all with the browser would have
+// to pass a challenge.
+func TestFormsThatManyBegin(t *testing.T) {
+	for seed := range uint64(8) {
+		r := rand.New(rand.NewPCG(seed, 13)) // #nosec G404 -- the same each time
+		var all []form
+		for a := range 15 {
+			for at := time.Duration(r.Int64N(int64(30 * time.Second))); at < 5*time.Minute; at += 5*time.Second + time.Duration(r.Int64N(int64(30*time.Second))) {
+				var more []form
+				more, at = drafts(r, fmt.Sprint("10.1.0.", 1+a), at, 1500*time.Millisecond, 4)
+				all = append(all, more...)
+			}
+		}
+		sort.SliceStable(all, func(i, j int) bool { return all[i].at < all[j].at })
+		e := bundled(t)
+		for _, f := range all {
+			if names := acted(run(e, f.event())); len(names) > 0 {
+				t.Fatalf("seed %d: %v after %s", seed, names, f.at)
+			}
 		}
 	}
 }
@@ -757,6 +787,7 @@ func TestMostlyAccepted(t *testing.T) {
 		"eight wrong passwords":           {[]ask{{"192.0.2.1", "/a", 200, 8}, {"192.0.2.1", "/login", 200, 8}}, false},
 		"eight answers of Bindii":         {[]ask{{"192.0.2.1", "/bindii", 200, 8}}, false},
 		"eight expired sessions":          {[]ask{{"192.0.2.1", "/a", 401, 8}}, false},
+		"a form checked meanwhile":        {[]ask{{"192.0.2.1", "/draft", 422, 20}, {"192.0.2.1", "/a", 200, 12}}, true},
 		"others with the browser":         {[]ask{{"192.0.2.2", "/a", 200, 30}}, true},
 		"others are refused":              {[]ask{{"192.0.2.2", "/a", 200, 8}, {"192.0.2.3", "/x", 403, 8}}, false},
 		"others, but refused once itself": {[]ask{{"192.0.2.2", "/a", 200, 30}, {"192.0.2.1", "/x", 403, 1}}, false},
@@ -767,6 +798,12 @@ func TestMostlyAccepted(t *testing.T) {
 		send := func(ip, path string, status int) bool {
 			x := ev(ip, at, path, status)
 			x.Client.CorrelationKey, x.IsAsset, x.ByBindii = "k", path == "/a.png", path == "/bindii"
+			if path == "/draft" {
+				body := []byte(`{"text":"` + strings.Repeat("x", 1+int(at/time.Second)) + `"}`)
+				x.Method, x.ContentType = "POST", "application/json"
+				x.SetText(path, "", body)
+				x.SearchGuess("", body, false)
+			}
 			if path == "/login" { // the form again
 				body := []byte(fmt.Sprintf("user=ann&password=guess%d", at))
 				x.Method, x.ContentType = "POST", "application/x-www-form-urlencoded"

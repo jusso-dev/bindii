@@ -318,7 +318,7 @@ bindii-bouncer-cloud aws-waf --key-file /etc/bindii/cloud.key --region ap-southe
 
 - **IAM permissions:** only `wafv2:GetIPSet` and `wafv2:UpdateIPSet` on the two sets.
 - **Dedicated sets:** `UpdateIPSet` replaces the whole address list, so each IP set must be dedicated to Bindii. Addresses added by hand are removed on the next sync. The 10,000-address limit is applied per set after splitting by address family.
-- **Credentials:** they come from `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and the optional `AWS_SESSION_TOKEN`. Requests are signed with Signature Version 4.
+- **Credentials:** they come from `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and the optional `AWS_SESSION_TOKEN`, as they were when the bouncer started. Restart it before temporary credentials expire, or give it a user of its own with the two permissions above. Requests are signed with Signature Version 4.
 - **Updates:** each update uses the lock token from `GetIPSet`. On `WAFOptimisticLockException` it re-reads and retries.
 - **Limits:** IP sets hold at most 10,000 addresses.
 - **CloudFront:** use `--scope CLOUDFRONT --region us-east-1`.

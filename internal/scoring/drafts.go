@@ -52,6 +52,8 @@ type draft struct {
 	// begun is whether one of the steps was new when the form began, and not only
 	// what goes on with it. An empty form before each try would make all of them free.
 	begun bool
+	// first is whether it is the first of a form, and one of those that are free.
+	first bool
 }
 
 type field struct {
@@ -150,13 +152,23 @@ func flatten(all []formValue, name string, doc any) []formValue {
 	return all
 }
 
-// GoesOn records a form that the application has refused, and reports whether the
-// address sends forms that somebody is still filling in: nearly each of them is one
-// that it has sent before, with more in it. If this one does, and has grown no
-// faster than that, it is typed.
-func (d *Drafts) GoesOn(ev *Event, endpoint uint64) (goesOn, typed bool) {
+// Draft is what a form that the application has refused looks like next to those
+// before it.
+type Draft struct {
+	// GoesOn is whether the address sends forms that somebody is still filling in:
+	// nearly each of them is one that it has sent before, with more in it.
+	GoesOn bool
+	// Typed is whether this one does, and has grown no faster than somebody types.
+	Typed bool
+	// Second is whether it goes on with the first of a form, which nobody could tell
+	// from something that is tried out.
+	Second bool
+}
+
+// Note records a form that the application has refused.
+func (d *Drafts) Note(ev *Event, endpoint uint64) (is Draft) {
 	if len(ev.draft) == 0 || ev.ByBindii || !ev.Client.IP.IsValid() || ev.tricks != 0 || ev.Encoding.Evasion() != 0 {
-		return false, false
+		return is
 	}
 	key := maphash.Comparable(d.seed, struct {
 		host     string
@@ -184,14 +196,14 @@ func (d *Drafts) GoesOn(ev *Event, endpoint uint64) (goesOn, typed bool) {
 		}
 	}
 	if len(at.names) > maxDraftFields {
-		return false, false
+		return is
 	}
 	// The same once more is no more of it.
 	slices.SortFunc(now.fields, func(a, b field) int { return cmp.Compare(a.name, b.name) })
 	if slices.ContainsFunc(at.drafts, func(before draft) bool {
 		return before.secret == now.secret && before.where == now.where && slices.Equal(before.fields, now.fields)
 	}) {
-		return false, false
+		return is
 	}
 	i := slices.IndexFunc(at.drafts, func(before draft) bool {
 		return before.secret == now.secret && before.where == now.where && !slices.ContainsFunc(before.fields, func(f field) bool {
@@ -223,20 +235,24 @@ func (d *Drafts) GoesOn(ev *Event, endpoint uint64) (goesOn, typed bool) {
 		*oldest = t
 		at.next++
 	}
+	now.first = free && i < 0
 	at.n = min(at.n+1, draftsOf)
 	at.goOn -= at.goOn / float32(at.n)
 	if i >= 0 {
 		at.goOn += 1 / float32(at.n)
 		now.steps += at.drafts[i].steps
 		now.since = at.drafts[i].since
-		typed = ev.Time.UnixNano()-now.since >= int64(now.steps-1)*int64(typing)
+		is.Second = at.drafts[i].first
+		is.Typed = ev.Time.UnixNano()-now.since >= int64(now.steps-1)*int64(typing)
 		at.drafts = slices.Delete(at.drafts, i, i+1)
 	} else if len(at.drafts) >= maxDrafts {
 		at.drafts = slices.Delete(at.drafts, 0, 1)
 	}
 	at.drafts = append(at.drafts, now)
-	goesOn = free && at.goOn >= mostGoOn
-	return goesOn, goesOn && typed
+	is.GoesOn = free && at.goOn >= mostGoOn
+	is.Typed = is.Typed && is.GoesOn
+	is.Second = is.Second && is.Typed
+	return is
 }
 
 func (d *Drafts) hash(s string) uint32 {

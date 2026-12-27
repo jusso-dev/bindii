@@ -185,7 +185,10 @@ const maxEndpoints = 16
 // seen records a request to the endpoint and compares it with those before
 // it. The first one that an endpoint gets differs from none. What Bindii
 // answered did not get there, and says nothing about how the client fares.
-func (e *sigEntry) seen(ev *scoring.Event, endpoint uint64, rejected bool) (h history) {
+//
+// A draft says nothing about how it fares either, and the first of that form does not
+// any more.
+func (e *sigEntry) seen(ev *scoring.Event, endpoint uint64, rejected bool, draft scoring.Draft) (h history) {
 	h.creates = e.made >= oftenCreates
 	if !ev.ByBindii {
 		if e.made *= 1 - madeWeight; ev.Created() {
@@ -219,12 +222,18 @@ func (e *sigEntry) seen(ev *scoring.Event, endpoint uint64, rejected bool) (h hi
 		i = maxEndpoints - 1
 	}
 	copy(e.last[1:i+1], e.last[:i])
-	n = min(n+1, longerOf)
-	share *= 1 - rejectedWeight
-	longer -= longer / float32(n)
-	if rejected {
-		share += rejectedWeight
-		longer += 1 / float32(n)
+	if draft.Second {
+		share = max(share-rejectedWeight, 0)
+		longer = max(longer-1/float32(max(n, 1)), 0)
+	}
+	if !draft.Typed {
+		n = min(n+1, longerOf)
+		share *= 1 - rejectedWeight
+		longer -= longer / float32(n)
+		if rejected {
+			share += rejectedWeight
+			longer += 1 / float32(n)
+		}
 	}
 	e.last[0] = endpointSig{endpoint: endpoint, payload: payload, rejected: share, longer: longer, n: n, served: h.served || accepted}
 	h.guess, h.sprayed, h.retried = guess, verdict == scoring.Sprayed, false
@@ -392,6 +401,7 @@ func (s *sigStore) history(ev *scoring.Event, e *Evt) map[string]history {
 	if !ev.ByBindii {
 		folder = s.folder(ev)
 	}
+	draft := s.drafts.Note(ev, endpoint)
 	known := false // whether the address has asked for enough itself
 	for _, k := range groupKinds {
 		v := groupField(k)(e)
@@ -412,12 +422,12 @@ func (s *sigStore) history(ev *scoring.Event, e *Evt) map[string]history {
 			s.m[key] = el
 		}
 		ent := el.Value.(*sigEntry)
-		h := ent.seen(ev, endpoint, e.Rejected)
-		if folder != 0 && ent.lookUp(folder, e.Rejected || h.guess) && ev.Status == http.StatusNotFound {
+		h := ent.seen(ev, endpoint, e.Rejected, draft)
+		if folder != 0 && !draft.Typed && ent.lookUp(folder, e.Rejected || h.guess) && ev.Status == http.StatusNotFound {
 			h.accepted = true
 		}
 		if (k == "evt.Client.IP" || k == "evt.Client.CorrelationKey") && !ev.ByBindii {
-			welcome, enough := ent.visit(ev, e.Rejected || h.guess, h.accepted && e.mild(h.guess))
+			welcome, enough := ent.visit(ev, e.Rejected || h.guess, draft.Typed || h.accepted && e.mild(h.guess))
 			if !known { // the address comes first
 				e.MostlyAccepted = welcome && enough
 			}
@@ -430,10 +440,10 @@ func (s *sigStore) history(ev *scoring.Event, e *Evt) map[string]history {
 		h.rejected = true // others with the same browser may do well, but not this one
 		out["evt.Client.CorrelationKey"] = h
 	}
-	if goesOn, typed := s.drafts.GoesOn(ev, endpoint); goesOn { // somebody fills in a form, and tries nothing out
+	if draft.GoesOn { // somebody fills in a form, and tries nothing out
 		for k, h := range out {
 			h.similar = h.similar || h.changed
-			h.changed = h.changed && !typed // however many are at it
+			h.changed = h.changed && !draft.Typed // however many are at it
 			out[k] = h
 		}
 	}
