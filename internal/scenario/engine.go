@@ -285,6 +285,7 @@ type source struct {
 	excess    int          // of n, what came together beyond the weight of one event
 	doubt     int          // of n, errors that may be the fault of the application (see Evt.maybeBroken)
 	both      int          // of n, what is in excess and in doubt
+	crowd     int          // of n, what came where most others with the fingerprint get on well, but for excess
 	level     int          // what a leaky bucket for this host alone would hold
 	at, fired int64        // when the last of them was, and when it was last in a match
 }
@@ -317,17 +318,23 @@ func (s *Scenario) needs() int {
 // counted. All that comes at once adds no more than one event does, or a
 // visitor would have a part in what others do by loading a page whose session
 // has expired. In an outage, errors of an application that has served the host
-// before add nothing. Whoever passes the threshold alone has a part in any case.
+// before add nothing. Nor does what came where most others with the fingerprint
+// get on well: they are visitors with the same browser, of whom one or another
+// mistypes a password. Whoever passes the threshold alone has a part in any case.
 func (x source) part(s *Scenario, outage bool) bool {
-	alone := x.n >= s.needs()*weightFull
+	n := x.n
+	if s.spread != nil {
+		n -= x.crowd // it takes many addresses, so what one does in a crowd is none of it
+	}
+	alone := n >= s.needs()*weightFull
 	if s.Type == TypeLeaky {
 		alone = x.level > s.Capacity*weightFull
 	}
-	own := x.n - x.excess
+	own := x.n - x.excess - x.crowd
 	if outage {
 		own -= x.doubt - x.both
 	}
-	return own >= s.minPart()*weightFull || alone
+	return own >= s.minPart()*weightFull && !x.passerBy() || alone
 }
 
 // maxSources bounds the hosts remembered for a group. It is more than a
@@ -370,7 +377,7 @@ func (g *group) took(s *Scenario, e *Evt, a netip.Addr, now time.Time, weight in
 	if i := g.source(x.net); i >= 0 {
 		if y := g.from[i]; x.at-y.at <= int64(s.horizon()) {
 			x.n += y.n
-			x.excess, x.doubt, x.both = y.excess, y.doubt, y.both
+			x.excess, x.doubt, x.both, x.crowd = y.excess, y.doubt, y.both, y.crowd
 			if s.Leak > 0 {
 				x.level += max(0, y.level-int(max(0, x.at-y.at)*weightFull/int64(s.Leak)))
 			}
@@ -392,6 +399,9 @@ func (g *group) took(s *Scenario, e *Evt, a netip.Addr, now time.Time, weight in
 	if e.maybeBroken() {
 		x.doubt += weight
 	}
+	if e.crowd && x.burst <= weightFull {
+		x.crowd += weight
+	}
 	if e.Outage {
 		g.outage = now
 	}
@@ -404,12 +414,29 @@ func (g *group) inOutage(s *Scenario, now time.Time) bool {
 	return !g.outage.IsZero() && now.Sub(g.outage) <= s.horizon()
 }
 
-// blameless reports whether all that counted may be the fault of the
-// application, which many visitors run into who happen to have the same browser.
+// blameless reports whether all that counted may be the fault of the application,
+// or whether it is that of visitors who have the same browser by chance: without
+// what happens to them, little is left.
 func (g *group) blameless(s *Scenario, now time.Time) bool {
-	since := now.Add(-s.horizon()).UnixNano()
-	return g.inOutage(s, now) && !slices.ContainsFunc(g.from, func(x source) bool { return x.at >= since && x.doubt < x.n })
+	since, outage := now.Add(-s.horizon()).UnixNano(), g.inOutage(s, now)
+	hosts, doubtful, crowd, rest := 0, 0, 0, 0
+	for _, x := range g.from {
+		if x.at < since {
+			continue
+		}
+		hosts++
+		if outage && x.doubt >= x.n {
+			doubtful++
+		}
+		crowd += x.crowd
+		rest += x.n - x.excess - x.crowd
+	}
+	return hosts > 0 && doubtful == hosts || crowd > 0 && rest < max(crowd, s.needs()*weightFull)
 }
+
+// passerBy reports whether most of what the host has added came where others with
+// the fingerprint get on well.
+func (x source) passerBy() bool { return x.crowd > 0 && 2*x.crowd >= x.n-x.excess }
 
 // weightWithin adds a weight, which a repetition has none of, because it is no
 // reaction to anything, and
@@ -476,7 +503,7 @@ func (g *group) goesOn(s *Scenario, a netip.Addr, now time.Time) bool {
 		g.from[i].fired <= now.Add(-time.Duration(s.ReentryGuard)).UnixNano()
 }
 
-// sources returns the addresses that had a part within the horizon, those
+// sources returns the addresses that had any part within the horizon, those
 // among them that had more than next to none, and whether one of the latter
 // has not been in a match within the guard.
 func (g *group) sources(s *Scenario, now time.Time) (took, from []netip.Addr, unguarded bool) {
@@ -486,8 +513,11 @@ func (g *group) sources(s *Scenario, now time.Time) (took, from []netip.Addr, un
 		if x.at < since && s.Type != TypeTrigger {
 			continue
 		}
-		took = append(took, x.addr)
-		if x.part(s, outage) {
+		part := x.part(s, outage)
+		if part || !x.passerBy() {
+			took = append(took, x.addr)
+		}
+		if part {
 			from = append(from, x.addr)
 			unguarded = unguarded || x.fired <= guard
 		}
@@ -862,7 +892,7 @@ func (st *scenState) fire(s *Scenario, g *group, ev *scoring.Event, groupVal str
 	var took, from []netip.Addr
 	fresh := false // an address took part that the last decision was not for
 	if s.Others() != "" {
-		if took, from, fresh = g.sources(s, now); len(from) == 0 && len(took) > 0 && g.blameless(s, now) {
+		if took, from, fresh = g.sources(s, now); len(from) == 0 && g.blameless(s, now) {
 			return Match{}, false
 		}
 	}

@@ -12,6 +12,7 @@ package actors
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -118,7 +119,7 @@ type Actor struct {
 	rng        *rand.Rand
 	seq        *atomic.Int64
 	cookies    map[string]string
-	users      int    // shared NAT: users behind the address
+	users      int    // shared NAT and offices: users behind the address
 	lastBody   string // body of the last response (canary replayer)
 	clientMu   sync.Mutex
 	client     *http.Client
@@ -296,22 +297,25 @@ type Spec struct {
 	Type      string `yaml:"type"`
 	Count     int    `yaml:"count"`
 	IPsEach   int    `yaml:"ips_each"`   // proxy rotators
-	UsersEach int    `yaml:"users_each"` // shared NAT
+	UsersEach int    `yaml:"users_each"` // shared NAT, offices
 }
 
 // Types lists every actor type with its label.
 var Types = map[string]Label{
 	"browser": Benign, "mobile_api": Benign, "partner_api": Benign, "replay": Benign, "service": Benign, "crawler": Benign, "shared_nat": Benign, "scanner": Benign,
 	"phone_visitor": Benign, "dashboard": Benign, "file_sync": Benign, "broken_page": Benign,
+	"forgetful_user": Benign, "office_sign_in": Benign,
 	"probe_mutate_retry": Adversarial, "encoding_rotation": Adversarial, "enumerator": Adversarial,
 	"schema_fuzzer": Adversarial, "machine_cadence": Adversarial, "proxy_rotator": Adversarial,
 	"decoy_seeker": Adversarial, "canary_replayer": Adversarial, "slow_low": Adversarial, "adaptive": Adversarial,
+	"ipv6_hopper": Adversarial, "credential_guesser": Adversarial, "password_batcher": Adversarial,
 }
 
 // Address plan (documentation and benchmarking ranges, never routed):
 // benign clients come from 198.18.0.0/15, adversarial ones from
 // 198.19.0.0/16 high half, crawlers from 66.249.64.0/19 (resolved by the
-// harness's fake DNS), service clients from 10.0.0.0/8 (allowlisted).
+// harness's fake DNS), service clients from 10.0.0.0/8 (allowlisted), and
+// each IPv6 client has a /64 of 2001:db8::/32.
 type addrAlloc struct {
 	next map[string]uint32
 }
@@ -323,6 +327,18 @@ func (al *addrAlloc) take(pool string) netip.Addr {
 	v := uint32(base[0])<<24 | uint32(base[1])<<16 | uint32(base[2])<<8 | uint32(base[3])
 	v += n
 	return netip.AddrFrom4([4]byte{byte(v >> 24), byte(v >> 16), byte(v >> 8), byte(v)})
+}
+
+// takeNet returns n addresses of a /64 that nobody else has.
+func (al *addrAlloc) takeNet(r *rand.Rand, n int) (out []netip.Addr) {
+	al.next["ipv6"]++
+	net := al.next["ipv6"]
+	b := [16]byte{0x20, 0x01, 0x0d, 0xb8, 0, 0, byte(net >> 8), byte(net)}
+	for range n {
+		binary.BigEndian.PutUint64(b[8:], r.Uint64())
+		out = append(out, netip.AddrFrom16(b))
+	}
+	return out
 }
 
 // Population returns warm-up requests that model the wider population of
@@ -446,11 +462,14 @@ func Build(specs []Spec, seed uint64) ([]*Actor, error) {
 			case "partner_api":
 				n = max(s.IPsEach, 3)
 			}
+			if s.Type == "ipv6_hopper" {
+				n, a.IPs = 0, al.takeNet(a.rng, 300)
+			}
 			for j := 0; j < n; j++ {
 				a.IPs = append(a.IPs, al.take(pool))
 			}
 			a.UA, a.AcceptLang = fingerprint(s.Type, a.rng)
-			if s.Type == "shared_nat" {
+			if s.Type == "shared_nat" || s.Type == "office_sign_in" {
 				a.users = max(s.UsersEach, 1)
 			}
 			out = append(out, a)
@@ -470,7 +489,7 @@ var browsers = []string{
 
 func fingerprint(kind string, r *rand.Rand) (ua, lang string) {
 	switch kind {
-	case "browser", "shared_nat", "replay":
+	case "browser", "shared_nat", "replay", "forgetful_user":
 		return browsers[r.IntN(len(browsers))], []string{"en-AU,en;q=0.9", "en-US,en;q=0.9", "en-GB,en;q=0.8"}[r.IntN(3)]
 	case "mobile_api":
 		return "ExampleShop/4.2.1 (iOS 18.1; iPhone15,2)", "en-AU"
@@ -483,6 +502,8 @@ func fingerprint(kind string, r *rand.Rand) (ua, lang string) {
 	case "dashboard":
 		// The managed browser of one company.
 		return "Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36", "en-AU"
+	case "office_sign_in":
+		return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36 Edg/128.0.0.0", "en-AU"
 	case "service":
 		return "inventory-sync/2.3 (internal)", ""
 	case "partner_api":

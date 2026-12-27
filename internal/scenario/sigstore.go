@@ -22,6 +22,7 @@ type sigStore struct {
 	m       map[string]*list.Element
 	lru     *list.List
 	seed    maphash.Seed
+	crowds  *scoring.Crowds
 }
 
 type sigEntry struct {
@@ -282,7 +283,7 @@ func newSigStore(max int) *sigStore {
 	if max <= 0 {
 		max = 40000
 	}
-	return &sigStore{max: max, m: map[string]*list.Element{}, lru: list.New(), seed: maphash.MakeSeed(), failing: map[string]*failing{}}
+	return &sigStore{max: max, m: map[string]*list.Element{}, lru: list.New(), seed: maphash.MakeSeed(), failing: map[string]*failing{}, crowds: scoring.NewCrowds()}
 }
 
 // groupKinds lists the groupby fields that history is kept for.
@@ -298,7 +299,8 @@ func groupKind(field string) string {
 // history compares the event, per groupby field, with what the same group sent
 // to the same endpoint before, and records it. Requests to different
 // endpoints always differ, so they are not compared: a page that loads its
-// data from ten of them has not changed anything.
+// data from ten of them has not changed anything. It notes as well whether the
+// fingerprint is that of a crowd.
 func (s *sigStore) history(ev *scoring.Event, e *Evt) map[string]history {
 	s.noteFailing(ev)
 	out := make(map[string]history, len(groupKinds))
@@ -323,6 +325,7 @@ func (s *sigStore) history(ev *scoring.Event, e *Evt) map[string]history {
 		out[k] = ent.seen(ev, endpoint, e.Rejected)
 		s.m[key] = s.lru.PushFront(ent)
 	}
+	e.crowd = s.crowds.Note(ev, endpoint, e.Rejected || out["evt.Client.IP"].guess)
 	return out
 }
 

@@ -53,7 +53,8 @@ type Client struct {
 // Evt is the event exposed to expressions as `evt`. Only these fields are
 // reachable; unknown fields fail compilation.
 type Evt struct {
-	host string // Client.IP, or its /64: see scoring.Event.HostName
+	host  string // Client.IP, or its /64: see scoring.Event.HostName
+	crowd bool   // most others with the fingerprint get on well at the endpoint
 
 	Time           int64 // unix seconds
 	TimeMs         int64 // unix milliseconds

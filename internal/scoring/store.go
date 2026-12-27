@@ -282,7 +282,7 @@ type Window struct {
 	sigs      distinctWindow
 	queryKeys distinctWindow
 	ips       distinctWindow
-	badIPs    distinctWindow // those with a rejected request or a decoy hit; keys that several clients can have only
+	badIPs    distinctWindow // those with a rejected request, but where a crowd gets on well (see Crowds), or a decoy hit; keys that several clients can have only
 	sessions  distinctWindow // established sessions only (see Event.SessionEstablished)
 	allSess   distinctWindow // every session key, for the churn guard
 	uas       distinctWindow
@@ -394,8 +394,9 @@ func (w *Window) bucket(b []Bucket, slot int64) *Bucket {
 }
 
 // observe folds an event into the window. methodCode and ctHash are small
-// hashes used for switching detection.
-func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, several bool) {
+// hashes used for switching detection. several says that more than one client can
+// have the key, and crowds is there for a fingerprint.
+func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, several bool, crowds *Crowds) {
 	w.decay(now)
 	if w.FirstSeen == 0 {
 		w.FirstSeen = now
@@ -468,11 +469,12 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, several bool) 
 	for _, k := range ev.QueryKeys {
 		w.queryKeys.add(maphash.String(seed, k), gen)
 	}
+	crowd := crowds != nil && crowds.Note(ev, ph, rejected)
 	if ev.Client.IP.IsValid() {
 		b := identity.HostNet(ev.Client.IP).Addr().As16() // an IPv6 host has a /64
 		h := maphash.Bytes(seed, b[:])
 		w.ips.add(h, gen)
-		if several && (rejected || ev.Decoy && !ev.Client.Picture) {
+		if several && (rejected && !crowd || ev.Decoy && !ev.Client.Picture) {
 			w.badIPs.add(h, gen)
 		}
 	}
@@ -721,6 +723,7 @@ type StoreStats struct {
 
 // MemStore is the sharded, bounded, LRU state store.
 type MemStore struct {
+	crowds       *Crowds
 	maxSessPerIP int
 	shards       []*shard
 	perShard     int
@@ -770,7 +773,7 @@ func NewStore(o StoreOptions) *MemStore {
 	if o.MaxSessionsPerIP <= 0 {
 		o.MaxSessionsPerIP = 64
 	}
-	s := &MemStore{maxSessPerIP: o.MaxSessionsPerIP, perShard: limit / o.Shards, idle: o.IdleTTL, seed: maphash.MakeSeed(), now: time.Now}
+	s := &MemStore{maxSessPerIP: o.MaxSessionsPerIP, perShard: limit / o.Shards, idle: o.IdleTTL, seed: maphash.MakeSeed(), now: time.Now, crowds: NewCrowds()}
 	for i := 0; i < o.Shards; i++ {
 		s.shards = append(s.shards, &shard{m: map[Key]*list.Element{}, lru: list.New()})
 	}
@@ -814,7 +817,11 @@ func (s *MemStore) Observe(ev *Event, keys []Key) {
 			sh.m[k] = el
 		}
 		w := &el.Value.(*entry).w
-		w.observe(ev, now, s.seed, k.Kind != KeyIP && k.Kind != KeySession)
+		var crowds *Crowds
+		if k.Kind == KeyCorrelation {
+			crowds = s.crowds
+		}
+		w.observe(ev, now, s.seed, k.Kind != KeyIP && k.Kind != KeySession, crowds)
 		if k.Kind == KeyIP {
 			ipSessions = w.allSess.count(w.allSess.gen) // this event's session is in it, if it has one
 		}

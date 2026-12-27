@@ -5,8 +5,11 @@
   "benign_request_fp_rate": 0,
   "types": {
     "adaptive": 3,
+    "credential_guesser": 2,
     "decoy_seeker": 2,
     "enumerator": 2,
+    "ipv6_hopper": 2,
+    "password_batcher": 2,
     "probe_mutate_retry": 3,
     "proxy_rotator": 2,
     "schema_fuzzer": 2
@@ -17,7 +20,9 @@
     "crawler": 2,
     "dashboard": 3,
     "file_sync": 2,
+    "forgetful_user": 6,
     "mobile_api": 8,
+    "office_sign_in": 8,
     "partner_api": 2,
     "phone_visitor": 20,
     "replay": 4,
@@ -25,10 +30,10 @@
     "shared_nat": 2
   },
   "thresholds": {
-    "min_recall": 0.92,
+    "min_recall": 0.94,
     "max_false_positive_rate": 0,
     "max_benign_request_fp_rate": 0,
-    "max_recall_drop": 0.08,
+    "max_recall_drop": 0.06,
     "max_fp_rise": 0,
     "max_type_loss": 1,
     "min_canary_replay_rate": 0,

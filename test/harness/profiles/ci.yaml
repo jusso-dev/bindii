@@ -56,3 +56,14 @@ actors:
     count: 2
   - type: broken_page
     count: 8
+  - type: forgetful_user
+    count: 6
+  - type: office_sign_in
+    count: 8
+    users_each: 12
+  - type: ipv6_hopper
+    count: 2
+  - type: credential_guesser
+    count: 2
+  - type: password_batcher
+    count: 2

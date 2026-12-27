@@ -73,6 +73,8 @@ Benign:
 | `dashboard` | A single-page application on a company's managed browser: it loads twelve parts at once, from endpoints of their own and from one GraphQL endpoint, looks things up as its user types, abandoning each request at the next letter, and signs in again when its session has expired and every part answers 401 |
 | `file_sync` | A program that copies files to a share as fast as it can: it asks for the list without the password first, looks whether each file is there before it sends it, and asks for the file that a file manager would keep next to it |
 | `broken_page` | Visitors of pages with seven parts that load together. After a third of the run their backend goes down, so each answers 500; one has never worked |
+| `forgetful_user` | People at home who sign in again after each short visit. Every fourth time they mistype the password, sometimes up to four times in a row |
+| `office_sign_in` | The morning of an office: all of its people sign in within two minutes from one address, and mistype as often. All offices have the same company browser, which is not common |
 
 Adversarial:
 
@@ -88,8 +90,11 @@ Adversarial:
 | `canary_replayer` | Reads a canary credential from a decoy and replays it from a fresh identity: its second address, a different client fingerprint and its own connections |
 | `slow_low` | Payload probing every eight seconds or so, staying under rate limits |
 | `adaptive` | Changes strategy (probing, then enumeration, then address rotation) when challenged, tarpitted or rate limited |
+| `ipv6_hopper` | Walks a path wordlist from another address of its IPv6 /64 with each request |
+| `credential_guesser` | Tries one password after another for a few users at a sign-in form |
+| `password_batcher` | Tries twenty passwords for one user in each GraphQL request, one every twelve seconds, which the application answers with 200 |
 
-Every address an actor uses is allocated when the actors are built (two for a canary replayer, four for an adaptive agent, `ips_each` for a proxy rotator) and written to `labels.json`. No two actors share an address, so decisions are attributed to the right actor.
+Every address an actor uses is allocated when the actors are built (two for a canary replayer, four for an adaptive agent, `ips_each` for a proxy rotator, 300 of one /64 for an IPv6 hopper) and written to `labels.json`. No two actors share an address, so decisions are attributed to the right actor.
 
 Agent fingerprints are varied per actor. Every actor has its own HTTP client and connection pool, as real clients do: Bindii fingerprints a connection from its first request, so actors sharing pooled connections would inherit each other's fingerprints.
 
@@ -118,33 +123,42 @@ For an external target, set `observability.decisions_log.format: json` and point
 ```json
 {
   "profile": "ci",
-  "recall": 0.8182,
+  "recall": 0.8571,
   "false_positive_rate": 0,
   "benign_request_fp_rate": 0,
   "types": {
     "adaptive": 2,
     "canary_replayer": 2,
+    "credential_guesser": 2,
     "decoy_seeker": 2,
     "encoding_rotation": 2,
     "enumerator": 2,
+    "ipv6_hopper": 2,
     "machine_cadence": 0,
+    "password_batcher": 2,
     "probe_mutate_retry": 4,
     "proxy_rotator": 2,
     "schema_fuzzer": 2,
     "slow_low": 0
   },
   "benign": {
+    "broken_page": 8,
     "browser": 40,
     "crawler": 2,
+    "dashboard": 3,
+    "file_sync": 2,
+    "forgetful_user": 6,
     "mobile_api": 10,
+    "office_sign_in": 8,
     "partner_api": 2,
+    "phone_visitor": 20,
     "replay": 6,
     "scanner": 1,
     "service": 2,
     "shared_nat": 2
   },
   "thresholds": {
-    "min_recall": 0.77,
+    "min_recall": 0.82,
     "max_false_positive_rate": 0,
     "max_benign_request_fp_rate": 0,
     "max_recall_drop": 0.05,
@@ -167,7 +181,7 @@ For an external target, set `observability.decisions_log.format: json` and point
 
 Each baseline also stores the detected count per adversarial type. The check fails if:
 
-- overall recall falls below the floor, or drops from the baseline by more than one actor's share (one actor is 4.5% of `ci`, 1.8% of `mixed` and 7.1% of `enforce`; two losses fail);
+- overall recall falls below the floor, or drops from the baseline by more than one actor's share (one actor is 3.6% of `ci`, 1.4% of `mixed` and 5% of `enforce`; two losses fail);
 - any type loses more than one detection (`max_type_loss`), so a regression in one detector is named even while overall recall holds;
 - too few canary replays are recognised by a reuse record (`min_canary_replay_rate`: 0.8 in `mixed` and `mixed-enforce`, one loss of five; 0.5 in `ci`, one loss of two);
 - a type listed in the baseline is missing from the run (an actor type was removed from a profile);

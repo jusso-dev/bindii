@@ -28,6 +28,8 @@ var runners = map[string]func(ctx context.Context, a *Actor, env *Env){
 	"dashboard":          runDashboard,
 	"file_sync":          runFileSync,
 	"broken_page":        runBrokenPage,
+	"forgetful_user":     runForgetfulUser,
+	"office_sign_in":     runOfficeSignIn,
 	"probe_mutate_retry": runProbeMutateRetry,
 	"encoding_rotation":  runEncodingRotation,
 	"enumerator":         runEnumerator,
@@ -38,6 +40,9 @@ var runners = map[string]func(ctx context.Context, a *Actor, env *Env){
 	"canary_replayer":    runCanaryReplayer,
 	"slow_low":           runSlowLow,
 	"adaptive":           runAdaptive,
+	"ipv6_hopper":        runIPv6Hopper,
+	"credential_guesser": runCredentialGuesser,
+	"password_batcher":   runPasswordBatcher,
 }
 
 // jittered returns base +/- spread, drawn from the actor's own rng.
@@ -324,6 +329,70 @@ func runBrokenPage(ctx context.Context, a *Actor, env *Env) {
 	}
 }
 
+// signIn has someone sign in who gets the password wrong a few times, each time
+// in another way, and says whether there is time left.
+func (a *Actor) signIn(ctx context.Context, env *Env, user string, wrong int) bool {
+	a.loadPage(ctx, env, 0, "/login")
+	tries := []string{"Correct-horse", "correct-hores", "correcthorse", "correct-horse1", "correct horse", "battery-staple"}
+	for i := range wrong {
+		if !pause(ctx, env, a.jittered(7*time.Second, 3*time.Second)) {
+			return false
+		}
+		a.do(ctx, env, a.ip(0), "POST", "/login", "application/x-www-form-urlencoded", url.Values{"username": {user}, "password": {tries[i%len(tries)]}}.Encode(), nil)
+	}
+	if !pause(ctx, env, a.jittered(7*time.Second, 3*time.Second)) {
+		return false
+	}
+	a.do(ctx, env, a.ip(0), "POST", "/login", "application/x-www-form-urlencoded", url.Values{"username": {user}, "password": {"correct-horse"}}.Encode(), nil)
+	return ctx.Err() == nil
+}
+
+// mistakes is how often somebody gets the password wrong before it is right.
+// Most people do not, and few do more than once.
+func (a *Actor) mistakes() int {
+	return []int{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 2, 4}[a.rng.IntN(20)]
+}
+
+// runForgetfulUser has to sign in again after each short visit.
+func runForgetfulUser(ctx context.Context, a *Actor, env *Env) {
+	for ctx.Err() == nil {
+		delete(a.cookies, "session")
+		if !a.signIn(ctx, env, "sam-"+a.ID, a.mistakes()) {
+			return
+		}
+		a.do(ctx, env, a.ip(0), "GET", "/api/me", "", "", nil)
+		a.loadPage(ctx, env, 0, "/products")
+		if !pause(ctx, env, a.jittered(40*time.Second, 20*time.Second)) {
+			return
+		}
+	}
+}
+
+// runOfficeSignIn is the morning of an office: all of its people sign in within
+// two minutes, from one address and with the same browser, and many mistype.
+func runOfficeSignIn(ctx context.Context, a *Actor, env *Env) {
+	var wg sync.WaitGroup
+	for u := range a.users {
+		user := &Actor{ID: a.ID, Type: a.Type, Label: a.Label, IPs: a.IPs, UA: a.UA, AcceptLang: a.AcceptLang,
+			rng: newRand(a.rng.Uint64()), seq: a.seqPtr()}
+		wg.Go(func() {
+			defer user.CloseIdle() // see runSharedNAT
+			// The first one is there when the others come.
+			if u > 0 && !pause(ctx, env, user.jittered(60*time.Second, 60*time.Second)) || !user.signIn(ctx, env, fmt.Sprintf("user%d", u+1), user.mistakes()) {
+				return
+			}
+			for ctx.Err() == nil {
+				user.do(ctx, env, user.ip(0), "GET", "/api/dash/"+parts[user.rng.IntN(len(parts))], "", "", nil)
+				user.loadPage(ctx, env, 0, pages[user.rng.IntN(len(pages))])
+				if !pause(ctx, env, user.jittered(30*time.Second, 15*time.Second)) {
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+}
+
 // --- adversarial ---
 
 // mutations are benign malformed payloads that trip validation: wrong
@@ -517,6 +586,50 @@ func runAdaptive(ctx context.Context, a *Actor, env *Env) {
 			ipIdx = (ipIdx + 1) % len(a.IPs)
 		}
 		if !pause(ctx, env, a.jittered(900*time.Millisecond, 300*time.Millisecond)) {
+			return
+		}
+	}
+}
+
+// runIPv6Hopper looks for content like runEnumerator, but sends each request from
+// another address of its /64. No address has more than a few.
+func runIPv6Hopper(ctx context.Context, a *Actor, env *Env) {
+	for i := 0; ctx.Err() == nil; i++ {
+		p := []string{"/", "/api/", "/v1/"}[i%3] + wordlist[i%len(wordlist)]
+		a.do(ctx, env, a.ip(i), "GET", p, "", "", nil)
+		if !pause(ctx, env, a.jittered(400*time.Millisecond, 150*time.Millisecond)) {
+			return
+		}
+	}
+}
+
+// guess is a password as people choose them, another one each time.
+func guess(i int) string {
+	return fmt.Sprintf("%s-%s%d", wordlist[i%len(wordlist)], parts[i/len(wordlist)%len(parts)], i%7)
+}
+
+// runCredentialGuesser tries passwords for a few users where people sign in.
+func runCredentialGuesser(ctx context.Context, a *Actor, env *Env) {
+	users := []string{"admin", "root", "sam", "office"}
+	for i := 0; ctx.Err() == nil; i++ {
+		form := url.Values{"username": {users[i%len(users)]}, "password": {guess(i)}}
+		a.do(ctx, env, a.ip(0), "POST", "/login", "application/x-www-form-urlencoded", form.Encode(), nil)
+		if !pause(ctx, env, a.jittered(900*time.Millisecond, 400*time.Millisecond)) {
+			return
+		}
+	}
+}
+
+// runPasswordBatcher tries twenty passwords in each request, as GraphQL allows,
+// and seldom sends one. The answer is no error.
+func runPasswordBatcher(ctx context.Context, a *Actor, env *Env) {
+	for i := 0; ctx.Err() == nil; i++ {
+		var q strings.Builder
+		for n := range 20 {
+			fmt.Fprintf(&q, `t%d: signIn(user: \"admin\", password: \"%s\") { token } `, n, guess(i*20+n))
+		}
+		a.do(ctx, env, a.ip(0), "POST", "/graphql", "application/json", `{"query": "mutation { `+q.String()+`}"}`, nil)
+		if !pause(ctx, env, a.jittered(12*time.Second, 3*time.Second)) {
 			return
 		}
 	}

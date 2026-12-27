@@ -72,7 +72,7 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("POST /api/search", a.search)
 	mux.HandleFunc("GET /api/me", a.me)
 	mux.HandleFunc("GET /api/dash/{part}", a.me)
-	mux.HandleFunc("POST /graphql", a.me)
+	mux.HandleFunc("POST /graphql", a.graphql)
 	mux.HandleFunc("GET /api/suggest", a.suggest)
 	mux.HandleFunc("GET /files/{name...}", a.files)
 	mux.HandleFunc("PUT /files/{name...}", a.files)
@@ -196,6 +196,17 @@ func (a *App) me(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "sign in required"})
+}
+
+// graphql is for those who have signed in, but signing in is part of it as well.
+// As usual there, a wrong password is no error of HTTP.
+func (a *App) graphql(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(io.LimitReader(r.Body, 64<<10))
+	if strings.Contains(string(body), "signIn(") {
+		writeJSON(w, http.StatusOK, map[string]any{"data": nil, "errors": []map[string]string{{"message": "wrong user name or password"}}})
+		return
+	}
+	a.me(w, r)
 }
 
 // suggest takes a while to answer, so that someone who types on has gone by

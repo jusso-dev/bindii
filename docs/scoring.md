@@ -84,7 +84,7 @@ Session windows are not created for an IP that already carries 64 distinct sessi
 
 ### Fingerprints that visitors have too
 
-A correlation key is an actor key: what one address does with it counts for the next, which is how a client that rotates its address is caught. A visitor may have the same fingerprint, though. An address that has had nothing rejected and has hit no decoy in the last minute stays below the tarpit threshold, whatever its correlation key, network and TLS stack add (reason `shared_fingerprint_safeguard`), so it can be challenged at most. What it does by itself is not limited. If at least two addresses with the key have done nothing wrong, and more than those that have, the key counts as an aggregate key, and `cross_ip` is disabled for it.
+A correlation key is an actor key: what one address does with it counts for the next, which is how a client that rotates its address is caught. A visitor may have the same fingerprint, though. An address that has had nothing rejected and has hit no decoy in the last minute stays below the tarpit threshold, whatever its correlation key, network and TLS stack add (reason `shared_fingerprint_safeguard`), so it can be challenged at most. What it does by itself is not limited. If at least two addresses with the key have done nothing wrong, and more than those that have, the key counts as an aggregate key, and `cross_ip` is disabled for it. What is refused where most others with the key get on well, such as a mistyped password, is nothing wrong for that ([scenarios.md](scenarios.md#decisions-on-a-fingerprint)): in the morning, somebody in every office with the same company browser gets it wrong.
 
 ### Common fingerprints
 
