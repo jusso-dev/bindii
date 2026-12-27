@@ -118,15 +118,18 @@ func TestSilentClientOfAStream(t *testing.T) {
 	front.EnableHTTP2 = true
 	front.StartTLS()
 	defer front.Close()
-	pr, pw := io.Pipe()
-	resp, err := front.Client().Post(front.URL, "application/grpc", pr)
-	for range 3 { // a busy machine may not get through the handshake within the limit
-		if err != nil {
-			resp, err = front.Client().Post(front.URL, "application/grpc", pr)
+	var pw *io.PipeWriter
+	var resp *http.Response
+	for try := 1; ; try++ { // a busy machine may not get through the handshake within the limit
+		var pr *io.PipeReader
+		var err error
+		pr, pw = io.Pipe() // the client closes it if it fails
+		if resp, err = front.Client().Post(front.URL, "application/grpc", pr); err == nil {
+			break
 		}
-	}
-	if err != nil {
-		t.Fatal(err)
+		if try == 5 {
+			t.Fatal(err)
+		}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	for i := range 3 {
