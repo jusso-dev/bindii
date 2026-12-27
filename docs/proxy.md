@@ -149,10 +149,17 @@ if err != nil {
 defer b.Close(context.Background())
 
 mux := http.NewServeMux()
-srv := &http.Server{Addr: ":8080", Handler: b.Handler(mux)}
+srv := &http.Server{
+    Addr:              ":8080",
+    Handler:           b.Handler(mux),
+    ReadHeaderTimeout: 5 * time.Second, // or a client can hold a connection for ever
+    IdleTimeout:       2 * time.Minute,
+}
 srv.RegisterOnShutdown(b.Drain) // or Shutdown waits for tarpitted clients
 srv.ListenAndServe()
 ```
+
+The server and its connections are the application's, so what the standalone proxy does for them is up to it: Go sets no timeouts by itself, and nothing limits the number of connections (`server.max_connections`) or ends responses that nobody reads. A `WriteTimeout` ends those, but event streams, long downloads and Bindii's tarpit as well. Put the standalone proxy or another one in front if the application is on the internet.
 
 `Handler` has the shape `func(http.Handler) http.Handler`, so it works with Chi (`r.Use(b.Handler)`) directly. The wrapped `http.ResponseWriter` keeps `http.Flusher`, `http.Hijacker` and `io.ReaderFrom`, and supports `http.ResponseController`.
 

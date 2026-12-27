@@ -4,7 +4,9 @@
 //	b, err := middleware.New(middleware.Options{ConfigPath: "/etc/bindii/bindii.yaml"})
 //	if err != nil { ... }
 //	defer b.Close(context.Background())
-//	http.ListenAndServe(":8080", b.Handler(appHandler))
+//	srv := &http.Server{Addr: ":8080", Handler: b.Handler(appHandler),
+//		ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 2 * time.Minute}
+//	srv.ListenAndServe()
 //
 // Handler has the standard func(http.Handler) http.Handler shape, so it
 // works with Chi and any other net/http router directly. Gin and Echo
@@ -29,10 +31,10 @@ import (
 	"github.com/jusso-dev/bindii/internal/proxy"
 )
 
-// Config is the Bindii configuration. In embedded mode the listener,
-// upstream, proxy route and TLS settings are ignored; everything else
-// (mode, inspection, identity, scoring, scenarios, deception, tarpit and
-// responses) applies.
+// Config is the Bindii configuration. In embedded mode the settings of the
+// listener and its connections, the upstream, proxy routes, TLS and logging
+// (see Options.Logger) are ignored; everything else (mode, inspection,
+// identity, scoring, scenarios, deception, tarpit and responses) applies.
 type Config = config.Config
 
 // DefaultConfig returns the built-in defaults, for callers that build the
