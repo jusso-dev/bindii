@@ -110,12 +110,12 @@ func (ev *Event) searchAttempt(rawQuery string, body []byte, cut bool) {
 				case secret || r.kind == fieldUser && name != "":
 				case r.kind == fieldMaybeUser && name != "":
 					_, _ = maybe.WriteString(name + "\x00" + w.text + "\x00")
-				case name != "" && (name == token || madeUp(w.text)): // new for each page, or for each browser
-					if name != token {
-						token = name
-						_, _ = like.WriteString(name + "\x00")
-					}
+				case name != "" && name == token && w.before == "/": // more of the same value
+				case name != "" && madeUp(w.text): // new for each page, or for each browser
+					token = name
+					_, _ = like.WriteString(name + "\x00")
 				default:
+					token = ""
 					_, _ = like.WriteString(name + "\x00" + w.text + "\x00")
 				}
 			}

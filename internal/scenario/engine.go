@@ -398,6 +398,11 @@ func (g *group) took(s *Scenario, e *Evt, a netip.Addr, now time.Time, weight in
 	if e.maybeBroken() {
 		x.doubt += weight
 	}
+	// Others with the same browser fill the bucket as well, and some of them are
+	// refused a few times in a row, too. So it takes a little more.
+	if e.alone && s.spread == nil && !e.crowd && x.burst <= weightFull {
+		x.crowd += weight / 3
+	}
 	if e.crowd && x.burst <= weightFull {
 		x.crowd += weight
 	}

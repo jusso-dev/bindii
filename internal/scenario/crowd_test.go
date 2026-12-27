@@ -475,7 +475,7 @@ func TestLookUpsOfSomebodyWhoSearches(t *testing.T) {
 			r := rand.New(rand.NewPCG(seed, 6)) // #nosec G404 -- the same each time
 			all := lookUps(r, "10.2", c.folder, 20, 1, 15*time.Second, c.missing)
 			if c.others != "" {
-				all = append(all, lookUps(r, "10.1", c.others, 10, 1, 15*time.Second, 0)...)
+				all = append(all, lookUps(r, "10.1", c.others, 60, 1, 15*time.Second, 0)...)
 			}
 			caught := 0
 			for ip := range heldForLookUps(t, all) {
@@ -592,5 +592,31 @@ func TestFormsThatAnAgentChanges(t *testing.T) {
 		if after[len(after)/2] > 25 || after[len(after)-1] > 60 {
 			t.Errorf("%d fields: held after %v requests", fields, after)
 		}
+	}
+}
+
+// Of three thousand visitors who go through a form with six pages, some are
+// refused several times in a row. They have the same browser, and are not one.
+func TestFormsWithManyPages(t *testing.T) {
+	held := 0
+	for seed := range uint64(2) {
+		r := rand.New(rand.NewPCG(seed, 11)) // #nosec G404 -- the same each time
+		var all []form
+		for a := range 1500 {
+			at := time.Duration(r.Int64N(int64(10 * time.Minute)))
+			for page := range 6 {
+				for refused := true; refused; at += 8*time.Second + time.Duration(r.Int64N(int64(12*time.Second))) {
+					status := 200
+					if refused = r.Float64() < .3; refused {
+						status = 422
+					}
+					all = append(all, form{at, fmt.Sprintf("10.1.%d.%d", a/250, 1+a%250), fmt.Sprintf(`{"page":%d,"a":"%s","b":"%s%d"}`, page, kitchen[r.IntN(24)], kitchen[r.IntN(24)], r.IntN(1000)), status})
+				}
+			}
+		}
+		held += len(heldForForms(t, all))
+	}
+	if held > 140 { // about one in thirty; it was one in fourteen
+		t.Errorf("%d of 3,000 were held", held)
 	}
 }

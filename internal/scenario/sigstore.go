@@ -395,6 +395,7 @@ func (s *sigStore) history(ev *scoring.Event, e *Evt) map[string]history {
 		out[k] = h
 	}
 	if h, ok := out["evt.Client.CorrelationKey"]; ok && out["evt.Client.IP"].rejected {
+		e.alone = !h.rejected && e.Evasion == ""
 		h.rejected = true // others with the same browser may do well, but not this one
 		out["evt.Client.CorrelationKey"] = h
 	}

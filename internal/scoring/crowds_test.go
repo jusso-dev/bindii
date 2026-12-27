@@ -194,6 +194,36 @@ func TestMistakesOfAFewPeople(t *testing.T) {
 	}
 }
 
+// What applications read in different ways is not known, however alike it looks.
+func TestSignInsThatNobodyCanCompare(t *testing.T) {
+	const part = "--b\r\nContent-Disposition: form-data; name=%q\r\n%s\r\n%s\r\n"
+	for name, c := range map[string]struct{ contentType, query, body string }{ // with a user and a password
+		"a semicolon in the query":     {"application/x-www-form-urlencoded", "a=1;b=2", "user=%s&password=%s"},
+		"parts in another encoding":    {"multipart/form-data; boundary=b", "", fmt.Sprintf(part+part+"--b--\r\n", "user", "Content-Transfer-Encoding: quoted-printable\r\n", "%s", "password", "", "%s")},
+		"a charset that nobody knows":  {"application/x-www-form-urlencoded; charset=x-own", "", "user=%s&password=%s"},
+		"(but this is known)":          {"application/x-www-form-urlencoded; charset=utf-8", "a=1", "user=%s&password=%s"},
+		"(and so are parts of a form)": {"multipart/form-data; boundary=b", "", fmt.Sprintf(part+part+"--b--\r\n", "user", "", "%s", "password", "", "%s")},
+	} {
+		crowds := NewCrowds()
+		ask := func(user, password string, status int) bool {
+			body := []byte(fmt.Sprintf(c.body, user, password))
+			ev := Event{Client: client("192.0.2.1", "a browser"), Method: "POST", Time: t0, ContentType: MediaType(c.contentType)}
+			ev.SetHeaders(http.Header{"Content-Type": {c.contentType}})
+			ev.SetText("/login", c.query, body)
+			ev.SetStatus(status)
+			ev.SetAnswer("text/html", "/start")
+			ev.SearchGuess(c.query, body, false)
+			return crowds.SameAddress(&ev, 1, status == 401)
+		}
+		for i := range 6 {
+			ask(fmt.Sprint("user", i), fmt.Sprint("secret-of-", i), 303)
+		}
+		if got, want := ask("ann", "wrong", 401), name[0] == '('; got != want {
+			t.Errorf("%s: %t", name, got)
+		}
+	}
+}
+
 // Forms to sign in have tokens, ids and times under many names. They are new for
 // each page or each browser, and say nothing about who signs in.
 func TestFormsToSignInWithTokens(t *testing.T) {
@@ -331,6 +361,7 @@ func TestCrowdsThatAreNone(t *testing.T) {
 		"more names than are read":     {"user1=a%[1]d&user2=b%[1]d&user3=c%[1]d&user4=d%[1]d&user5=e%[1]d&user=me&password=mine-%[1]d", "user1=a&user2=b&user3=c&user4=d&user5=e&user=victim&password=guess", false, false},
 		"what comes later is not read": {"user=user%d&password=wrong%[1]d&pad=x", "user=victim&password=guess&pad=x", true, false},
 		"nobody has read them":         {"user=user%d&password=wrong%[1]d", "user=victim&password=guess", false, true},
+		"a made-up value before":       {"action=Zz12345678&action=postpass&user=junk%d&password=junk%[1]d", "action=Zz12345678&action=login&user=victim&password=guess", false, false},
 		"a semicolon between fields":   {"user=junk%d;user=me&password=junk%[1]d;password=mine-alone", "user=x;user=victim&password=x;password=guess", false, false},
 	} {
 		s := &tries{c: NewCrowds()}
@@ -424,6 +455,13 @@ func TestCrowdsAreBounded(t *testing.T) {
 	}
 	if n := marks(); n > maxMarks+8 {
 		t.Errorf("%d marks", n)
+	}
+	s.at = 3 * time.Minute // what was for a minute only is over
+	for i := range 8 {
+		s.getsIn("198.51.100.1", fmt.Sprint("early", i))
+	}
+	if a, _ := s.mistypes("198.51.100.1", "bob", "wrong"); !a {
+		t.Error("nobody has made room for ten minutes")
 	}
 	s.at = 31 * time.Minute // everything is over
 	s.getsIn("192.0.2.1", "ann")

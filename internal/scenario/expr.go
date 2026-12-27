@@ -55,6 +55,7 @@ type Client struct {
 type Evt struct {
 	host  string // Client.IP, or its /64: see scoring.Event.HostName
 	crowd bool   // refused as it happens to one of many who sign in with the same browser; see scoring.Crowds
+	alone bool   // often refused, but not the others with the same browser
 
 	Time           int64 // unix seconds
 	TimeMs         int64 // unix milliseconds

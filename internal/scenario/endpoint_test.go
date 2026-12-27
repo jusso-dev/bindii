@@ -131,6 +131,45 @@ func TestOftenAcceptedInAFolder(t *testing.T) {
 	}
 }
 
+// Sixteen folders are remembered, those that were used last, and only for what the
+// application has answered.
+func TestFoldersThatAreForgotten(t *testing.T) {
+	e := &sigEntry{}
+	for range 10 {
+		e.lookUp(1, false)
+	}
+	for i := range uint64(maxEndpoints - 1) {
+		e.lookUp(10+i, false)
+	}
+	if !e.lookUp(1, false) {
+		t.Error("a folder that was used is forgotten")
+	}
+	for i := range uint64(maxEndpoints - 1) {
+		e.lookUp(100+i, false)
+	}
+	if !e.lookUp(1, false) {
+		t.Error("the folder that was used last is forgotten first")
+	}
+	for i := range uint64(maxEndpoints) {
+		e.lookUp(200+i, false)
+	}
+	if e.lookUp(1, false) || len(e.folders) != maxEndpoints {
+		t.Errorf("%d folders", len(e.folders))
+	}
+
+	en := engineWith(t, mustParse(t, "name: t/o\ntype: trigger\nversion: 1\nfilter: 'evt.OftenAccepted && evt.Status == 404'\ndecision: {action: log}\n"))
+	for i := range 30 { // it has none of them, and Bindii answers the rest
+		x := ev("192.0.2.12", time.Duration(i)*time.Second, "/", 404)
+		x.SetText(fmt.Sprintf("/api/items/x%c", 'a'+i%26), "", nil)
+		if x.ByBindii = i%10 != 9; x.ByBindii {
+			x.SetStatus(200)
+		}
+		if len(en.Process(x, 0)) > 0 {
+			t.Error("what Bindii answered is taken for what the application has")
+		}
+	}
+}
+
 // Rejections count per endpoint, and only if they are frequent.
 func TestOftenRejected(t *testing.T) {
 	for name, c := range map[string]struct {
