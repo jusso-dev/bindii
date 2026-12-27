@@ -40,7 +40,10 @@ type siteAway struct {
 	pages [awayPages]uint64 // as they were asked for, with the query
 	paths [awayPages]uint64 // of them, each once
 	hosts [awayHosts]uint64
-	spent map[uint64]int // by address, how many pages have been forgiven that it did not have
+	// spent is, by address, how many pages have been forgiven that it did not have,
+	// since spentAt. That goes on when the site is back and away once more.
+	spent   map[uint64]int
+	spentAt time.Time
 }
 
 const (
@@ -103,7 +106,7 @@ func (g *gonePages) note(rc *RequestContext, status int, now time.Time) (blamele
 				}
 			}
 			g.own.drop(away.own)
-			delete(g.sites, site)
+			*away = siteAway{spent: away.spent, spentAt: away.spentAt}
 		}
 	}
 	if !missing {
@@ -111,8 +114,11 @@ func (g *gonePages) note(rc *RequestContext, status int, now time.Time) (blamele
 	}
 	if read && g.common(page) {
 		if away == nil {
-			away = &siteAway{since: now, spent: map[uint64]int{}}
+			away = &siteAway{}
 			g.sites[site] = away // there are as many as routes
+		}
+		if away.since.IsZero() {
+			away.since = now
 		}
 		if put(away.paths[:], place) {
 			put(away.pages[:], page)
@@ -122,7 +128,7 @@ func (g *gonePages) note(rc *RequestContext, status int, now time.Time) (blamele
 			away.own = own
 		}
 	}
-	return had || away != nil && away.whole(now) && away.spend(host), had
+	return had || away != nil && away.whole(now) && away.spend(host, now), had
 }
 
 func (g *gonePages) hostHash(ip netip.Addr) uint64 {
@@ -150,7 +156,10 @@ func (a *siteAway) whole(now time.Time) bool {
 }
 
 // spend reports whether an address has any page left that is forgiven.
-func (a *siteAway) spend(host uint64) bool {
+func (a *siteAway) spend(host uint64, now time.Time) bool {
+	if a.spent == nil || now.Sub(a.spentAt) > awayFor {
+		a.spent, a.spentAt = map[uint64]int{}, now
+	}
 	n, ok := a.spent[host]
 	if n >= awayEach || !ok && len(a.spent) >= awaySpent {
 		return false

@@ -189,6 +189,33 @@ func TestFewPagesAreForgivenToEach(t *testing.T) {
 	}
 }
 
+// Whoever has the site come back and go away again gets no more pages for that.
+func TestForgivenPagesAreNotRenewed(t *testing.T) {
+	s, n := &goneSite{start: time.Now()}, 0
+	for round := range 10 {
+		at := time.Duration(round) * time.Second
+		s.had(awayPages, 5)
+		s.ask(at, goneLater(0), "GET", goneTea(0), 200)
+		for i := range awayPages {
+			s.ask(at, goneLater(i%awayHosts), "GET", goneTea(i), 404)
+		}
+		for i := range 14 {
+			if s.ask(at, "192.0.2.7", "GET", fmt.Sprintf("%s/%d-%d", goneShop, round, i), 404) {
+				n++
+			}
+		}
+		s.ask(at, goneLater(0), "GET", goneShop+"/", 200)
+	}
+	if n != awayEach {
+		t.Errorf("%d pages in ten rounds", n)
+	}
+	s.start = s.start.Add(awayFor + time.Minute)
+	s.goesAway(t)
+	if !s.ask(time.Minute, "192.0.2.7", "GET", goneShop+"/new", 404) {
+		t.Error("nothing is forgiven the next time")
+	}
+}
+
 // A visitor may send any name, and make up any query. Neither makes a site where
 // nobody else is, nor many pages of one.
 func TestNobodyHasASiteOfTheirOwn(t *testing.T) {
