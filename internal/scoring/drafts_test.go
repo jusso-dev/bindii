@@ -3,6 +3,7 @@ package scoring
 import (
 	"fmt"
 	"math/rand/v2"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -419,4 +420,54 @@ func TestDraftsOfTwoBrowsers(t *testing.T) {
 			t.Errorf("%s: %t", first, second)
 		}
 	}
+}
+
+// Large forms take up no more than a few megabytes, however many addresses send them,
+// and what somebody types meanwhile is still known.
+func TestDraftsTakeUpLittle(t *testing.T) {
+	heap := func() int64 {
+		runtime.GC()
+		runtime.GC()
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		return int64(m.HeapAlloc) // #nosec G115 -- a size
+	}
+	d, before := NewDrafts(), heap()
+	send := func(ip, body string, at time.Duration) Draft {
+		ev := req(client(ip, "a browser"), "POST", "/orders/check", "", body, 422)
+		ev.Time, ev.ContentType = t0.Add(at), "application/json"
+		ev.SearchGuess("", []byte(body), false)
+		return d.Note(&ev, 1)
+	}
+	typed := 0
+	const addresses = 2*maxDesks - 100
+	for i := range addresses {
+		at := time.Duration(i) * 100 * time.Millisecond
+		for n := range maxDrafts + 2 {
+			var b strings.Builder
+			for f := range maxDraftFields {
+				fmt.Fprintf(&b, `"f%d":"%d-%d",`, f, i, n)
+			}
+			send(fmt.Sprintf("10.0.%d.%d", i>>8, i&255), "{"+strings.TrimSuffix(b.String(), ",")+"}", at)
+		}
+		if i%20 == 0 && send("192.0.2.1", `{"text":"`+strings.Repeat("x", 1+i/20%100)+`"}`, at).Typed {
+			typed++
+		}
+	}
+	if took := (heap() - before) >> 20; took > 14 {
+		t.Errorf("%d MB", took)
+	}
+	if want := addresses / 20 * 9 / 10; typed < want {
+		t.Errorf("%d drafts of somebody else are known, want %d", typed, want)
+	}
+	n := 0
+	for _, at := range d.cur {
+		for _, x := range at.drafts {
+			n += len(x.fields)
+		}
+	}
+	if n != d.fields {
+		t.Errorf("%d fields, and %d are counted", n, d.fields)
+	}
+	runtime.KeepAlive(d)
 }

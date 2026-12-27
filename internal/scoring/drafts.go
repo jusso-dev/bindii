@@ -25,6 +25,7 @@ type Drafts struct {
 	mu       sync.Mutex
 	seed     maphash.Seed
 	cur, old map[uint64]*desk // by address and endpoint
+	fields   int              // of all drafts in cur
 	// begun are when an address has begun its latest forms, at whatever endpoint:
 	// whoever tries things out may have several to go to.
 	begun, oldBegun map[uint64]*starts
@@ -70,7 +71,7 @@ type desk struct {
 	drafts []draft
 	// seen are the latest different forms, those that began one and those that went on.
 	seen  []uint32
-	names map[uint32]struct{} // of all fields there have been
+	names []uint32 // of all fields there have been
 	// goOn is the share of the latest that went on with one before, of n at most
 	// draftsOf. Among what somebody tries out there is always something that has all
 	// of an earlier one. When people fill in forms, nearly all do.
@@ -96,7 +97,7 @@ type draft struct {
 
 type field struct {
 	name, value uint32 // hashes
-	n           int    // how long the value is
+	n           uint16 // how long the value is
 }
 
 const (
@@ -123,6 +124,8 @@ const (
 	maxStarts = 12
 	// maxDesks bounds the places remembered, as in Crowds.
 	maxDesks = 2048
+	// maxFields bounds the fields of all drafts, of which each takes up 12 bytes.
+	maxFields = 200_000
 )
 
 // NewDrafts returns an empty memory.
@@ -267,24 +270,30 @@ func (d *Drafts) Note(ev *Event, endpoint uint64) (is Draft) {
 	}{ev.HostName(), endpoint})
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.fields >= maxFields {
+		d.cur, d.old, d.fields = map[uint64]*desk{}, d.cur, 0
+	}
 	at := d.cur[key]
 	if at == nil {
 		if at = d.old[key]; at == nil {
-			at = &desk{names: map[uint32]struct{}{}}
+			at = &desk{}
 		}
 		if d.cur == nil || len(d.cur) >= maxDesks {
-			d.cur, d.old = map[uint64]*desk{}, d.cur
+			d.cur, d.old, d.fields = map[uint64]*desk{}, d.cur, 0
 		}
 		d.cur[key] = at
+		for _, x := range at.drafts {
+			d.fields += len(x.fields)
+		}
 	}
-	now := draft{secret: ev.guess(), where: ev.draftAt, steps: 1, since: ev.Time.UnixNano()}
+	now := draft{secret: ev.guess(), where: ev.draftAt, steps: 1, since: ev.Time.UnixNano(), fields: make([]field, 0, len(ev.draft))}
 	now.by = maphash.Comparable(d.seed, [3]string{ev.Client.IP.String(), ev.Client.CorrelationKey, ev.Client.JA4})
 	values := make(map[uint32]string, len(ev.draft))
 	for _, f := range ev.draft {
-		x := field{name: d.hash(f.name), value: d.hash(f.value), n: len(f.value)}
+		x := field{name: d.hash(f.name), value: d.hash(f.value), n: uint16(len(f.value))} // #nosec G115 -- at most maxDraft
 		now.fields, values[x.name] = append(now.fields, x), f.value
-		if len(at.names) <= maxDraftFields {
-			at.names[x.name] = struct{}{}
+		if len(at.names) <= maxDraftFields && !slices.Contains(at.names, x.name) {
+			at.names = append(at.names, x.name)
 		}
 	}
 	if len(at.names) > maxDraftFields {
@@ -300,7 +309,7 @@ func (d *Drafts) Note(ev *Event, endpoint uint64) (is Draft) {
 	i := slices.IndexFunc(at.drafts, func(before draft) bool {
 		return before.secret == now.secret && before.where == now.where && !slices.ContainsFunc(before.fields, func(f field) bool {
 			v, ok := values[f.name]
-			return !ok || len(v) < f.n || d.hash(v[:f.n]) != f.value
+			return !ok || len(v) < int(f.n) || d.hash(v[:f.n]) != f.value
 		})
 	})
 	form := uint32(maphash.Comparable(d.seed, [2]uint64{now.secret, now.where})) // #nosec G115 -- a hash
@@ -333,10 +342,13 @@ func (d *Drafts) Note(ev *Event, endpoint uint64) (is Draft) {
 		now.since = at.drafts[i].since
 		is.Second = at.drafts[i].first && at.drafts[i].by == now.by
 		is.Typed = ev.Time.UnixNano()-now.since >= int64(now.steps-1)*int64(typing)
+		d.fields -= len(at.drafts[i].fields)
 		at.drafts = slices.Delete(at.drafts, i, i+1)
 	} else if len(at.drafts) >= maxDrafts {
+		d.fields -= len(at.drafts[0].fields)
 		at.drafts = slices.Delete(at.drafts, 0, 1)
 	}
+	d.fields += len(now.fields)
 	at.drafts = append(at.drafts, now)
 	is.GoesOn = free && at.goOn >= mostGoOn
 	is.Typed = is.Typed && is.GoesOn
