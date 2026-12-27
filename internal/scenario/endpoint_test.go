@@ -2,6 +2,7 @@ package scenario
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -200,5 +201,40 @@ func TestOftenRejected(t *testing.T) {
 		if got != c.want {
 			t.Errorf("%s: %s holds for %s, want %s", name, c.statuses, got, c.want)
 		}
+	}
+}
+
+// What somebody types says nothing about how they fare, and the first of a form,
+// which counted, does not any more when it goes on.
+func TestDraftsAreLeftOutOfTheShares(t *testing.T) {
+	x, e := ev("192.0.2.12", 0, "/api/orders", 422), &sigEntry{}
+	e.seen(x, 1, true, scoring.Draft{})
+	if e.last[0].rejected == 0 || e.last[0].longer == 0 {
+		t.Fatalf("the first does not count: %+v", e.last[0])
+	}
+	e.seen(x, 1, true, scoring.Draft{GoesOn: true, Typed: true, Second: true})
+	for range 5 {
+		e.seen(x, 1, true, scoring.Draft{GoesOn: true, Typed: true})
+	}
+	if e.last[0].rejected != 0 || e.last[0].longer != 0 || e.last[0].n != 1 {
+		t.Errorf("after the form: %+v", e.last[0])
+	}
+
+	en := engineWith(t, mustParse(t, "name: t/o\ntype: trigger\nversion: 1\nfilter: 'evt.OftenAccepted && evt.Status == 404'\ndecision: {action: log}\n"))
+	send := func(second int, path, body string, status int) bool {
+		x := ev("192.0.2.12", time.Duration(second)*time.Second, path, status)
+		x.Method, x.ContentType = "POST", "application/json"
+		x.SetText(path, "", []byte(body))
+		x.SearchGuess("", []byte(body), false)
+		return len(en.Process(x, 0)) > 0
+	}
+	for i := range 12 {
+		send(i, fmt.Sprintf("/api/items/%c", 'a'+i), "{}", 200)
+	}
+	for i := range 20 {
+		send(20+i, "/api/items/check", `{"name":"`+strings.Repeat("x", 1+i)+`"}`, 422)
+	}
+	if !send(50, "/api/items/unknown", "{}", 404) {
+		t.Error("a form next to them makes one unknown item count")
 	}
 }

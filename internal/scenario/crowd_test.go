@@ -585,6 +585,46 @@ func TestFormsThatManyBegin(t *testing.T) {
 	}
 }
 
+// Somebody types the same few forms again before each code that they try. The first of a
+// form is taken back when it goes on, but not so often that the codes are lost among them,
+// and not for another browser than the one that sent it.
+func TestFormsThatHideWhatIsTriedOut(t *testing.T) {
+	for name, first := range map[string]string{"one browser": "the browser of all", "the first step with another": "another"} {
+		e, at, held := bundled(t), time.Duration(0), 0
+		send := func(browser, body string) {
+			f := form{at, "10.1.0.1", body, 422}
+			x := f.event()
+			x.Client.CorrelationKey = browser
+			if len(acted(run(e, x))) > 0 {
+				held++
+			}
+		}
+		typed := func(n int) {
+			for step := range 3 {
+				browser := "the browser of all"
+				if step == 0 {
+					browser = first
+				}
+				send(browser, fmt.Sprintf(`{"note":"%s%s"}`, kitchen[n%9], strings.Repeat("x", 1+step)))
+				at += 110 * time.Millisecond
+			}
+		}
+		for n := range 9 {
+			typed(n)
+			at += 6 * time.Second
+		}
+		for i := 0; i < 40 && held == 0; i++ {
+			typed(2 * i)
+			typed(2*i + 1)
+			send("the browser of all", fmt.Sprintf(`{"voucher":"%s%d"}`, kitchen[i%24], 1000+i*37))
+			at += time.Second
+		}
+		if held == 0 {
+			t.Errorf("%s: forty codes in a minute, and nobody is held", name)
+		}
+	}
+}
+
 // An agent that knows a good request, and changes, empties, adds or leaves out
 // something each time, is held as if there were no such pages.
 func TestFormsThatAnAgentChanges(t *testing.T) {

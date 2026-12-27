@@ -335,6 +335,10 @@ func TestDraftsWithNamesTwiceAndTimes(t *testing.T) {
 		"twice, further in":       {"", `{"a":[{"b":{}},{"code":"NUMBER","code":"GROWS"}]}`, false},
 		"once in each of a list":  {"", `{"a":[{"code":"1"},{"code":"GROWS"}]}`, true},
 		"the time in the query":   {"_=TIME", `{"note":"GROWS"}`, true},
+		"in seconds":              {"ts=SECONDS", `{"note":"GROWS"}`, true},
+		"a time that is to come":  {"ts=SOON", `{"note":"GROWS"}`, true},
+		"another day":             {"ts=LATER", `{"note":"GROWS"}`, false},
+		"an order that is a time": {"order=TIME", `{"note":"GROWS"}`, false},
 		"a number in the query":   {"code=77NUMBER", `{"note":"GROWS"}`, false},
 		"another time long ago":   {"code=1000NUMBER", `{"note":"GROWS"}`, false},
 		"the same name elsewhere": {"", `{"a":{"code":"1"},"code":"GROWS"}`, true},
@@ -342,7 +346,7 @@ func TestDraftsWithNamesTwiceAndTimes(t *testing.T) {
 		d, got := NewDrafts(), false
 		for i := range 10 {
 			at := t0.Add(time.Duration(i) * time.Second)
-			fill := strings.NewReplacer("NUMBER", fmt.Sprint(100000+i), "GROWS", strings.Repeat("x", 1+i), "TIME", fmt.Sprint(at.UnixMilli()))
+			fill := strings.NewReplacer("NUMBER", fmt.Sprint(100000+i), "GROWS", strings.Repeat("x", 1+i), "TIME", fmt.Sprint(at.UnixMilli()), "SECONDS", fmt.Sprint(at.Unix()), "SOON", fmt.Sprint(at.Unix()+60), "LATER", fmt.Sprint(at.Unix()+7*24*60*60))
 			query, body := fill.Replace(c.query), fill.Replace(c.body)
 			ev := req(client("192.0.2.1", "a browser"), "POST", "/orders/check", query, body, 422)
 			ev.Time, ev.ContentType = at, "application/json"
@@ -372,5 +376,47 @@ func TestDraftsAtManyEndpoints(t *testing.T) {
 	}
 	if free > 24 {
 		t.Errorf("%d of 60 were free within two minutes", free)
+	}
+}
+
+// Many addresses do not make Bindii forget at once what one of them has begun, and it
+// does not remember them all.
+func TestStartsAreBounded(t *testing.T) {
+	d := NewDrafts()
+	for range maxStarts {
+		d.startsOf("192.0.2.1").begun.add(t0.UnixNano())
+	}
+	for i := range maxDesks {
+		d.startsOf(fmt.Sprint("others", i)).begun.add(t0.UnixNano())
+	}
+	if d.startsOf("192.0.2.1").begun.add(t0.UnixNano()) {
+		t.Error("another one is free")
+	}
+	for i := range 5 * maxDesks {
+		d.startsOf(fmt.Sprint("more", i))
+	}
+	if n := len(d.begun) + len(d.oldBegun); n > 2*maxDesks {
+		t.Errorf("%d addresses", n)
+	}
+}
+
+// The first of a form is taken back for the client that sent it only: it counted for
+// that browser.
+func TestDraftsOfTwoBrowsers(t *testing.T) {
+	for _, first := range []string{"a browser", "another"} {
+		d, second := NewDrafts(), false
+		for i := range 4 { // two forms, so that it is known that they go on
+			body, browser := fmt.Sprintf(`{"text":"%c%s"}`, 'a'+i/2, strings.Repeat("x", i%2)), "a browser"
+			if i%2 == 0 {
+				browser = first
+			}
+			ev := req(client("192.0.2.1", browser), "POST", "/orders/check", "", body, 422)
+			ev.Time, ev.ContentType = t0.Add(time.Duration(i)*time.Second), "application/json"
+			ev.SearchGuess("", []byte(body), false)
+			second = d.Note(&ev, 1).Second
+		}
+		if second != (first == "a browser") {
+			t.Errorf("%s: %t", first, second)
+		}
 	}
 }
