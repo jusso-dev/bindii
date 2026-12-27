@@ -155,9 +155,9 @@ func TestScenarioMatchBecomesDecision(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		start := time.Now()
-		getAs(t, base, "/", "203.0.113.14", nil)
-		if time.Since(start) > 250*time.Millisecond {
-			return // tarpitted by the scenario decision
+		code, _ := getAs(t, base, "/", "203.0.113.14", nil)
+		if code == http.StatusOK && time.Since(start) > 250*time.Millisecond {
+			return // tarpitted by the scenario decision, as the application answers 404
 		}
 		if time.Now().After(deadline) {
 			t.Fatal("scenario match did not become a decision")

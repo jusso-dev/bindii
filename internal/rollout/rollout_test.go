@@ -195,12 +195,12 @@ func TestBotVerification(t *testing.T) {
 func TestBotVerificationTimeout(t *testing.T) {
 	res := &mockResolver{delay: 2 * time.Second, ptr: map[string][]string{"66.249.66.1": {"crawl.googlebot.com."}},
 		fwd: map[string][]net.IPAddr{"crawl.googlebot.com": {{IP: net.ParseIP("66.249.66.1")}}}}
-	v := NewBotVerifier([]string{"google"}, res, time.Hour, 50*time.Millisecond)
+	v := NewBotVerifier([]string{"google"}, res, time.Hour, time.Second)
 	start := time.Now()
 	if _, ok := v.Verified(netip.MustParseAddr("66.249.66.1"), googleUA); ok {
 		t.Fatal("unexpected verification")
 	}
-	if time.Since(start) > 20*time.Millisecond {
+	if time.Since(start) > 900*time.Millisecond { // it takes a second at least if it waits
 		t.Fatal("Verified blocked on DNS")
 	}
 	v.Wait()
