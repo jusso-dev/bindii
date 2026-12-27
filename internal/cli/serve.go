@@ -335,7 +335,8 @@ func (s *serverComponent) Start(ctx context.Context) error {
 	}
 	if err != nil {
 		if s.optional {
-			s.log.Error("optional listener not started; continuing without it", "component", s.name, "error", err.Error())
+			s.log.Warn("the admin socket cannot be made, so the command line uses server.admin_listen with the token instead; set admin.socket to a path that this user may write to, or to \"\"",
+				"component", s.name, "error", err.Error())
 			s.disabled = true
 			return nil
 		}

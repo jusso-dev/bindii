@@ -53,6 +53,8 @@ go build -o bindii ./cmd/bindii
 ./bindii serve --config docs/examples/bindii.yaml
 ```
 
+Bindii then listens on port 8080 and passes requests on to an application at `http://127.0.0.1:3000`. Without one, it answers `Bad Gateway`: start yours, or name its address with `BINDII_UPSTREAM__URL=http://127.0.0.1:5000`. `./bindii status --config docs/examples/bindii.yaml` shows what it has seen, and `./bindii dashboard` with the same option prints the address of the dashboard. State goes to `./data`, with the token to sign in there in `./data/admin.token`.
+
 [Releases](https://github.com/jusso-dev/bindii/releases) carry signed archives, `.deb` and `.rpm` packages (with a hardened systemd unit) and container images (`ghcr.io/jusso-dev/bindii`), which the Helm chart uses too. See the [operator guide](docs/operator-guide.md) for each kind of installation, and [verify.md](docs/verify.md) to check signatures.
 
 Configuration is strict YAML. Unknown keys are errors. Any key can be overridden with an environment variable using the `BINDII_` prefix and `__` for nesting, for example `BINDII_SERVER__LISTEN=:8443`. Precedence is defaults, then file, then environment, then flags. See [docs/configuration.md](docs/configuration.md).
