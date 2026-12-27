@@ -75,6 +75,7 @@ Benign:
 | `broken_page` | Visitors of pages with seven parts that load together. After a third of the run their backend goes down, so each answers 500; one has never worked |
 | `forgetful_user` | People at home who sign in again after each short visit. Every fourth time they mistype the password, sometimes up to four times in a row |
 | `office_sign_in` | The morning of an office: all of its people sign in within two minutes from one address, and mistype as often. All offices have the same company browser, which is not common |
+| `school` | A lesson begins: 60 or 100 pupils sign in within two minutes from one address and with the same managed browser, and mistype as often |
 
 Adversarial:
 
@@ -154,6 +155,7 @@ For an external target, set `observability.decisions_log.format: json` and point
     "phone_visitor": 20,
     "replay": 6,
     "scanner": 1,
+    "school": 1,
     "service": 2,
     "shared_nat": 2
   },

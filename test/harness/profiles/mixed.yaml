@@ -60,6 +60,9 @@ actors:
   - type: office_sign_in
     count: 12
     users_each: 20
+  - type: school
+    count: 1
+    users_each: 100
   - type: ipv6_hopper
     count: 5
   - type: credential_guesser

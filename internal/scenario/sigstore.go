@@ -49,7 +49,7 @@ type endpointSig struct {
 type history struct {
 	changed  bool // the payload differs from the one before
 	similar  bool // but not much
-	rejected bool // the application often rejects the group here
+	rejected bool // the application often rejects the group here, and not for what somebody among many mistypes
 	guess    bool // another password for a user, see scoring.Guesses; similar if that is not sure
 	sprayed  bool // the same password for another user, see scoring.Guesses
 	served   bool // it has accepted a request of the group here before; see Evt.ServedBefore
@@ -299,8 +299,8 @@ func groupKind(field string) string {
 // history compares the event, per groupby field, with what the same group sent
 // to the same endpoint before, and records it. Requests to different
 // endpoints always differ, so they are not compared: a page that loads its
-// data from ten of them has not changed anything. It notes as well whether the
-// fingerprint is that of a crowd.
+// data from ten of them has not changed anything. It tells as well what is
+// no more than a mistake of one among many who sign in.
 func (s *sigStore) history(ev *scoring.Event, e *Evt) map[string]history {
 	s.noteFailing(ev)
 	out := make(map[string]history, len(groupKinds))
@@ -325,7 +325,14 @@ func (s *sigStore) history(ev *scoring.Event, e *Evt) map[string]history {
 		out[k] = ent.seen(ev, endpoint, e.Rejected)
 		s.m[key] = s.lru.PushFront(ent)
 	}
-	e.crowd = s.crowds.Note(ev, endpoint, e.Rejected || out["evt.Client.IP"].guess)
+	rejected := e.Rejected || out["evt.Client.IP"].guess
+	e.crowd = s.crowds.SameBrowser(ev, endpoint, rejected)
+	if s.crowds.SameAddress(ev, endpoint, rejected) {
+		for k, h := range out {
+			h.rejected = false // nobody tries anything out
+			out[k] = h
+		}
+	}
 	return out
 }
 

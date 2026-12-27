@@ -285,7 +285,7 @@ type source struct {
 	excess    int          // of n, what came together beyond the weight of one event
 	doubt     int          // of n, errors that may be the fault of the application (see Evt.maybeBroken)
 	both      int          // of n, what is in excess and in doubt
-	crowd     int          // of n, what came where most others with the fingerprint get on well, but for excess
+	crowd     int          // of n, what is no more than the mistakes of visitors with the same browser (see Evt.crowd), but for excess
 	level     int          // what a leaky bucket for this host alone would hold
 	at, fired int64        // when the last of them was, and when it was last in a match
 }
@@ -318,9 +318,8 @@ func (s *Scenario) needs() int {
 // counted. All that comes at once adds no more than one event does, or a
 // visitor would have a part in what others do by loading a page whose session
 // has expired. In an outage, errors of an application that has served the host
-// before add nothing. Nor does what came where most others with the fingerprint
-// get on well: they are visitors with the same browser, of whom one or another
-// mistypes a password. Whoever passes the threshold alone has a part in any case.
+// before add nothing. Nor do the mistakes of visitors who sign in with the same
+// browser. Whoever passes the threshold alone has a part in any case.
 func (x source) part(s *Scenario, outage bool) bool {
 	n := x.n
 	if s.spread != nil {
@@ -434,8 +433,8 @@ func (g *group) blameless(s *Scenario, now time.Time) bool {
 	return hosts > 0 && doubtful == hosts || crowd > 0 && rest < max(crowd, s.needs()*weightFull)
 }
 
-// passerBy reports whether most of what the host has added came where others with
-// the fingerprint get on well.
+// passerBy reports whether most of what the host has added is no more than the
+// mistakes of a visitor.
 func (x source) passerBy() bool { return x.crowd > 0 && 2*x.crowd >= x.n-x.excess }
 
 // weightWithin adds a weight, which a repetition has none of, because it is no

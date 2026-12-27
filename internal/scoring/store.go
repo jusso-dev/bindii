@@ -380,6 +380,13 @@ func (w *Window) decay(now int64) {
 	w.lastDecay = now
 }
 
+// observation is what the windows of one event have in common.
+type observation struct {
+	kind    KeyKind // of the window
+	crowds  *Crowds
+	mistake bool // see Crowds.SameAddress; known from the window of the address on, which comes first
+}
+
 // bucket returns the bucket for slot, or nil when the ring position
 // already holds a newer slot (a late event older than the window).
 func (w *Window) bucket(b []Bucket, slot int64) *Bucket {
@@ -394,9 +401,8 @@ func (w *Window) bucket(b []Bucket, slot int64) *Bucket {
 }
 
 // observe folds an event into the window. methodCode and ctHash are small
-// hashes used for switching detection. several says that more than one client can
-// have the key, and crowds is there for a fingerprint.
-func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, several bool, crowds *Crowds) {
+// hashes used for switching detection.
+func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, o *observation) {
 	w.decay(now)
 	if w.FirstSeen == 0 {
 		w.FirstSeen = now
@@ -421,6 +427,12 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, several bool, 
 	if ev.basicRefused() && w.answered.at != 0 && w.answered.payload.Sig == ev.PayloadSig {
 		rejected = false // the same credentials again
 	}
+	gen := shortGen(now)
+	ph := maphash.String(seed, Verb(ev.Method)+" "+strings.ToLower(ev.Path)) // many servers do not look at the case
+	if o.kind == KeyIP {
+		o.mistake = o.crowds.SameAddress(ev, ph, rejected)
+	}
+	rejected = rejected && !o.mistake
 	for _, b := range []*Bucket{w.bucket(w.short[:], now/int64(time.Second)), w.bucket(w.long[:], now/int64(time.Minute))} {
 		if b == nil {
 			continue
@@ -446,8 +458,6 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, several bool, 
 		}
 	}
 
-	gen := shortGen(now)
-	ph := maphash.String(seed, Verb(ev.Method)+" "+strings.ToLower(ev.Path)) // many servers do not look at the case
 	if !loaded {
 		w.paths.add(ph, gen)
 	}
@@ -469,12 +479,12 @@ func (w *Window) observe(ev *Event, now int64, seed maphash.Seed, several bool, 
 	for _, k := range ev.QueryKeys {
 		w.queryKeys.add(maphash.String(seed, k), gen)
 	}
-	crowd := crowds != nil && crowds.Note(ev, ph, rejected)
+	crowd := o.kind == KeyCorrelation && o.crowds.SameBrowser(ev, ph, rejected)
 	if ev.Client.IP.IsValid() {
 		b := identity.HostNet(ev.Client.IP).Addr().As16() // an IPv6 host has a /64
 		h := maphash.Bytes(seed, b[:])
 		w.ips.add(h, gen)
-		if several && (rejected && !crowd || ev.Decoy && !ev.Client.Picture) {
+		if o.kind != KeyIP && o.kind != KeySession && (rejected && !crowd || ev.Decoy && !ev.Client.Picture) {
 			w.badIPs.add(h, gen)
 		}
 	}
@@ -793,6 +803,7 @@ func (s *MemStore) shardFor(k Key) *shard {
 func (s *MemStore) Observe(ev *Event, keys []Key) {
 	now := ev.Time.UnixNano()
 	ipSessions := 0
+	o := observation{crowds: s.crowds}
 	for _, k := range keys {
 		if k.Val == "" {
 			continue
@@ -817,11 +828,8 @@ func (s *MemStore) Observe(ev *Event, keys []Key) {
 			sh.m[k] = el
 		}
 		w := &el.Value.(*entry).w
-		var crowds *Crowds
-		if k.Kind == KeyCorrelation {
-			crowds = s.crowds
-		}
-		w.observe(ev, now, s.seed, k.Kind != KeyIP && k.Kind != KeySession, crowds)
+		o.kind = k.Kind
+		w.observe(ev, now, s.seed, &o)
 		if k.Kind == KeyIP {
 			ipSessions = w.allSess.count(w.allSess.gen) // this event's session is in it, if it has one
 		}

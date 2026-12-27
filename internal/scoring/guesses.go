@@ -15,9 +15,11 @@ import (
 // credentials are what tells one guess from another. They are hashes with a
 // seed that is new at every start.
 type credentials struct {
-	all      uint64           // of the user names and all that is secret, or 0 if nothing is
-	password uint32           // of the passwords alone, or 0: a code is new each time
-	users    [maxUsers]uint32 // of every field with a user name, up to the first 0
+	all      uint64 // of the user names and all that is secret, or 0 if nothing is
+	password uint32 // of the passwords alone, or 0: a code is new each time
+	// passwords are of each field with one, up to the first 0, or of the first few.
+	passwords [4]uint32
+	users     [maxUsers]uint32 // of every field with a user name, up to the first 0
 	// typed is of the password, or else of a code. cuts are hashes of it without
 	// its last letter, without the last two and so on: a page may send it while
 	// somebody types it.
@@ -295,6 +297,9 @@ func (r *credentialReader) credentials() (c credentials) {
 		return c
 	}
 	c.password = hash32(password)
+	for i, p := range r.passwords[:min(len(r.passwords), len(c.passwords))] {
+		c.passwords[i] = hash32(string(p))
+	}
 	n := 0
 	for i, user := range users {
 		if i > 0 && i == maxSecrets-1 { // all that did not fit, see add

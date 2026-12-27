@@ -177,7 +177,7 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "missing credentials", http.StatusBadRequest)
 		return
 	}
-	if r.PostForm.Get("password") != "correct-horse" {
+	if p := r.PostForm.Get("password"); p != "correct-horse" && p != "horse-of-"+r.PostForm.Get("username") {
 		http.Error(w, "invalid credentials", http.StatusUnauthorized)
 		return
 	}

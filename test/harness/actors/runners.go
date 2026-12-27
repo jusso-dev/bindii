@@ -30,6 +30,7 @@ var runners = map[string]func(ctx context.Context, a *Actor, env *Env){
 	"broken_page":        runBrokenPage,
 	"forgetful_user":     runForgetfulUser,
 	"office_sign_in":     runOfficeSignIn,
+	"school":             runOfficeSignIn, // when a lesson begins
 	"probe_mutate_retry": runProbeMutateRetry,
 	"encoding_rotation":  runEncodingRotation,
 	"enumerator":         runEnumerator,
@@ -333,7 +334,8 @@ func runBrokenPage(ctx context.Context, a *Actor, env *Env) {
 // in another way, and says whether there is time left.
 func (a *Actor) signIn(ctx context.Context, env *Env, user string, wrong int) bool {
 	a.loadPage(ctx, env, 0, "/login")
-	tries := []string{"Correct-horse", "correct-hores", "correcthorse", "correct-horse1", "correct horse", "battery-staple"}
+	password := "horse-of-" + user
+	tries := []string{"Horse-of-" + user, "hores-of-" + user, "horse" + user, password + "1", "staple-of-" + user}
 	for i := range wrong {
 		if !pause(ctx, env, a.jittered(7*time.Second, 3*time.Second)) {
 			return false
@@ -343,7 +345,7 @@ func (a *Actor) signIn(ctx context.Context, env *Env, user string, wrong int) bo
 	if !pause(ctx, env, a.jittered(7*time.Second, 3*time.Second)) {
 		return false
 	}
-	a.do(ctx, env, a.ip(0), "POST", "/login", "application/x-www-form-urlencoded", url.Values{"username": {user}, "password": {"correct-horse"}}.Encode(), nil)
+	a.do(ctx, env, a.ip(0), "POST", "/login", "application/x-www-form-urlencoded", url.Values{"username": {user}, "password": {password}}.Encode(), nil)
 	return ctx.Err() == nil
 }
 
@@ -378,7 +380,7 @@ func runOfficeSignIn(ctx context.Context, a *Actor, env *Env) {
 		wg.Go(func() {
 			defer user.CloseIdle() // see runSharedNAT
 			// The first one is there when the others come.
-			if u > 0 && !pause(ctx, env, user.jittered(60*time.Second, 60*time.Second)) || !user.signIn(ctx, env, fmt.Sprintf("user%d", u+1), user.mistakes()) {
+			if u > 0 && !pause(ctx, env, user.jittered(60*time.Second, 60*time.Second)) || !user.signIn(ctx, env, fmt.Sprintf("user%d-%s", u+1, a.ID), user.mistakes()) {
 				return
 			}
 			for ctx.Err() == nil {

@@ -30,6 +30,7 @@
     "partner_api": 5,
     "phone_visitor": 40,
     "replay": 30,
+    "school": 1,
     "service": 5,
     "shared_nat": 5
   },

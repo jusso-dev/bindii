@@ -290,6 +290,9 @@ func (ev *Event) leadsBack(location string) bool {
 		return true
 	}
 	path, _ := NormalisePath(u.EscapedPath())
+	if path == ev.Path && strings.HasPrefix(u.RawQuery, "testsession=") {
+		return false // Moodle looks whether the cookie of whoever got in comes back
+	}
 	// Whoever signs in for another site is sent there, often to /auth/callback.
 	elsewhere := u.Host != "" && ev.Host != "" && !strings.EqualFold(u.Hostname(), hostname(ev.Host))
 	return path == ev.Path || page(u) == ev.cameFrom || !elsewhere && signInPage.MatchString(path) || wentWrong.MatchString(path) || wentWrong.MatchString(u.RawQuery)

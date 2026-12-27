@@ -54,7 +54,7 @@ type Client struct {
 // reachable; unknown fields fail compilation.
 type Evt struct {
 	host  string // Client.IP, or its /64: see scoring.Event.HostName
-	crowd bool   // most others with the fingerprint get on well at the endpoint
+	crowd bool   // refused as it happens to one of many who sign in with the same browser; see scoring.Crowds
 
 	Time           int64 // unix seconds
 	TimeMs         int64 // unix milliseconds
