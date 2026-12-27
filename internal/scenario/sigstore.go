@@ -4,6 +4,7 @@ import (
 	"container/list"
 	"hash/fnv"
 	"hash/maphash"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,6 +29,9 @@ type sigStore struct {
 type sigEntry struct {
 	key  string
 	last []endpointSig // latest first, at most maxEndpoints
+	// folders have the latest last, at most maxEndpoints: each page that is looked
+	// up by its name is an endpoint of its own.
+	folders []folderSig
 	// made is the share of the latest requests that created something.
 	made float32
 	// guesses are those at forms.
@@ -47,12 +51,50 @@ type endpointSig struct {
 	served   bool    // the application has accepted a request there
 }
 
+// folderSig is the share of the latest requests for something in a folder that the
+// application rejected, like that of an endpoint.
+type folderSig struct {
+	folder uint64
+	longer float32
+	n      uint8
+}
+
+// lookUp records a request for something in a folder, and reports whether the
+// application has accepted most of those before it.
+func (e *sigEntry) lookUp(folder uint64, rejected bool) (accepted bool) {
+	x := folderSig{folder: folder}
+	if i := slices.IndexFunc(e.folders, func(y folderSig) bool { return y.folder == folder }); i >= 0 {
+		x = e.folders[i]
+		e.folders = slices.Delete(e.folders, i, i+1)
+	} else if len(e.folders) >= maxEndpoints {
+		e.folders = slices.Delete(e.folders, 0, 1)
+	}
+	accepted = x.longer <= mostAccepted && x.n >= minAccepted
+	x.n = min(x.n+1, longerOf)
+	if x.longer -= x.longer / float32(x.n); rejected {
+		x.longer += 1 / float32(x.n)
+	}
+	e.folders = append(e.folders, x)
+	return accepted
+}
+
+// folder identifies where the last part of a path is, and the method, or returns 0
+// at the top of the site: there are pages of all kinds.
+func (s *sigStore) folder(ev *scoring.Event) uint64 {
+	path := strings.ToLower(ev.Path)
+	i := strings.LastIndexByte(path, '/')
+	if i <= 0 {
+		return 0
+	}
+	return maphash.String(s.seed, scoring.Verb(ev.Method)+" "+path[:i])
+}
+
 // history is what an event looks like next to those of its group before it.
 type history struct {
 	changed  bool // the payload differs from the one before
 	similar  bool // but not much
 	rejected bool // the application often rejects the group here, and not for what somebody among many mistypes
-	accepted bool // it accepts most of what the group sends here
+	accepted bool // it accepts most of what the group sends here, or if it has not got this, asks for next to it
 	guess    bool // another password for a user, see scoring.Guesses; similar if that is not sure
 	sprayed  bool // the same password for another user, see scoring.Guesses
 	served   bool // it has accepted a request of the group here before; see Evt.ServedBefore
@@ -322,26 +364,34 @@ func groupKind(field string) string {
 func (s *sigStore) history(ev *scoring.Event, e *Evt) map[string]history {
 	s.noteFailing(ev)
 	out := make(map[string]history, len(groupKinds))
-	endpoint := s.endpoint(ev)
+	endpoint, folder := s.endpoint(ev), uint64(0)
+	if !ev.ByBindii {
+		folder = s.folder(ev)
+	}
 	for _, k := range groupKinds {
 		v := groupField(k)(e)
 		if v == "" {
 			continue
 		}
 		key := k + "\x00" + v
-		if el, ok := s.m[key]; ok {
+		el, ok := s.m[key]
+		if ok {
 			s.lru.MoveToFront(el)
-			out[k] = el.Value.(*sigEntry).seen(ev, endpoint, e.Rejected)
-			continue
+		} else {
+			for s.lru.Len() >= s.max {
+				back := s.lru.Back()
+				delete(s.m, back.Value.(*sigEntry).key)
+				s.lru.Remove(back)
+			}
+			el = s.lru.PushFront(&sigEntry{key: key})
+			s.m[key] = el
 		}
-		for s.lru.Len() >= s.max {
-			back := s.lru.Back()
-			delete(s.m, back.Value.(*sigEntry).key)
-			s.lru.Remove(back)
+		ent := el.Value.(*sigEntry)
+		h := ent.seen(ev, endpoint, e.Rejected)
+		if folder != 0 && ent.lookUp(folder, e.Rejected || h.guess) && ev.Status == http.StatusNotFound {
+			h.accepted = true
 		}
-		ent := &sigEntry{key: key}
-		out[k] = ent.seen(ev, endpoint, e.Rejected)
-		s.m[key] = s.lru.PushFront(ent)
+		out[k] = h
 	}
 	rejected := e.Rejected || out["evt.Client.IP"].guess
 	e.crowd = s.crowds.SameBrowser(ev, endpoint, rejected)

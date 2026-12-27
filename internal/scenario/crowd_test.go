@@ -372,3 +372,84 @@ func heldForForms(t *testing.T, all []form) map[string]bool {
 	}
 	return out
 }
+
+// lookUps are pages of a folder that somebody asks for by name.
+func lookUps(r *rand.Rand, net, folder string, addresses, each int, every time.Duration, missing float64) (all []form) {
+	for a := range addresses {
+		for range each {
+			for at := time.Duration(r.Int64N(int64(every))); at < 10*time.Minute; at += every/2 + time.Duration(r.Int64N(int64(every))) {
+				status := 200
+				if r.Float64() < missing {
+					status = 404
+				}
+				all = append(all, form{at, fmt.Sprintf("%s.%d.%d", net, a/250, 1+a%250), folder + kitchen[r.IntN(24)] + "-" + kitchen[r.IntN(24)] + "-" + kitchen[r.IntN(24)], status})
+			}
+		}
+	}
+	return all
+}
+
+func heldForLookUps(t *testing.T, all []form) map[string]bool {
+	t.Helper()
+	sort.SliceStable(all, func(i, j int) bool { return all[i].at < all[j].at })
+	e, out := bundled(t), map[string]bool{}
+	for _, f := range all {
+		x := ev(f.ip, f.at, f.body, f.status)
+		x.Took = 40 * time.Millisecond
+		x.Client.CorrelationKey = "the browser of all"
+		x.SetText(f.body, "", nil)
+		for _, m := range run(e, x) {
+			if m.Action == "log" {
+				continue
+			}
+			for _, a := range m.From {
+				out[a.String()] = true
+			}
+		}
+	}
+	return out
+}
+
+// The staff of forty shops look items up by their codes, some of which nobody knows.
+func TestLookUpsOfShops(t *testing.T) {
+	for _, missing := range []float64{.03, .1} {
+		for seed := range uint64(4) {
+			r := rand.New(rand.NewPCG(seed, 5)) // #nosec G404 -- the same each time
+			if h := heldForLookUps(t, lookUps(r, "10.1", "/api/items/", 40, 5, 20*time.Second, missing)); len(h) > 0 {
+				t.Errorf("seed %d, %.0f%% unknown: %d shops were held", seed, 100*missing, len(h))
+			}
+		}
+	}
+}
+
+// Whoever looks for pages that nobody told them of, from many addresses, is held as
+// before: in a folder of their own, and at the top of a site that others visit.
+func TestLookUpsOfSomebodyWhoSearches(t *testing.T) {
+	for name, c := range map[string]struct {
+		folder  string
+		missing float64
+		others  string // where visitors with the same browser are
+	}{
+		"in a folder":                       {"/admin/", 1, ""},
+		"in a folder, half of it is there":  {"/admin/", .5, ""},
+		"in a folder, others are elsewhere": {"/admin/", .9, "/shop/"},
+		"at the top, where others are":      {"/", .9, "/"},
+	} {
+		for seed := range uint64(4) {
+			r := rand.New(rand.NewPCG(seed, 6)) // #nosec G404 -- the same each time
+			all := lookUps(r, "10.2", c.folder, 20, 1, 15*time.Second, c.missing)
+			if c.others != "" {
+				all = append(all, lookUps(r, "10.1", c.others, 10, 1, 15*time.Second, 0)...)
+			}
+			caught := 0
+			for ip := range heldForLookUps(t, all) {
+				if ip[:4] == "10.2" {
+					caught++
+				}
+			}
+			if caught < 18 {
+				t.Errorf("%s, seed %d: %d of 20 addresses held", name, seed, caught)
+			}
+		}
+	}
+}

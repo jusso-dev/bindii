@@ -99,6 +99,38 @@ func TestOftenAccepted(t *testing.T) {
 	}
 }
 
+// What is next to other things is looked up like them, but it is not the same
+// endpoint: that others take anything says nothing about a form.
+func TestOftenAcceptedInAFolder(t *testing.T) {
+	for name, c := range map[string]struct {
+		path   string
+		status int
+		want   bool
+	}{
+		"an unknown code":         {"/api/items/ab-9", 404, true},
+		"a form":                  {"/api/items/import", 422, false},
+		"elsewhere":               {"/api/users/ab-9", 404, false},
+		"further down":            {"/api/items/ab-1/stock", 404, false},
+		"further up":              {"/api/other", 404, false},
+		"with another method":     {"/api/items/ab-9", 404, false},
+		"known, and now it isn't": {"/api/items/a", 404, true},
+	} {
+		e := engineWith(t, mustParse(t, "name: t/o\ntype: trigger\nversion: 1\nfilter: 'evt.OftenAccepted && evt.Status >= 400'\ndecision: {action: log}\n"))
+		for i := range 10 {
+			x := ev("192.0.2.12", time.Duration(i)*time.Second, "/", 200)
+			x.SetText(fmt.Sprintf("/api/items/%c", 'a'+i), "", nil)
+			e.Process(x, 0)
+		}
+		x := ev("192.0.2.12", time.Minute, "/", c.status)
+		if x.SetText(c.path, "", nil); name == "with another method" {
+			x.Method = "DELETE"
+		}
+		if got := len(e.Process(x, 0)) == 1; got != c.want {
+			t.Errorf("%s: %t", name, got)
+		}
+	}
+}
+
 // Rejections count per endpoint, and only if they are frequent.
 func TestOftenRejected(t *testing.T) {
 	for name, c := range map[string]struct {

@@ -1,15 +1,15 @@
 name: bindii/agentic-proxy-rotation
 description: The same non-common client fingerprint seen from many IP addresses, each with requests of its own that fail (the IP rotation companion to the behaviour scenarios above). Visitors who share a fingerprint and run into the same few errors do not count.
 type: counter
-version: 6
+version: 7
 # During an outage every page may answer 500, and some have a part that never
 # worked. So there it takes a changed payload, errors for much of what is sent, and
 # an address that the application has not served there before. A password that
 # is not refused with an error may be right, and visitors at many addresses who
 # mistype theirs are no attack. Nor are the branches of a company, all with the same
-# browser, whose people fill in a form wrong now and then: most of what they send
-# is accepted.
-filter: "!evt.IsAsset && !evt.Client.CommonKey && evt.Client.CorrelationKey != '' && evt.Rejected && evt.Status >= 400 && (evt.Status < 500 || evt.PayloadChanged && evt.OftenRejected && !evt.Outage) && !evt.PayloadSimilar && !(evt.OftenAccepted && evt.Status in [400, 409, 412, 422] && evt.Guess == 0 && evt.Evasion == '')"
+# browser, whose people fill in a form wrong now and then, or look up a code that
+# the application does not have: most of what they send is accepted.
+filter: "!evt.IsAsset && !evt.Client.CommonKey && evt.Client.CorrelationKey != '' && evt.Rejected && evt.Status >= 400 && (evt.Status < 500 || evt.PayloadChanged && evt.OftenRejected && !evt.Outage) && !evt.PayloadSimilar && !(evt.OftenAccepted && evt.Status in [400, 404, 409, 412, 422] && evt.Guess == 0 && evt.Evasion == '')"
 groupby: evt.Client.CorrelationKey
 distinct: evt.PayloadSig
 spread: evt.Client.IP

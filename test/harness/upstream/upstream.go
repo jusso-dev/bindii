@@ -69,6 +69,7 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("GET /api/items", a.listItems)
 	mux.HandleFunc("GET /api/items/{id}", a.getItem)
 	mux.HandleFunc("POST /api/items", a.createItem)
+	mux.HandleFunc("GET /api/codes/{code}", a.code)
 	mux.HandleFunc("POST /api/search", a.search)
 	mux.HandleFunc("GET /api/me", a.me)
 	mux.HandleFunc("GET /api/dash/{part}", a.me)
@@ -207,6 +208,15 @@ func (a *App) graphql(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.me(w, r)
+}
+
+// code looks up an item by its code. Those that end in x are not known.
+func (a *App) code(w http.ResponseWriter, r *http.Request) {
+	if code := r.PathValue("code"); !strings.HasSuffix(code, "x") {
+		writeJSON(w, http.StatusOK, map[string]string{"code": code})
+		return
+	}
+	writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown code"})
 }
 
 // suggest takes a while to answer, so that someone who types on has gone by

@@ -76,7 +76,7 @@ Benign:
 | `forgetful_user` | People at home who sign in again after each short visit. Every fourth time they mistype the password, sometimes up to four times in a row |
 | `office_sign_in` | The morning of an office: all of its people sign in within two minutes from one address, and mistype as often. All offices have the same company browser, which is not common |
 | `school` | A lesson begins: 60 or 100 pupils sign in within two minutes from one address and with the same managed browser, and mistype as often |
-| `branch` | A branch of a company, whose eight people enter one thing a minute each into the same form and get every tenth wrong at first. All branches have the same company browser, which is not common |
+| `branch` | A branch of a company, whose eight people enter one thing a minute each into the same form, get every tenth wrong at first, and look up codes before, one in twenty of which is unknown. All branches have the same company browser, which is not common |
 
 Adversarial:
 
