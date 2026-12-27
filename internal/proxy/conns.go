@@ -291,6 +291,8 @@ func (t *connTable) relieve() {
 		total -= n
 		of[c.client] -= n
 		closed++
+		// First, so that nobody sees that there are fewer and none closed.
+		t.closed.Add(1)
 		t.remove(c.watchedConn) // the server takes a moment to notice
 		how()
 	}
@@ -351,7 +353,6 @@ func (t *connTable) relieve() {
 	case total-len(idle) <= t.limit:
 		drop(everybody, enough)
 	}
-	t.closed.Add(uint64(closed)) // #nosec G115 -- a count
 	if (closed > 0 || farTooMany) && t.quiet.Allow("connections") {
 		t.log.Warn("too many open connections", "open", before, "limit", t.limit, "closed", closed, "most_from", most, "of_these", mostOf)
 	}
