@@ -307,7 +307,7 @@ bindii-bouncer-cloud cloudflare --key-file /etc/bindii/cloud.key \
 - **Prefix limits:** Cloudflare lists accept single addresses and CIDRs from /8 to /32 (IPv4) and /12 to /128 (IPv6). Wider decisions are not pushed.
 - **Using the list:** reference it from a WAF custom rule, for example `(ip.src in $bindii_blocked)` with action Block.
 - **What it manages:** only items whose comment is `bindii` (`--comment`) are managed. Other items in the list are never touched. An address the operator already lists under another comment is left alone, and those items count against `--limit`.
-- **Operations:** additions that fit in the spare capacity are applied first, then removals, then the remaining additions. A wider prefix replacing narrower ones leaves no gap, and a full list still converges. Bulk operations are polled to completion, and HTTP 429 triggers backoff. If Cloudflare does not accept an address, the bouncer names it in its log and leaves it out for ten minutes. The others are blocked all the same.
+- **Operations:** additions that fit in the spare capacity are applied first, then removals, then the remaining additions. A wider prefix replacing narrower ones leaves no gap, and a full list still converges. Bulk operations are polled to completion, and HTTP 429 triggers backoff. If Cloudflare does not accept an address, the bouncer names it in its log and leaves it out for ten minutes. The others are blocked all the same, blocks that were lifted are removed, and what a refused range would have replaced stays in the list.
 
 **AWS WAF** syncs WAFv2 IP sets, one per address family:
 

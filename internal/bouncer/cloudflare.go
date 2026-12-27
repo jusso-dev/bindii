@@ -9,9 +9,11 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"math/rand/v2"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -35,7 +37,8 @@ type Cloudflare struct {
 	Now     func() time.Time // time.Now if nil
 
 	// refused are the addresses that the list did not take, and until when they
-	// are left out.
+	// are left out. They are remembered for a day longer: if one of them is refused
+	// again, it is for the address, even if nothing else was sent.
 	refused map[string]time.Time
 }
 
@@ -229,10 +232,10 @@ func (c *Cloudflare) Sync(ctx context.Context, want []string) error {
 	if c.Now != nil {
 		now = c.Now
 	}
-	maps.DeleteFunc(c.refused, func(_ string, until time.Time) bool { return !now().Before(until) })
+	maps.DeleteFunc(c.refused, func(_ string, until time.Time) bool { return now().Sub(until) > 24*time.Hour })
 	filtered := make([]string, 0, len(want))
 	for _, w := range want {
-		if _, no := c.refused[w]; !no && !others[w] {
+		if !now().Before(c.refused[w]) && !others[w] {
 			filtered = append(filtered, w)
 		}
 	}
@@ -247,22 +250,43 @@ func (c *Cloudflare) Sync(ctx context.Context, want []string) error {
 	if c.Limit > 0 {
 		first = min(first, max(c.Limit-len(others)-len(have), 0))
 	}
-	if err := c.post(ctx, add[:first]); err != nil {
-		return err
+	refused := c.post(ctx, add[:first])
+	if refused != nil && !errors.Is(refused, errRefused) {
+		return refused
 	}
+	// What is refused keeps no block that was lifted in the list, only what it would
+	// have replaced.
+	var wider []netip.Prefix
+	for _, w := range want {
+		_, no := c.refused[w]
+		if p, err := netip.ParsePrefix(w); err == nil && !p.IsSingleIP() && (no || refused != nil && slices.Contains(add[:first], w)) {
+			wider = append(wider, p)
+		}
+	}
+	remove = slices.DeleteFunc(remove, func(k string) bool {
+		p, err := netip.ParsePrefix(k)
+		return err == nil && slices.ContainsFunc(wider, func(w netip.Prefix) bool { return w.Contains(p.Addr()) && w.Bits() < p.Bits() })
+	})
 	if err := c.remove(ctx, have, remove); err != nil {
 		return err
 	}
-	return c.post(ctx, add[first:])
+	return errors.Join(refused, c.post(ctx, add[first:]))
 }
 
 // post adds addresses. Cloudflare takes all of a batch or nothing, so one address
 // that it does not accept would keep the others out, each time again.
 func (c *Cloudflare) post(ctx context.Context, add []string) error {
+	log, now := c.Log, time.Now
+	if log == nil {
+		log = slog.Default()
+	}
+	if c.Now != nil {
+		now = c.Now
+	}
 	var refused []string
 	taken, search, failed := 0, maxSearch, error(nil)
-	var try func(batch []string) error
-	try = func(batch []string) error {
+	var try func(batch []string, known bool) error
+	try = func(batch []string, known bool) error {
 		items := make([]cfItem, 0, len(batch))
 		for _, k := range batch {
 			items = append(items, cfItem{IP: cfValue(k), Comment: c.Comment})
@@ -274,50 +298,70 @@ func (c *Cloudflare) post(ctx context.Context, add []string) error {
 		switch {
 		case err == nil:
 			taken += len(batch)
+			for _, k := range batch {
+				delete(c.refused, k)
+			}
 			return nil
 		case !errors.Is(err, errRefused):
 			return err
 		case failed == nil:
 			failed = err
 		}
-		if len(batch) == 1 {
-			refused = append(refused, batch[0])
+		if len(batch) == 1 || known && search < 2 {
+			refused = append(refused, batch...)
 			return nil
 		}
 		if search -= 2; search < 0 {
 			return err
 		}
-		if err := try(batch[:len(batch)/2]); err != nil {
+		if err := try(batch[:len(batch)/2], known); err != nil {
 			return err
 		}
-		return try(batch[len(batch)/2:])
+		return try(batch[len(batch)/2:], known)
 	}
-	for i := 0; i < len(add); i += 1000 {
-		if err := try(add[i:min(i+1000, len(add))]); err != nil {
-			return err
+	// Those that were refused before come last, and in another order each time: they
+	// keep no new one out, however many they are.
+	var fresh, known []string
+	for _, k := range add {
+		if _, no := c.refused[k]; no {
+			known = append(known, k)
+		} else {
+			fresh = append(fresh, k)
 		}
 	}
-	if len(refused) == 0 {
-		return nil
+	rand.Shuffle(len(known), func(i, j int) { known[i], known[j] = known[j], known[i] })
+	err := error(nil)
+	for batch := range slices.Chunk(fresh, 1000) {
+		if err = try(batch, false); err != nil {
+			break
+		}
 	}
-	if taken == 0 { // it is not for one of them
-		return failed
+	for batch := range slices.Chunk(known, 1000) {
+		if err != nil {
+			break
+		}
+		err = try(batch, true)
 	}
-	log, now := c.Log, time.Now
-	if log == nil {
-		log = slog.Default()
-	}
-	if c.Now != nil {
-		now = c.Now
-	}
-	log.Warn("cloudflare does not accept some addresses; the others are blocked", "refused", refused, "error", failed.Error())
-	if c.refused == nil {
-		c.refused = map[string]time.Time{}
-	}
+	// What was found is remembered even if the search ends early.
+	var out []string
 	for _, k := range refused {
-		c.refused[k] = now().Add(refusedFor)
+		if c.refused == nil {
+			c.refused = map[string]time.Time{}
+		}
+		if _, again := c.refused[k]; again || taken > 0 {
+			c.refused[k] = now().Add(refusedFor)
+			out = append(out, k)
+		} else { // perhaps nothing at all is accepted now
+			c.refused[k] = now()
+		}
 	}
-	return nil
+	if len(out) > 0 {
+		log.Warn("cloudflare does not accept some addresses; they are left out for now", "refused", out, "error", failed.Error())
+	}
+	if err == nil && len(out) < len(refused) {
+		err = failed
+	}
+	return err
 }
 
 func (c *Cloudflare) remove(ctx context.Context, have map[string]string, remove []string) error {

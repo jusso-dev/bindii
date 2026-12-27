@@ -6,6 +6,7 @@ package smoke
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -129,12 +131,73 @@ func becomes(t *testing.T, what string, want int, f func() int, logs fmt.Stringe
 	t.Fatalf("%s: %d, want %d\n%s", what, got, want, logs)
 }
 
+// cloudAPI stands in for the parts of Cloudflare and AWS WAF that the bouncers use.
+type cloudAPI struct {
+	mu    sync.Mutex
+	lists map[string][]string // what is blocked, by the name of the list
+}
+
+func (c *cloudAPI) list(name string) []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Sorted(slices.Values(c.lists[name]))
+}
+
+func (c *cloudAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	type item struct {
+		ID      string `json:"id"`
+		IP      string `json:"ip"`
+		Comment string `json:"comment"`
+	}
+	reply := func(v any) { _ = json.NewEncoder(w).Encode(v) }
+	if op, ok := strings.CutPrefix(r.Header.Get("X-Amz-Target"), "AWSWAF_20190729."); ok {
+		var in struct {
+			Name      string
+			Addresses []string
+		}
+		if json.NewDecoder(r.Body).Decode(&in) != nil || !strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/") {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if op == "UpdateIPSet" {
+			c.lists[in.Name] = in.Addresses
+		}
+		reply(map[string]any{"LockToken": "lock", "IPSet": map[string]any{"Addresses": c.lists[in.Name]}})
+		return
+	}
+	if r.Header.Get("Authorization") != "Bearer cloud-token" || r.URL.Path != "/accounts/acc/rules/lists/blocked/items" {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	items := []item{}
+	switch r.Method {
+	case http.MethodGet:
+		for _, ip := range c.lists["cloudflare"] {
+			items = append(items, item{ip, ip, "bindii"})
+		}
+	case http.MethodPost:
+		_ = json.NewDecoder(r.Body).Decode(&items)
+		for _, x := range items {
+			c.lists["cloudflare"] = append(c.lists["cloudflare"], x.IP)
+		}
+	case http.MethodDelete:
+		var in struct{ Items []item }
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		for _, x := range in.Items {
+			c.lists["cloudflare"] = slices.DeleteFunc(c.lists["cloudflare"], func(ip string) bool { return ip == x.ID })
+		}
+	}
+	reply(map[string]any{"success": true, "result": items})
+}
+
 func TestPrograms(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds the programs")
 	}
 	dir := t.TempDir()
-	bindii, bouncer := build(t, dir, "bindii"), build(t, dir, "bindii-bouncer-http")
+	bindii, bouncer, cloud := build(t, dir, "bindii"), build(t, dir, "bindii-bouncer-http"), build(t, dir, "bindii-bouncer-cloud")
 	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/shop" {
 			http.NotFound(w, r)
@@ -184,6 +247,42 @@ func TestPrograms(t *testing.T) {
 	becomes(t, "a blocked client at the bouncer", http.StatusForbidden, func() int { return status("http://"+check+"/check", blocked) }, bouncerLog)
 	becomes(t, "another client at the bouncer", http.StatusOK, func() int { return status("http://"+check+"/check", other) }, bouncerLog)
 	stopBouncer()
+
+	// The bouncers for a cloud list what is blocked, and take it off again.
+	edge := &cloudAPI{lists: map[string][]string{}}
+	api := httptest.NewServer(edge)
+	defer api.Close()
+	tokenFile := filepath.Join(dir, "cloud.token")
+	if err := os.WriteFile(tokenFile, []byte("cloud-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLOUDFLARE_API_TOKEN", "")
+	t.Setenv("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "not-a-real-key")
+	t.Setenv("AWS_SESSION_TOKEN", "")
+	common := []string{"-key-file", keyFile, "-api", "http://" + admin, "-interval", "200ms", "-cache"}
+	cfLog, stopCF := start(t, cloud, append([]string{"cloudflare", "-account", "acc", "-list", "blocked", "-token-file", tokenFile, "-api-base", api.URL}, append(common, filepath.Join(dir, "cf.json"))...)...)
+	awsLog, stopAWS := start(t, cloud, append([]string{"aws-waf", "-region", "us-east-1", "-ipv4-set", "four:id4", "-ipv6-set", "six:id6", "-endpoint", api.URL}, append(common, filepath.Join(dir, "aws.json"))...)...)
+	run("decisions", "add", "--scope", "cidr", "--value", "2001:db8:1::/48", "--action", "block", "--duration", "1h")
+	listed := func(list string, want ...string) func() int {
+		return func() int {
+			if slices.Equal(edge.list(list), want) {
+				return http.StatusOK
+			}
+			return 0
+		}
+	}
+	becomes(t, "the list at Cloudflare", http.StatusOK, listed("cloudflare", "2001:db8:1::/48", blocked), cfLog)
+	becomes(t, "the IPv4 set at AWS", http.StatusOK, listed("four", blocked+"/32"), awsLog)
+	becomes(t, "the IPv6 set at AWS", http.StatusOK, listed("six", "2001:db8:1::/48"), awsLog)
+	run("decisions", "delete", "--scope", "cidr", "--value", "2001:db8:1::/48")
+	becomes(t, "the list at Cloudflare without it", http.StatusOK, listed("cloudflare", blocked), cfLog)
+	becomes(t, "the IPv6 set at AWS without it", http.StatusOK, listed("six"), awsLog)
+	stopCF()
+	stopAWS()
+	if s := cfLog.String() + awsLog.String(); strings.Contains(s, "cloud-token") || strings.Contains(s, "not-a-real-key") || strings.Contains(s, key) {
+		t.Error("a bouncer logs a secret")
+	}
 
 	// A change of the configuration is noticed.
 	configure(`"` + blocked + `"`)

@@ -255,6 +255,7 @@ type cfMock struct {
 	calls    []string
 	capacity int
 	refuse   string // a batch with this address is refused as a whole
+	refuses  string // and with one that begins like this
 	closed   int    // every batch gets this status
 }
 
@@ -295,7 +296,9 @@ func (m *cfMock) handler(t *testing.T) http.Handler {
 				_, _ = io.WriteString(w, `{"success":false,"errors":[{"code":10021,"message":"list is full"}]}`)
 				return
 			}
-			if m.closed > 0 || slices.ContainsFunc(in, func(it cfItem) bool { return it.IP == m.refuse }) {
+			if m.closed > 0 || slices.ContainsFunc(in, func(it cfItem) bool {
+				return it.IP == m.refuse || m.refuses != "" && strings.HasPrefix(it.IP, m.refuses)
+			}) {
 				w.WriteHeader(cmp.Or(m.closed, 400))
 				_, _ = io.WriteString(w, `{"success":false,"errors":[{"code":10001,"message":"invalid item"}]}`)
 				return
@@ -437,6 +440,102 @@ func TestCloudflareRefusesOneItem(t *testing.T) {
 	m.closed = 0
 	if err := cf.Sync(context.Background(), want); err != nil || len(m.items) != 2404 {
 		t.Errorf("open again: %v, %d items", err, len(m.items))
+	}
+}
+
+// An address that is refused alone, or many of them, stop neither the removals nor
+// what is new, and what a refused prefix would have replaced stays.
+func TestCloudflareRefusesTheSameAgain(t *testing.T) {
+	m := &cfMock{items: map[string]cfItem{}, refuse: "192.0.2.66"}
+	srv := httptest.NewServer(m.handler(t))
+	defer srv.Close()
+	now := time.Unix(1_800_000_000, 0)
+	cf := &Cloudflare{Account: "acc", ListID: "list", Token: "tok", BaseURL: srv.URL, HTTP: srv.Client(), Limit: 5000, Comment: "bindii",
+		Log: slog.New(slog.DiscardHandler), Now: func() time.Time { return now }}
+	sync := func(want ...string) error { return cf.Sync(context.Background(), want) }
+	has := func(ip string) bool {
+		for _, it := range m.items {
+			if it.IP == ip {
+				return true
+			}
+		}
+		return false
+	}
+	if err := sync("192.0.2.66/32", "198.51.100.1/32", "198.51.100.2/32"); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Hour)
+	if err := sync("192.0.2.66/32", "198.51.100.2/32"); err != nil || has("198.51.100.1") {
+		t.Errorf("a block that was lifted is still there: %v, %v", err, m.items)
+	}
+	// The first time that it is alone, it may be for something else, but the removal is made.
+	cf.refused = nil
+	if err := sync("192.0.2.66/32"); err == nil || has("198.51.100.2") {
+		t.Errorf("alone: %v, %v", err, m.items)
+	}
+	if err := sync("192.0.2.66/32"); err != nil {
+		t.Errorf("alone again: %v", err)
+	}
+	// A prefix that is refused does not take away what it would have replaced.
+	m.refuse = "203.0.113.0/24"
+	if err := sync("203.0.113.7/32"); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if _ = sync("203.0.113.0/24", "198.51.100.3/32"); !has("203.0.113.7") || !has("198.51.100.3") {
+			t.Errorf("the prefix is refused, and the address in it is open: %v", m.items)
+		}
+	}
+	// More are refused than one search finds.
+	m.refuse, m.closed = "", 400
+	var many []string
+	for i := range 40 {
+		many = append(many, fmt.Sprintf("192.0.2.%d/32", i))
+	}
+	for range 20 {
+		_ = sync(many...)
+	}
+	m.closed = 0
+	now = now.Add(time.Hour)
+	if err := sync(append(many, "203.0.113.9/32")...); err != nil || !has("203.0.113.9") || !has("192.0.2.39") {
+		t.Errorf("after many: %v, %d items", err, len(m.items))
+	}
+}
+
+// Forty that are refused, more than one search finds, keep nobody else out, and the
+// bouncer comes to rest: with an error it would wait longer each time.
+func TestCloudflareRefusesMany(t *testing.T) {
+	m := &cfMock{items: map[string]cfItem{}, refuses: "192.0.2."}
+	srv := httptest.NewServer(m.handler(t))
+	defer srv.Close()
+	now := time.Unix(1_800_000_000, 0)
+	cf := &Cloudflare{Account: "acc", ListID: "list", Token: "tok", BaseURL: srv.URL, HTTP: srv.Client(), Limit: 5000, Comment: "bindii",
+		Log: slog.New(slog.DiscardHandler), Now: func() time.Time { return now }}
+	var want []string
+	for i := range 400 {
+		want = append(want, fmt.Sprintf("198.51.100.%d/32", i%250), fmt.Sprintf("203.0.%d.1/32", i%250))
+		if i%10 == 0 {
+			want = append(want, fmt.Sprintf("192.0.2.%d/32", i/10))
+		}
+	}
+	slices.Sort(want)
+	want = slices.Compact(want)
+	for range 30 {
+		_ = cf.Sync(context.Background(), want)
+	}
+	if len(m.items) != 500 {
+		t.Fatalf("%d of 500 are in the list", len(m.items))
+	}
+	for i := range 5 { // they are tried again now and then
+		now = now.Add(time.Hour)
+		m.calls = nil
+		want = append(want, fmt.Sprintf("100.64.0.%d/32", i))
+		if err := cf.Sync(context.Background(), want); err != nil || len(m.items) != 501+i {
+			t.Errorf("hour %d: %v, %d items", i, err, len(m.items))
+		}
+		if len(m.calls) > 40 {
+			t.Errorf("hour %d: %d calls", i, len(m.calls))
+		}
 	}
 }
 
