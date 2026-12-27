@@ -1,6 +1,7 @@
 package identity
 
 import (
+	"cmp"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -8,6 +9,7 @@ import (
 	"hash/maphash"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -108,7 +110,7 @@ func NewCorrelator(secret []byte, rotation time.Duration, threshold int, window 
 		now:       time.Now,
 		threshold: threshold,
 		window:    window,
-		tracker:   newDistinctTracker(maxKeys),
+		tracker:   newDistinctTracker(maxKeys, threshold),
 	}
 }
 
@@ -180,6 +182,9 @@ type distinctTracker struct {
 	mu      sync.Mutex
 	maxKeys int
 	keys    map[string]*ipSet
+	pairs   int // addresses of all keys, at most maxPairs
+	most    int // maxPairs, but for tests
+	enough  int // addresses that say all there is to know about a key
 	seed    maphash.Seed
 	// common holds hashed inputs that were common in the current or the
 	// previous salt period, so the flag survives a rotation.
@@ -196,11 +201,15 @@ type ipSet struct {
 // above any useful "common" threshold.
 const maxIPsPerKey = 1024
 
-func newDistinctTracker(maxKeys int) *distinctTracker {
+// maxPairs bounds the addresses of all keys together, at about 30 bytes each.
+// Whoever has many addresses can send as many fingerprints from each.
+const maxPairs = 500_000
+
+func newDistinctTracker(maxKeys, threshold int) *distinctTracker {
 	if maxKeys <= 0 {
 		maxKeys = 100000
 	}
-	return &distinctTracker{maxKeys: maxKeys, keys: map[string]*ipSet{}, seed: maphash.MakeSeed(),
+	return &distinctTracker{maxKeys: maxKeys, most: maxPairs, enough: min(max(2*threshold, 64), maxIPsPerKey), keys: map[string]*ipSet{}, seed: maphash.MakeSeed(),
 		common: map[uint64]struct{}{}, prevCommon: map[uint64]struct{}{}}
 }
 
@@ -208,7 +217,7 @@ func newDistinctTracker(maxKeys int) *distinctTracker {
 // common inputs moves to prevCommon so popular fingerprints stay common.
 func (t *distinctTracker) rotate() {
 	t.mu.Lock()
-	t.keys = map[string]*ipSet{}
+	t.keys, t.pairs = map[string]*ipSet{}, 0
 	t.prevCommon, t.common = t.common, map[uint64]struct{}{}
 	t.mu.Unlock()
 }
@@ -243,18 +252,23 @@ func (t *distinctTracker) observe(key string, ip netip.Addr, now time.Time, wind
 		t.keys[key] = s
 	}
 	s.lastUsed = nowN
-	if _, ok := s.seen[h]; ok || len(s.seen) < maxIPsPerKey {
+	if _, ok := s.seen[h]; ok {
 		s.seen[h] = nowN
+	} else if len(s.seen) < maxIPsPerKey {
+		if t.pairs >= t.most {
+			if t.shrink(cutoff); t.keys[key] == nil {
+				s.seen = map[uint64]int64{}
+				t.keys[key] = s
+			}
+		}
+		s.seen[h] = nowN
+		t.pairs++
 	}
 	// Pruning is amortised: at most once per second per key, so a busy
 	// common key costs O(1) per request.
 	if nowN-s.lastPrune > int64(time.Second) {
 		s.lastPrune = nowN
-		for k, ts := range s.seen {
-			if ts < cutoff {
-				delete(s.seen, k)
-			}
-		}
+		t.prune(s, cutoff)
 	}
 	return len(s.seen)
 }
@@ -272,6 +286,75 @@ func (t *distinctTracker) count(key string, since time.Time) (n int) {
 	return n
 }
 
+// prune forgets the addresses that a key has not been seen from lately.
+func (t *distinctTracker) prune(s *ipSet, cutoff int64) {
+	for k, ts := range s.seen {
+		if ts < cutoff {
+			delete(s.seen, k)
+			t.pairs--
+		}
+	}
+}
+
+// shrink makes room for more addresses, until a quarter of it is free: what is over
+// goes first, then all but some addresses of the keys that have most, as these
+// have more than it takes to tell that many visitors have them. If that is not
+// enough, keys with one address go, and then those that were not used for longest.
+// A browser that many visitors have is used all the time, and none of thousands that
+// somebody has invented is.
+func (t *distinctTracker) shrink(cutoff int64) {
+	target := t.most / 4 * 3
+	for k, s := range t.keys {
+		if t.prune(s, cutoff); len(s.seen) == 0 && s.lastUsed < cutoff {
+			delete(t.keys, k)
+		}
+	}
+	for most := maxIPsPerKey; t.pairs > target && most > t.enough; {
+		most = max(most/2, t.enough)
+		for _, s := range t.keys {
+			if len(s.seen) <= most {
+				continue
+			}
+			kept := make(map[uint64]int64, most) // a map does not get smaller
+			for k, ts := range s.seen {
+				if len(kept) == most {
+					break
+				}
+				kept[k] = ts
+			}
+			t.pairs -= len(s.seen) - most
+			s.seen = kept
+		}
+	}
+	if t.pairs <= target {
+		return
+	}
+	type aged struct {
+		key  string
+		used int64
+	}
+	rest := make([]aged, 0, len(t.keys))
+	for k, s := range t.keys {
+		if len(s.seen) > 1 {
+			rest = append(rest, aged{k, s.lastUsed})
+		} else if t.pairs > target {
+			t.drop(k, s)
+		}
+	}
+	slices.SortFunc(rest, func(a, b aged) int { return cmp.Compare(a.used, b.used) })
+	for _, x := range rest {
+		if t.pairs <= target {
+			return
+		}
+		t.drop(x.key, t.keys[x.key])
+	}
+}
+
+func (t *distinctTracker) drop(key string, s *ipSet) {
+	t.pairs -= len(s.seen)
+	delete(t.keys, key)
+}
+
 // evict frees space in a batch so the cost is amortised across many new
 // keys, until one sixteenth of capacity is free: idle keys go first, then
 // those seen from the fewest addresses. A client can invent any number of
@@ -285,7 +368,7 @@ func (t *distinctTracker) evict(cutoff int64) {
 				return
 			}
 			if which(s) {
-				delete(t.keys, k)
+				t.drop(k, s)
 			}
 		}
 	}

@@ -417,7 +417,7 @@ func TestCommonFlagSurvivesRotation(t *testing.T) {
 }
 
 func TestTrackerBounded(t *testing.T) {
-	tr := newDistinctTracker(1000)
+	tr := newDistinctTracker(1000, 50)
 	_ = tr
 	now := time.Unix(0, 0)
 	for i := 0; i < 5000; i++ {
