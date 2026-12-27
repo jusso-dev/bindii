@@ -25,17 +25,44 @@ type Drafts struct {
 	mu       sync.Mutex
 	seed     maphash.Seed
 	cur, old map[uint64]*desk // by address and endpoint
+	// begun are when an address has begun its latest forms, at whatever endpoint:
+	// whoever tries things out may have several to go to.
+	begun, oldBegun map[uint64]*starts
+}
+
+// starts are when the latest forms were begun, in nanoseconds.
+type starts struct {
+	at   [maxStarts]int64
+	next int
+}
+
+// begin records that an address begins a form, and reports whether it has begun
+// fewer than maxStarts within a minute.
+func (d *Drafts) begin(host string, now int64) bool {
+	key := maphash.String(d.seed, host)
+	s := d.begun[key]
+	if s == nil {
+		if s = d.oldBegun[key]; s == nil {
+			s = &starts{}
+		}
+		if d.begun == nil || len(d.begun) >= maxDesks {
+			d.begun, d.oldBegun = map[uint64]*starts{}, d.begun
+		}
+		d.begun[key] = s
+	}
+	oldest := &s.at[s.next%maxStarts]
+	few := now-*oldest > int64(time.Minute)
+	*oldest = now
+	s.next++
+	return few
 }
 
 // desk has the latest drafts of an address for an endpoint, the latest last.
 type desk struct {
 	drafts []draft
 	// seen are the latest different forms, those that began one and those that went on.
-	seen []uint32
-	// starts are when the latest forms were begun, in nanoseconds.
-	starts [maxStarts]int64
-	next   int
-	names  map[uint32]struct{} // of all fields there have been
+	seen  []uint32
+	names map[uint32]struct{} // of all fields there have been
 	// goOn is the share of the latest that went on with one before, of n at most
 	// draftsOf. Among what somebody tries out there is always something that has all
 	// of an earlier one. When people fill in forms, nearly all do.
@@ -113,7 +140,7 @@ func (ev *Event) readDraft(body []byte) (all []formValue) {
 		d := json.NewDecoder(bytes.NewReader(body))
 		d.UseNumber()
 		var doc any
-		if d.Decode(&doc) != nil || d.More() {
+		if d.Decode(&doc) != nil || d.More() || sameNameTwice(body) {
 			return nil
 		}
 		all = flatten(nil, "", doc)
@@ -122,6 +149,54 @@ func (ev *Event) readDraft(body []byte) (all []formValue) {
 		return nil
 	}
 	return all
+}
+
+// withoutTime returns a query without the values that are the time, in seconds or
+// milliseconds: some pages add it to each request, so that nothing is cached.
+func withoutTime(query string, now time.Time) string {
+	parts := strings.Split(query, "&")
+	for i, part := range parts {
+		name, value, _ := strings.Cut(part, "=")
+		n, err := strconv.ParseInt(value, 10, 64)
+		if len(value) == 13 {
+			n /= 1000
+		}
+		if err == nil && (len(value) == 10 || len(value) == 13) && max(n-now.Unix(), now.Unix()-n) < 24*60*60 {
+			parts[i] = name
+		}
+	}
+	return strings.Join(parts, "&")
+}
+
+// sameNameTwice reports whether an object in a document has two values with the same
+// name. Bindii sees the last of them, but the application may take the first.
+func sameNameTwice(body []byte) bool {
+	d := json.NewDecoder(bytes.NewReader(body))
+	var names []map[string]struct{} // of the objects around, nil for a list
+	name := false                   // whether the next one is a name
+	for {
+		t, err := d.Token()
+		if err != nil {
+			return false
+		}
+		if name && t != json.Delim('}') {
+			s, _ := t.(string)
+			if _, ok := names[len(names)-1][s]; ok {
+				return true
+			}
+			names[len(names)-1][s], name = struct{}{}, false
+			continue
+		}
+		switch t {
+		case json.Delim('{'):
+			names = append(names, map[string]struct{}{})
+		case json.Delim('['):
+			names = append(names, nil)
+		case json.Delim('}'), json.Delim(']'):
+			names = names[:len(names)-1]
+		}
+		name = len(names) > 0 && names[len(names)-1] != nil
+	}
 }
 
 // flatten adds the values of a document, each with the names on the way to it.
@@ -229,11 +304,8 @@ func (d *Drafts) Note(ev *Event, endpoint uint64) (is Draft) {
 	case !fresh: // many begin with the same letters, and nobody learns anything from that
 		free = now.secret == 0
 	default:
-		oldest, t := &at.starts[at.next%maxStarts], ev.Time.UnixNano()
 		// Another password or code is never a draft.
-		free = now.secret == 0 && t-*oldest > int64(time.Minute)
-		*oldest = t
-		at.next++
+		free = d.begin(ev.HostName(), ev.Time.UnixNano()) && now.secret == 0
 	}
 	now.first = free && i < 0
 	at.n = min(at.n+1, draftsOf)

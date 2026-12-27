@@ -322,3 +322,55 @@ func TestDraftsWithPasswords(t *testing.T) {
 		}
 	}
 }
+
+// Bindii sees the last of two values with the same name, the application may take the
+// first, and a time in the query says nothing.
+func TestDraftsWithNamesTwiceAndTimes(t *testing.T) {
+	for name, c := range map[string]struct {
+		query, body string // with a number, and with what grows
+		want        bool
+	}{
+		"once":                    {"", `{"code":"1","note":"GROWS"}`, true},
+		"twice":                   {"", `{"code":"NUMBER","code":"GROWS"}`, false},
+		"twice, further in":       {"", `{"a":[{"b":{}},{"code":"NUMBER","code":"GROWS"}]}`, false},
+		"once in each of a list":  {"", `{"a":[{"code":"1"},{"code":"GROWS"}]}`, true},
+		"the time in the query":   {"_=TIME", `{"note":"GROWS"}`, true},
+		"a number in the query":   {"code=77NUMBER", `{"note":"GROWS"}`, false},
+		"another time long ago":   {"code=1000NUMBER", `{"note":"GROWS"}`, false},
+		"the same name elsewhere": {"", `{"a":{"code":"1"},"code":"GROWS"}`, true},
+	} {
+		d, got := NewDrafts(), false
+		for i := range 10 {
+			at := t0.Add(time.Duration(i) * time.Second)
+			fill := strings.NewReplacer("NUMBER", fmt.Sprint(100000+i), "GROWS", strings.Repeat("x", 1+i), "TIME", fmt.Sprint(at.UnixMilli()))
+			query, body := fill.Replace(c.query), fill.Replace(c.body)
+			ev := req(client("192.0.2.1", "a browser"), "POST", "/orders/check", query, body, 422)
+			ev.Time, ev.ContentType = at, "application/json"
+			ev.SearchGuess(query, []byte(body), false)
+			got = d.Note(&ev, 1).GoesOn
+		}
+		if got != c.want {
+			t.Errorf("%s: %t", name, got)
+		}
+	}
+}
+
+// An address begins twelve forms a minute, at however many endpoints.
+func TestDraftsAtManyEndpoints(t *testing.T) {
+	d, free := NewDrafts(), 0
+	for i := range 120 { // an empty form and then something new, each second at the next of six
+		body := `{"code":""}`
+		if i%2 == 1 {
+			body = fmt.Sprintf(`{"code":"%d"}`, i*7919)
+		}
+		ev := req(client("192.0.2.1", "a browser"), "POST", "/orders/check", "", body, 422)
+		ev.Time, ev.ContentType = t0.Add(time.Duration(i)*time.Second), "application/json"
+		ev.SearchGuess("", []byte(body), false)
+		if d.Note(&ev, uint64(1+i/2%6)).GoesOn && i%2 == 1 {
+			free++
+		}
+	}
+	if free > 24 {
+		t.Errorf("%d of 60 were free within two minutes", free)
+	}
+}

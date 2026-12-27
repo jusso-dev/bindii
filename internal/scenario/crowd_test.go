@@ -783,6 +783,8 @@ func TestMostlyAccepted(t *testing.T) {
 		"one in four, but wrong forms":    {[]ask{{"192.0.2.1", "/form", 201, 16}, {"192.0.2.1", "/form", 422, 8}, {"192.0.2.1", "/a", 200, 8}}, true},
 		"wrong forms and nothing else":    {[]ask{{"192.0.2.1", "/form", 201, 4}, {"192.0.2.1", "/form", 422, 20}}, false},
 		"one in four, and forbidden":      {[]ask{{"192.0.2.1", "/form", 201, 16}, {"192.0.2.1", "/form", 403, 8}, {"192.0.2.1", "/a", 200, 8}}, false},
+		"three in a row after many":       {[]ask{{"192.0.2.1", "/a", 200, 40}, {"192.0.2.1", "/x", 403, 3}}, true},
+		"one in four, with a trick":       {[]ask{{"192.0.2.1", "/form", 201, 16}, {"192.0.2.1", "/form%", 422, 8}, {"192.0.2.1", "/a", 200, 8}}, false},
 		"long ago":                        {[]ask{{"192.0.2.1", "/x", 403, 30}, {"192.0.2.1", "/a", 200, 90}}, true},
 		"eight wrong passwords":           {[]ask{{"192.0.2.1", "/a", 200, 8}, {"192.0.2.1", "/login", 200, 8}}, false},
 		"eight answers of Bindii":         {[]ask{{"192.0.2.1", "/bindii", 200, 8}}, false},
@@ -796,7 +798,11 @@ func TestMostlyAccepted(t *testing.T) {
 		e := engineWith(t, mustParse(t, "name: t/most\ntype: trigger\nversion: 1\nfilter: \"evt.MostlyAccepted && evt.Path == '/now'\"\ndecision: {action: log}\n"))
 		at := time.Duration(0)
 		send := func(ip, path string, status int) bool {
-			x := ev(ip, at, path, status)
+			trick := path == "/form%"
+			x := ev(ip, at, strings.TrimSuffix(path, "%"), status)
+			if trick {
+				x.Encoding |= scoring.EncDouble
+			}
 			x.Client.CorrelationKey, x.IsAsset, x.ByBindii = "k", path == "/a.png", path == "/bindii"
 			if path == "/draft" {
 				body := []byte(`{"text":"` + strings.Repeat("x", 1+int(at/time.Second)) + `"}`)
