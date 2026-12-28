@@ -283,7 +283,7 @@ func upgradesToHTTP(h http.Header) bool {
 }
 
 // StripForwarded removes the headers a proxy uses to describe the client:
-// Forwarded, X-Real-Ip and everything under X-Forwarded-, and X-Script-Name, which
+// Forwarded, everything under X-Forwarded-, those in namesClient, and X-Script-Name, which
 // some applications (pgAdmin, calibre-web) cut off the path. From a peer that is
 // trusted they stay.
 //
@@ -312,7 +312,7 @@ func StripForwarded(h http.Header, trusted bool) {
 		switch {
 		case name == "Daphne-Root-Path" || lookalike && (name == "Script-Name" || name == "Path-Info"):
 			delete(h, k)
-		case name == "Forwarded" || name == "X-Real-Ip" || name == "X-Script-Name" || strings.HasPrefix(name, "X-Forwarded-"):
+		case name == "Forwarded" || namesClient[name] || name == "X-Script-Name" || strings.HasPrefix(name, "X-Forwarded-"):
 			if lookalike || !trusted {
 				delete(h, k)
 			}
@@ -324,6 +324,15 @@ func StripForwarded(h http.Header, trusted bool) {
 			}
 		}
 	}
+}
+
+// namesClient has the other headers in which proxies, clouds and CDNs name the
+// client. Many applications and libraries believe any of them, some before
+// X-Forwarded-For.
+var namesClient = map[string]bool{
+	"X-Real-Ip": true, "Client-Ip": true, "X-Client-Ip": true, "True-Client-Ip": true, "X-Cluster-Client-Ip": true,
+	"X-Original-Forwarded-For": true, "Cf-Connecting-Ip": true, "Cf-Connecting-Ipv6": true, "Cf-Pseudo-Ipv4": true,
+	"Fastly-Client-Ip": true, "Fly-Client-Ip": true, "X-Azure-Clientip": true, "X-Azure-Socketip": true, "X-Appengine-User-Ip": true,
 }
 
 // notInNames reports what the names of ordinary header fields do not have.
