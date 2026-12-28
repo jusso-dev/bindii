@@ -144,6 +144,9 @@ func (k *Keys) Add(ctx context.Context, name, perm string) (string, error) {
 		}
 		return "", err
 	}
+	k.mu.Lock()
+	delete(k.seen, name) // that was another key
+	k.mu.Unlock()
 	return key, k.reload()
 }
 
@@ -168,7 +171,7 @@ func (k *Keys) List(ctx context.Context) ([]Bouncer, error) {
 	out := make([]Bouncer, 0, len(k.cache))
 	for _, b := range k.cache {
 		// What could not be saved has happened all the same.
-		if t := k.seen[b.Name]; t.After(b.LastSeen) && t.After(b.CreatedAt) {
+		if t := k.seen[b.Name]; t.After(b.LastSeen) && !t.Before(b.CreatedAt) {
 			b.LastSeen = t
 		}
 		out = append(out, b)

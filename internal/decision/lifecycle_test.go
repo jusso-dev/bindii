@@ -631,6 +631,14 @@ func TestContactThatCannotBeSaved(t *testing.T) {
 	if err != nil || len(list) != 1 || time.Since(list[0].LastSeen) > time.Minute {
 		t.Fatalf("%+v, %v; want a bouncer that was seen just now", list, err)
 	}
+	// Clocks are coarse on some systems: it may have been used in the instant when it
+	// was made.
+	keys.mu.Lock()
+	keys.seen["fw"] = list[0].CreatedAt
+	keys.mu.Unlock()
+	if list, err = keys.List(t.Context()); err != nil || !list[0].LastSeen.Equal(list[0].CreatedAt) {
+		t.Fatalf("%+v, %v; want a bouncer that was seen when it was made", list, err)
+	}
 	// Another key with the same name has not been used yet.
 	if err := keys.Delete(t.Context(), "fw"); err != nil {
 		t.Fatal(err)
