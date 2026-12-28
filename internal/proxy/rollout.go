@@ -646,6 +646,9 @@ func (g *RolloutGate) followStore(s *decision.Store) {
 	g.syncStore()
 	seldom := logging.NewErrorLimiter(time.Hour) // they are worked out with each reload, and for each new client
 	s.OnLeftOut(func(d decision.Decision, n int) {
+		if d.Shadow || d.Action != decision.ActionBlock || g.Mode() == config.ModeShadow {
+			return // no firewall or edge blocks it; a change of the mode works them out again
+		}
 		if seldom.Allow(d.Value) {
 			g.log.Warn("allowlisted networks stay blocked at the bouncers, because a decision can only carry some of them as exceptions; allow wider networks, or block narrower ones",
 				"network", d.Value, "left_out", n, "scenario", d.Scenario, "origin", d.Origin)

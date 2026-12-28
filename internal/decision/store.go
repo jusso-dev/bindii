@@ -343,13 +343,17 @@ func (s *Store) exemption(f ExemptFunc, d Decision) (bool, []string) {
 		}
 		return ps[i].Addr().Less(ps[j].Addr())
 	})
+	ps = slices.Compact(ps) // an allowlisted address may be remembered as well
 	out := make([]string, 0, min(len(ps), maxExcept))
-	var kept []netip.Prefix
+	// There can be 100,000 of them, so each is looked up in what is kept rather
+	// than compared with all of it.
+	kept := make(map[netip.Prefix]bool, maxExcept)
+	var lengths []int // of the kept ones, each once
 	left := 0
 	for _, p := range ps {
 		inside := false
-		for _, k := range kept {
-			if k.Bits() <= p.Bits() && k.Contains(p.Addr()) {
+		for _, b := range lengths {
+			if k, err := p.Addr().Prefix(b); err == nil && kept[k] {
 				inside = true
 				break
 			}
@@ -361,7 +365,10 @@ func (s *Store) exemption(f ExemptFunc, d Decision) (bool, []string) {
 			left++
 			continue
 		}
-		kept = append(kept, p)
+		kept[p] = true
+		if n := len(lengths); n == 0 || lengths[n-1] != p.Bits() { // they come in order
+			lengths = append(lengths, p.Bits())
+		}
 		out = append(out, p.String())
 	}
 	if tell := s.leftOut.Load(); left > 0 && tell != nil {
