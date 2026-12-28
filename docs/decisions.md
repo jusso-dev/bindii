@@ -214,6 +214,7 @@ The nftables backend works like this:
 - **Flushed by others:** a configuration for nftables usually begins with `flush ruleset`, so loading it again takes the bouncer's table away as well. The bouncer makes it again with the next change of a decision, and at the latest when it resynchronises (`--resync`, ten minutes by default). To close that gap at once, restart the bouncer afterwards.
 - **Validation:** every address and CIDR is validated before insertion. CIDRs shorter than /16 (IPv4) or /32 (IPv6) are refused unless `--allow-broad-cidrs` is set.
 - **Scope:** only `block` decisions on `ip` and `cidr` scopes are enforced.
+- **Where it works:** the kernel sees the address that a packet comes from. Behind a load balancer, a CDN or another proxy that is the address of that, whatever `X-Forwarded-For` says, so nobody is blocked there. Run the bouncer where the visitors connect, or use the one for your load balancer or CDN. Load balancers that pass packets on with the address of the client are fine.
 - **Privileges:** it needs `CAP_NET_ADMIN`.
 
 Where nftables is unavailable, it falls back to ipset plus iptables/ip6tables:

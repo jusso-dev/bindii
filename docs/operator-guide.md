@@ -11,7 +11,7 @@ How to deploy, roll out, tune and run Bindii in production. For the design see [
 | **Sidecar** | Kubernetes, one Bindii per application pod, listening in front of the app container on localhost. | The Helm chart's values as a template, or the container image added to your pod |
 | **Bouncers with an existing proxy** | You keep Nginx, Caddy, Traefik, Cloudflare or AWS WAF at the edge and enforce Bindii's decisions there, or block at L3/L4 with nftables. | [decisions.md](decisions.md), Bouncers |
 
-These combine. A common production layout is Bindii as the reverse proxy plus the nftables bouncer on the same host, so addresses Bindii blocks are dropped in the kernel before they reach any listener.
+These combine. A common production layout is Bindii as the reverse proxy plus the nftables bouncer on the same host, so addresses Bindii blocks are dropped in the kernel before they reach any listener. That needs visitors to connect to this host themselves: behind a load balancer or CDN, all packets come from that, and the nftables bouncer blocks nobody ([decisions.md](decisions.md)).
 
 ### Packages and systemd
 
