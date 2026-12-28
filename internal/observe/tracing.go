@@ -278,8 +278,9 @@ func (t *Tracing) StartRequest(ctx context.Context, r *http.Request, route strin
 	incoming := r.Header.Get("traceparent") != ""
 	pctx := t.Prop.Extract(ctx, propagation.HeaderCarrier(r.Header))
 	psc := trace.SpanContextFromContext(pctx)
-	ctx, span := t.Tracer.Start(pctx, "bindii "+r.Method+" "+route, trace.WithSpanKind(trace.SpanKindServer),
-		trace.WithAttributes(semconv.HTTPRequestMethodKey.String(r.Method), attribute.String("http.route", route)))
+	name, method := spanMethod(r.Method)
+	ctx, span := t.Tracer.Start(pctx, "bindii "+name+" "+route, trace.WithSpanKind(trace.SpanKindServer),
+		trace.WithAttributes(append(method, attribute.String("http.route", route))...))
 	sc := span.SpanContext()
 	var head bool
 	switch {
@@ -301,6 +302,18 @@ func (t *Tracing) StartRequest(ctx context.Context, r *http.Request, route strin
 		t.Prop.Inject(out, propagation.HeaderCarrier(r.Header))
 	}
 	return ctx, span
+}
+
+// spanMethod returns what stands for a method in the name of a span, and its
+// attributes. Tracing systems keep statistics for every name, and a client can
+// make up methods without end, so only those of the convention are used there.
+func spanMethod(m string) (name string, attrs []attribute.KeyValue) {
+	switch m {
+	case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodDelete, http.MethodConnect,
+		http.MethodOptions, http.MethodTrace, http.MethodPatch, "QUERY":
+		return m, []attribute.KeyValue{semconv.HTTPRequestMethodKey.String(m)}
+	}
+	return "HTTP", []attribute.KeyValue{semconv.HTTPRequestMethodOther, semconv.HTTPRequestMethodOriginal(Sanitise(m, 64))}
 }
 
 // StartStage starts a child span for a pipeline stage.

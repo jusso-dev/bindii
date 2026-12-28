@@ -107,7 +107,7 @@ Cardinality is bounded:
 
 ## OpenTelemetry tracing
 
-Each request gets a server span (`bindii GET <route>`) with a child span for every pipeline stage (`stage identity`, `stage scoring`, `stage scenario`, and so on). Spans are exported over OTLP, using gRPC by default or HTTP with `exporter: otlphttp`. TLS is used unless `insecure: true` is set, which is only allowed for a loopback collector.
+Each request gets a server span (`bindii GET <route>`, or `bindii HTTP <route>` for a method that HTTP itself does not define, which is then in `http.request.method_original`) with a child span for every pipeline stage (`stage identity`, `stage scoring`, `stage scenario`, and so on). Spans are exported over OTLP, using gRPC by default or HTTP with `exporter: otlphttp`. TLS is used unless `insecure: true` is set, which is only allowed for a loopback collector.
 
 Sampling is decision-aware:
 - Every request is recorded.
