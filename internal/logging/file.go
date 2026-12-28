@@ -134,10 +134,10 @@ func (l *File) rotate() error {
 			l.f = nil
 		}
 	}
-	renamed := os.Rename(l.path, l.old(0))
+	renamed := atomicfile.RenameSoon(l.path, l.old(0))
 	if err := l.open(); err != nil {
 		if renamed == nil {
-			_ = os.Rename(l.old(0), l.path)
+			_ = atomicfile.RenameSoon(l.old(0), l.path)
 		}
 		return err
 	}
@@ -164,7 +164,7 @@ func (l *File) shelve() error {
 		free++
 	}
 	for i := free - 1; i >= 0; i-- {
-		if err := os.Rename(l.old(i), l.old(i+1)); err != nil {
+		if err := atomicfile.RenameSoon(l.old(i), l.old(i+1)); err != nil {
 			return err
 		}
 	}

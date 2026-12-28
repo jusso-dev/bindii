@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -623,10 +622,10 @@ func TestDecisionLogStaysWithinItsSize(t *testing.T) {
 		e.Status = i
 		l.Log(e)
 	}
-	// Close does not wait for ever, and a busy disk may take longer.
-	last := []byte(`"status":` + strconv.Itoa(n-1) + `,`)
+	// Close does not wait for ever, and a busy disk may take longer. The file is left
+	// alone meanwhile: Windows renames none that somebody reads.
 	for start := time.Now(); time.Since(start) < time.Minute; time.Sleep(10 * time.Millisecond) {
-		if b, _ := os.ReadFile(path); bytes.Contains(b, last) { // #nosec G304 -- test file
+		if written, _, _ := l.Stats(); written == n {
 			break
 		}
 	}
