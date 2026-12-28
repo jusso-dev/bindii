@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/jusso-dev/bindii/internal/config"
 	"github.com/jusso-dev/bindii/internal/identity"
@@ -164,6 +165,10 @@ func loadOrCreateSecret(path, dataDir string) ([]byte, error) {
 		path = filepath.Join(dataDir, "correlation.secret")
 	}
 	b, err := os.ReadFile(path) // #nosec G304 -- operator supplied path
+	for try := 0; err == nil && len(b) < 16 && try < 20; try++ {
+		time.Sleep(50 * time.Millisecond) // another replica may be writing it
+		b, err = os.ReadFile(path)        // #nosec G304 -- operator supplied path
+	}
 	if err == nil {
 		if len(b) < 16 {
 			return nil, fmt.Errorf("%s: secret shorter than 16 bytes", path)
