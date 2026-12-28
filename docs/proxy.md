@@ -70,6 +70,7 @@ Some headers are removed whoever sends them, because a proxy in front passes on 
 
 - **A path in `X-Original-URL` or `X-Rewrite-URL`.** Some frameworks and servers (IIS with URL rewriting, Zend Framework 1, old versions of Symfony and Drupal) serve it instead of the path that was asked for, which is the one that Bindii has inspected and compared with the allowlist. A whole address (`https://...`) from a trusted proxy stays: nginx tells a login service with it what the visitor wants (`auth_request`).
 - **Names with something else than hyphens**, such as `X_Forwarded_For` or `X.Forwarded.For`. CGI, WSGI and Rack do not tell the first from `X-Forwarded-For`, and PHP neither of them.
+- **Where the application is mounted**, in `SCRIPT_NAME`, `PATH_INFO` or `Daphne-Root-Path`. Some servers for Python cut that off the path, so `/status/admin` would become `/admin` after Bindii has compared it with the allowlist. Set it in the server's own configuration.
 
 Hop-by-hop headers (including any listed in `Connection`) are never forwarded. Request smuggling defences rely on Go's HTTP parser, which rejects conflicting `Content-Length` and `Transfer-Encoding`.
 

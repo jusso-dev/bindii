@@ -100,7 +100,7 @@ Notes on each kind of allowlist:
 - **Reloading:** all allowlists reload with the configuration. A CIDR file that fails to load keeps the previous allowlist and logs an error.
 - **CIDR files:** one CIDR or address per line, with `#` comments allowed. A file may hold at most one million entries. Lookups are indexed by prefix length, so a large file does not slow requests down.
 - **ASN allowlists:** set them with `asns` or with `asn_files` (one ASN per line, written `64500` or `AS64500`). They need ASN enrichment (`identity.geoip.asn_db`).
-- **Paths:** `/` covers the whole site, not only the home page; `bindii config validate` warns about it. Paths are cleaned before matching, so neither `/status/../admin` nor `/status/..;/admin` (which some upstreams serve as `/admin`) matches a `/status/` prefix entry. It has to match however often an upstream may decode it, and a path with a `..` segment never matches, because servers disagree about where `/admin/..;/status/` leads. Nor does a path that begins with two slashes: `//status/admin` is `/status/admin` to some applications, and `/admin` to those that read it as an address with the host `status`, as `new URL(req.url, base)` does in Node. If your monitoring asks for `//healthz`, correct its address.
+- **Paths:** `/` covers the whole site, not only the home page; `bindii config validate` warns about it. Paths are cleaned before matching, so neither `/status/../admin` nor `/status/..;/admin` (which some upstreams serve as `/admin`) matches a `/status/` prefix entry. It has to match however often an upstream may decode it, and a path with a `..` segment never matches, because servers disagree about where `/admin/..;/status/` leads. Nor does a path that begins with two slashes: `//status/admin` is `/status/admin` to some applications, and `/admin` to those that read it as an address with the host `status`, as `new URL(req.url, base)` does in Node. If your monitoring asks for `//healthz`, correct its address. Only the path counts, not the method or the query: do not list a path that is answered by an application which chooses the page by a parameter, as WordPress does with `?rest_route=` on any path.
 - **User agents:** a user agent alone is trivially spoofed, so it is never enough. Every user agent entry must name the source networks it is trusted from.
 
 ### Verified crawlers
@@ -244,7 +244,7 @@ These commands work on the daemon's state directory (`state.data_dir`), so run t
   - would-be actions by outcome, action and scenario;
   - the top affected IPs, ASNs, paths and user agents;
   - allowlisted clients that would have been hit;
-  - possible false positives: clients that would have been enforced and afterwards completed at least 10 successful requests, spanning at least a minute, with no detection firing.
+  - possible false positives: clients that would have been enforced and afterwards completed at least 10 successful requests, spanning at least a minute, with no detection firing. The report remembers 20,000 flagged clients. When that is full, those that have been quiet for a while make room, and count as flagged again if they come back.
 
   Use it to decide when to move from shadow to canary to enforce.
 - **`resume`** asks the running daemon to clear forced shadow and waits for it to confirm. If the daemon does not confirm within `--wait`, the request is withdrawn, so a daemon started later does not resume with no operator present.

@@ -291,7 +291,8 @@ type Reason string
 
 // readings are the paths an upstream may take a request to, cleaned: some
 // decode twice, or stop at the first escape that is not one and go on after
-// it.
+// it. With a tab or a line break in it, nobody can say: new URL() and urlsplit()
+// drop them, and make ".." of what was none.
 type readings struct {
 	path [6]string
 	n    int // 0 when nobody can say where it leads
@@ -299,7 +300,7 @@ type readings struct {
 
 func readingsOf(reqPath string) (r readings) {
 	for r.n < len(r.path) {
-		if climbs(reqPath) || namesHost(reqPath) {
+		if strings.ContainsAny(reqPath, "\t\r\n") || climbs(reqPath) || namesHost(reqPath) {
 			break
 		}
 		r.path[r.n] = CleanPath(reqPath)
@@ -333,8 +334,17 @@ func climbs(p string) bool {
 // namesHost reports whether a path begins with two slashes, written in any way.
 // Whoever reads //status/admin as a relative reference (RFC 3986, 4.2), as
 // new URL(req.url, base) does in Node, takes status for a host, and serves /admin.
+// So do /.//status/admin and /;/status/admin, once somebody has cleaned them.
 func namesHost(p string) bool {
-	return len(p) > 1 && (p[0] == '/' || p[0] == '\\') && (p[1] == '/' || p[1] == '\\')
+	if p == "" || p[0] != '/' && p[0] != '\\' {
+		return false
+	}
+	end := strings.IndexAny(p[1:], "/\\")
+	if end < 0 {
+		return false
+	}
+	first, _, _ := strings.Cut(p[1:1+end], ";")
+	return first == "" || first == "."
 }
 
 // match reports whether an entry covers the path however it is read.

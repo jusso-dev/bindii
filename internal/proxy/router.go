@@ -293,6 +293,10 @@ func upgradesToHTTP(h http.Header) bool {
 // address there, which stays. The other is any of these names with something
 // else than hyphens: to CGI, WSGI and Rack an underscore is the same, and to PHP
 // a full stop.
+//
+// Nor does anybody say where the application is mounted. Some servers for Python
+// take it from SCRIPT_NAME or Daphne-Root-Path and cut it off the path: with
+// /status there, /status/admin is /admin.
 func StripForwarded(h http.Header, trusted bool) {
 	for k, values := range h {
 		name, lookalike := k, strings.ContainsFunc(k, notInNames)
@@ -305,6 +309,8 @@ func StripForwarded(h http.Header, trusted bool) {
 			}, k))
 		}
 		switch {
+		case name == "Daphne-Root-Path" || lookalike && (name == "Script-Name" || name == "Path-Info"):
+			delete(h, k)
 		case name == "Forwarded" || name == "X-Real-Ip" || strings.HasPrefix(name, "X-Forwarded-"):
 			if lookalike || !trusted {
 				delete(h, k)
