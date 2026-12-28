@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -29,6 +30,7 @@ type CheckHandler struct {
 
 	checks, denied atomic.Uint64
 	warned         atomic.Int64 // when an unusable header was last logged
+	blind          atomic.Int64 // when noteBlind last logged
 }
 
 // DefaultHeaders are the client address headers read by default. Only
@@ -101,6 +103,30 @@ func (h *CheckHandler) unknownClient(r *http.Request) {
 	h.Log.Error("the proxy's client address header cannot be read; its requests are not checked", "remote", r.RemoteAddr, "headers", h.Headers)
 }
 
+// noteBlind says, once an hour, that what is checked is the proxy and not its
+// clients: it names none, or it is not one of those that may. Every client gets
+// through then, and all seems well.
+func (h *CheckHandler) noteBlind(r *http.Request, checked netip.Addr) {
+	peer, err := netip.ParseAddrPort(r.RemoteAddr)
+	if h.Log == nil || err != nil || peer.Addr().Unmap().WithZone("") != checked {
+		return
+	}
+	named := slices.ContainsFunc(h.Headers, func(name string) bool { return r.Header.Get(name) != "" })
+	if named == h.trusted(checked) {
+		return // it is its own client, or asks for itself
+	}
+	now := time.Now().UnixNano()
+	last := h.blind.Load()
+	if now-last < int64(time.Hour) || !h.blind.CompareAndSwap(last, now) {
+		return
+	}
+	if named {
+		h.Log.Warn("a proxy that is not in --trusted-proxies names a client, which is ignored: its own address is checked instead, and nobody behind it is denied", "remote", r.RemoteAddr)
+		return
+	}
+	h.Log.Warn("the proxy sends no client address, so its own is checked and nobody behind it is denied; have it set one of the headers", "remote", r.RemoteAddr, "headers", h.Headers)
+}
+
 // ServeHTTP implements the check endpoint.
 func (h *CheckHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
@@ -126,6 +152,8 @@ func (h *CheckHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ip, ok := h.ClientIP(r)
 	if !ok {
 		h.unknownClient(r)
+	} else {
+		h.noteBlind(r, ip)
 	}
 	if !ok && h.FailClosed || ok && h.Matcher.Blocked(ip) {
 		h.denied.Add(1)

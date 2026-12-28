@@ -234,6 +234,7 @@ bindii-bouncer-http --key-file /etc/bindii/http.key --listen 127.0.0.1:8081 \
 `GET /check` returns 200 (allow) or 403 (deny) for the client address:
 
 - **Client address:** it reads `X-Forwarded-For`, but only from `--trusted-proxies`. The header is read right to left, skipping trusted proxies, so entries a client supplies itself are ignored. An address may carry a port. If a trusted proxy's header cannot be read, the bouncer logs an error and allows the request, or denies it with `--fail-closed`. `X-Real-IP` is not read by default, because Traefik ForwardAuth passes client headers through unchanged. Enable it with `--headers X-Real-IP,X-Forwarded-For` only when every proxy in front overwrites it, as the Nginx and Caddy examples below do.
+- **Behind a proxy that it does not know:** list the address the proxy has as the bouncer sees it, such as `172.18.0.0/16` for one in another container. Otherwise the proxy's own address is checked for everybody, and nobody is denied. The bouncer warns about that, and about a proxy that sends no client address.
 - **Actions:** by default only `block` decisions deny; use `--actions block,tarpit` to deny more.
 - **Health:** `GET /healthz` reports health. With `--fail-closed` it returns 503 when Bindii has been unreachable.
 
