@@ -26,6 +26,9 @@ func warnings(c *Config) (out []string) {
 	if d := c.Observability.DecisionsLog; d.Enabled && d.MaxSizeMB > 0 && (d.File == "" || d.File == "stderr") {
 		out = append(out, "observability.decisions_log.max_size_mb does nothing without a file: whatever collects stderr has to limit it")
 	}
+	if m := c.Observability.Metrics; m.Enabled && m.BearerTokenFile == "" && !IsLoopbackAddr(c.Server.AdminListen) {
+		out = append(out, "server.admin_listen is not loopback, and whoever can reach it can read /metrics, with the paths of the decoys, without a token: set observability.metrics.bearer_token_file")
+	}
 	return out
 }
 

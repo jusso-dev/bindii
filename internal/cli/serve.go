@@ -152,9 +152,6 @@ func buildComponents(prov config.Provider, logger *slog.Logger, info BuildInfo) 
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = w.Write([]byte("ok\n"))
 	})
-	if cfg.Observability.Metrics.Enabled {
-		admin.Handle("GET /metrics", observe.Default.Handler())
-	}
 	decisions := proxySrv.NewDecisionAPI()
 	if decisions != nil {
 		decisions.Register(admin)
@@ -182,6 +179,20 @@ func buildComponents(prov config.Provider, logger *slog.Logger, info BuildInfo) 
 	if err != nil {
 		_ = audit.Close()
 		return nil, fmt.Errorf("admin token: %w", err)
+	}
+	if mc := cfg.Observability.Metrics; mc.Enabled {
+		// Who has set a token for the metrics does not expect that anybody on the
+		// network can read them here. On loopback nothing changes.
+		file := ""
+		if !config.IsLoopbackAddr(cfg.Server.AdminListen) {
+			file = mc.BearerTokenFile
+		}
+		h, err := metricsHandler(file, token)
+		if err != nil {
+			_ = audit.Close()
+			return nil, err
+		}
+		admin.Handle("GET /metrics", h)
 	}
 	api := adminapi.New(adminapi.Options{Backend: backend, Token: token, Audit: audit, UI: cfg.Admin.UI, Log: logger})
 	api.Register(admin)
@@ -233,8 +244,9 @@ func buildComponents(prov config.Provider, logger *slog.Logger, info BuildInfo) 
 }
 
 // metricsHandler serves /metrics, requiring a bearer token when a token
-// file is configured (always for a non-loopback listener).
-func metricsHandler(tokenFile string) (http.Handler, error) {
+// file is configured (always for a non-loopback listener of its own). The tokens
+// in also are as good.
+func metricsHandler(tokenFile string, also ...string) (http.Handler, error) {
 	h := observe.Default.Handler()
 	if tokenFile == "" {
 		return h, nil
@@ -245,7 +257,11 @@ func metricsHandler(tokenFile string) (http.Handler, error) {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if !ok || subtle.ConstantTimeCompare([]byte(got), []byte(tok)) != 1 {
+		right := subtle.ConstantTimeCompare([]byte(got), []byte(tok))
+		for _, t := range also {
+			right |= subtle.ConstantTimeCompare([]byte(got), []byte(t))
+		}
+		if !ok || right != 1 {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="bindii-metrics"`)
 			http.Error(w, "unauthorised", http.StatusUnauthorized)
 			return

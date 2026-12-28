@@ -60,7 +60,7 @@ Turning features on or off, file paths and endpoints need a restart.
 
 ## Prometheus metrics
 
-`/metrics` is served on the admin listener. It is also served on `observability.metrics.listen` if that is set, and that listener requires a bearer token whenever it is not on loopback. The dedicated listener speaks plain HTTP, so when it is not on loopback, put it behind a TLS-terminating proxy or reach it over a private network, so the token does not cross an untrusted network in clear text.
+`/metrics` is served on the admin listener. If that is not on loopback and `bearer_token_file` is set, it requires that token or the admin token there; without one, whoever can reach the listener can read the metrics, and `bindii config validate` warns about it. It is also served on `observability.metrics.listen` if that is set, and that listener requires a bearer token whenever it is not on loopback. The dedicated listener speaks plain HTTP, so when it is not on loopback, put it behind a TLS-terminating proxy or reach it over a private network, so the token does not cross an untrusted network in clear text.
 
 | Metric | Type | Labels |
 | --- | --- | --- |
