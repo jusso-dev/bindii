@@ -20,6 +20,12 @@ func warnings(c *Config) (out []string) {
 			out = append(out, `allowlist.paths has "/": a path that ends in / covers everything below it, here the whole site, and nothing is ever held up`)
 		}
 	}
+	if c.Mode == ModeCanary && c.Rollout.CanaryPercent == 0 {
+		out = append(out, "rollout.canary_percent is 0: with mode canary nobody is held, as in shadow mode")
+	}
+	if !c.Scoring.Enabled && !c.Scenarios.Enabled && !c.Deception.Enabled {
+		out = append(out, "scoring, scenarios and deception are all off: nothing looks for attackers, and only your own decisions and those of feeds hold anybody")
+	}
 	if c.Logging.MaxSizeMB > 0 && c.Logging.File == "" {
 		out = append(out, "logging.max_size_mb does nothing without logging.file: whatever collects stderr has to limit it")
 	}
