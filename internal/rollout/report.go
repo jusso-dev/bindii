@@ -78,6 +78,9 @@ const (
 	// dropAfter is how long a flagged client has to have done nothing normal to
 	// make room for others: visitors go on within minutes, a scanner does not.
 	dropAfter = 10 * time.Minute
+	// dropVisitorAfter is the same for one that has done something normal since, but
+	// too little for a possible false positive.
+	dropVisitorAfter = time.Hour
 	// FPMinClean successful clean requests after being flagged mark a
 	// possible false positive.
 	FPMinClean = 10
@@ -116,6 +119,19 @@ func (c *counter) top(n int) []Counted {
 		out = out[:n]
 	}
 	return out
+}
+
+// innocent reports whether a client is a possible false positive.
+func (f *flagged) innocent() bool {
+	return f.clean.Load() >= FPMinClean && time.Duration(f.lastSeen.Load()-f.last.Load()) >= fpMinSpan
+}
+
+// idle reports whether nobody will take a client for a visitor any more.
+func (f *flagged) idle(now time.Time) bool {
+	if f.clean.Load() == 0 {
+		return f.last.Load() < now.Add(-dropAfter).UnixNano()
+	}
+	return !f.innocent() && max(f.last.Load(), f.lastSeen.Load()) < now.Add(-dropVisitorAfter).UnixNano()
 }
 
 type flagged struct {
@@ -221,9 +237,8 @@ func (r *Reporter) makeRoom(now time.Time) {
 		return
 	}
 	r.dropped = now
-	before := now.Add(-dropAfter).UnixNano()
 	r.flagged.Range(func(k, v any) bool {
-		if f := v.(*flagged); f.clean.Load() == 0 && f.last.Load() < before {
+		if v.(*flagged).idle(now) {
 			if _, there := r.flagged.LoadAndDelete(k); there {
 				r.nflagged.Add(-1)
 				r.seededFlagged++
@@ -267,8 +282,7 @@ func (r *Reporter) snapshot(now time.Time, n int) Report {
 	rep.FlaggedClients += uint64(r.nflagged.Load())
 	r.flagged.Range(func(k, v any) bool {
 		f := v.(*flagged)
-		c := f.clean.Load()
-		if c >= FPMinClean && time.Duration(f.lastSeen.Load()-f.last.Load()) >= fpMinSpan {
+		if c := f.clean.Load(); f.innocent() {
 			rep.PossibleFalsePositives++
 			rep.FalsePositives = append(rep.FalsePositives, FalsePositive{IP: k.(netip.Addr).String(), FlaggedAt: f.at, CleanAfter: c})
 		}
@@ -333,9 +347,9 @@ func (r *Reporter) Seed(rep Report) {
 // Reset clears the aggregate.
 func (r *Reporter) Reset(now time.Time) {
 	r.mu.Lock()
+	defer r.mu.Unlock() // makeRoom counts what it forgets
 	r.reset(now)
 	r.seededFP, r.seededFlagged, r.dropped = 0, 0, time.Time{}
-	r.mu.Unlock()
 	r.requests.Store(0)
 	r.flagged.Range(func(k, _ any) bool { r.flagged.Delete(k); return true })
 	r.nflagged.Store(0)
