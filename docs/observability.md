@@ -84,6 +84,7 @@ Turning features on or off, file paths and endpoints need a restart.
 | `bindii_tarpit_active_connections` | gauge | |
 | `bindii_tarpit_seconds_total` | counter | |
 | `bindii_canary_reuse_total` | counter | |
+| `bindii_events_dropped_total` | counter | `engine` (`scoring`, `scenario`) |
 | `bindii_state_entries` | gauge | `key_kind` |
 | `bindii_state_evictions_total` | counter | |
 | `bindii_feed_version_info` | gauge | `source`, `version` |

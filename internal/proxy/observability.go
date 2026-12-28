@@ -304,6 +304,16 @@ func registerObsMetrics() {
 			})
 			return []observe.Sample{{Value: float64(n)}}
 		})
+		reg.CounterFunc("bindii_events_dropped_total", "Requests that scoring or the scenarios did not look at, because too many came at once.", []string{"engine"}, func() []observe.Sample {
+			var scored, matched uint64
+			eachObs(func(o *ObservabilityService) {
+				scored += o.s.score.Engine.Stats().Dropped
+				if o.s.scen != nil {
+					matched += o.s.scen.Dropped()
+				}
+			})
+			return []observe.Sample{{Labels: []string{"scenario"}, Value: float64(matched)}, {Labels: []string{"scoring"}, Value: float64(scored)}}
+		})
 		reg.GaugeFunc("bindii_state_entries", "Behaviour state entries by key kind.", []string{"key_kind"}, func() []observe.Sample {
 			sum := map[string]int{}
 			eachObs(func(o *ObservabilityService) {

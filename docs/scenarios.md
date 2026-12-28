@@ -195,7 +195,7 @@ Safety limits, enforced at load time because scenarios can come from feeds:
 - Each event is evaluated against every enabled scenario within `scenarios.budget` (default 200 microseconds). When the budget is exceeded the remaining scenarios are skipped for that event and counted (`bindii_scenario_budget_exceeded_total`). The starting scenario rotates per event so that, under sustained pressure, skipping is spread across all scenarios rather than always hitting the same ones.
 - Scenarios receive every request whether or not behavioural scoring is enabled.
 - Panics in a scenario are recovered; a scenario that panics three times is disabled and reported.
-- Events reach the engine through a bounded queue (`scenarios.queue_size`); a full queue drops and counts events rather than slowing responses.
+- Events reach the engine through a bounded queue (`scenarios.queue_size`); a full queue drops and counts events rather than slowing responses. `bindii status` says so for ten minutes, and `bindii_events_dropped_total` counts them: watch it, because what is dropped is not looked at.
 - Decisions respect the rollout mode and allowlists ([rollout.md](rollout.md)) and go to the decision store.
 
 `BenchmarkEngine50Scenarios` processes about 55,000 events per second through 50 loaded scenarios on one core, above the 10,000 per second target.

@@ -45,6 +45,7 @@ type ScenarioService struct {
 	wg         sync.WaitGroup
 	report     scenario.LoadReport
 	dropped    atomic.Uint64
+	lastDrop   atomic.Int64 // when, in Unix nanoseconds
 	// onUpdate receives the names of scenarios a reload added or changed
 	// (the rollback breaker watches spikes right after an update).
 	onUpdate func(source string, names []string)
@@ -241,6 +242,7 @@ func (s *ScenarioService) Observe(rc *RequestContext) {
 	case s.queue <- scenarioItem{ev: e, score: score}:
 	default:
 		s.dropped.Add(1)
+		s.lastDrop.Store(time.Now().UnixNano())
 	}
 }
 
