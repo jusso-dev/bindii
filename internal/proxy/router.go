@@ -229,6 +229,10 @@ func newReverseProxy(target *url.URL, tr *http.Transport, preserveHost bool, o R
 						"component", "proxy", "upstream", target.Host)
 				})
 			}
+			// A proxy in front may speak HTTP/3 where Bindii does not.
+			if !PeerTrusted(res.Request.RemoteAddr, trusted) {
+				keepAltSvc(res.Header, res.Request.Header.Get("X-Forwarded-Host"))
+			}
 			// ReverseProxy adds an announced trailer to the header field of
 			// the same name, and sends both values as the trailer. It keeps
 			// apart those that were not announced.
