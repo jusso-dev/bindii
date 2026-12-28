@@ -37,7 +37,8 @@ type Store struct {
 	// client or network. Such decisions (all but enforce_in_shadow ones)
 	// are marked Exempt: still enforced at L7, where the gate applies the
 	// allowlist per request, but withheld from bouncers.
-	exempt atomic.Pointer[ExemptFunc]
+	exempt  atomic.Pointer[ExemptFunc]
+	leftOut atomic.Pointer[func(d Decision, n int)]
 	// adding is held for reading while a decision's exemption is computed
 	// and stored, and reexempt while the stored ones are recomputed, so
 	// that a verdict from before an allowlist change never overwrites one
@@ -306,17 +307,18 @@ type ExemptFunc func(Decision) (exempt bool, except []string)
 // maxExcept bounds the exceptions on one decision. A CIDR containing more
 // allowlisted networks keeps the widest maxExcept exceptions (covering the
 // most addresses); the narrower remainder stays blocked at bouncers and is
-// logged, while L7 still applies the full allowlist.
+// reported to OnLeftOut, while L7 still applies the full allowlist.
 const maxExcept = 64
-
-// ExceptOverflow counts decisions whose exceptions were truncated.
-var ExceptOverflow atomic.Uint64
 
 // SetExempt installs the allowlist exemption check.
 func (s *Store) SetExempt(f ExemptFunc) { s.exempt.Store(&f) }
 
+// OnLeftOut registers what is told how many exceptions a decision cannot carry,
+// each time they are worked out. It must not call the store.
+func (s *Store) OnLeftOut(f func(d Decision, n int)) { s.leftOut.Store(&f) }
+
 // exemption evaluates f for d.
-func exemption(f ExemptFunc, d Decision) (bool, []string) {
+func (s *Store) exemption(f ExemptFunc, d Decision) (bool, []string) {
 	if d.EnforceInShadow {
 		return false, nil
 	}
@@ -343,6 +345,7 @@ func exemption(f ExemptFunc, d Decision) (bool, []string) {
 	})
 	out := make([]string, 0, min(len(ps), maxExcept))
 	var kept []netip.Prefix
+	left := 0
 	for _, p := range ps {
 		inside := false
 		for _, k := range kept {
@@ -355,11 +358,14 @@ func exemption(f ExemptFunc, d Decision) (bool, []string) {
 			continue
 		}
 		if len(kept) == maxExcept {
-			ExceptOverflow.Add(1)
-			break
+			left++
+			continue
 		}
 		kept = append(kept, p)
 		out = append(out, p.String())
+	}
+	if tell := s.leftOut.Load(); left > 0 && tell != nil {
+		(*tell)(d, left)
 	}
 	sort.Strings(out)
 	return false, out
@@ -421,7 +427,7 @@ func (s *Store) add(_ context.Context, d Decision) (Decision, bool, error) {
 	defer s.adding.RUnlock()
 	d.Exempt, d.Except = false, nil
 	if f := s.exempt.Load(); f != nil {
-		d.Exempt, d.Except = exemption(*f, d)
+		d.Exempt, d.Except = s.exemption(*f, d)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -739,7 +745,7 @@ func (s *Store) applyExemption(f ExemptFunc, cand []Decision) int {
 	}
 	want := make(map[int64]ex, len(cand))
 	for _, d := range cand {
-		e, x := exemption(f, d)
+		e, x := s.exemption(f, d)
 		want[d.ID] = ex{e, x}
 	}
 	ids := make([]int64, 0, len(want))

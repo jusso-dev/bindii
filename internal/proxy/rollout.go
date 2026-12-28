@@ -644,6 +644,13 @@ func (g *RolloutGate) followStore(s *decision.Store) {
 	g.store = s
 	g.mu.Unlock()
 	g.syncStore()
+	seldom := logging.NewErrorLimiter(time.Hour) // they are worked out with each reload, and for each new client
+	s.OnLeftOut(func(d decision.Decision, n int) {
+		if seldom.Allow(d.Value) {
+			g.log.Warn("allowlisted networks stay blocked at the bouncers, because a decision can only carry some of them as exceptions; allow wider networks, or block narrower ones",
+				"network", d.Value, "left_out", n, "scenario", d.Scenario, "origin", d.Origin)
+		}
+	})
 	defer s.Reexempt() // restored decisions meet the current allowlist
 	s.SetExempt(func(d decision.Decision) (bool, []string) {
 		st := g.settings.Load()
