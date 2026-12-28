@@ -30,7 +30,7 @@ func run(args []string) int {
 	listen := fs.String("listen", "127.0.0.1:8081", "address for GET /check and GET /healthz")
 	trusted := fs.String("trusted-proxies", "127.0.0.1/32,::1/128", "comma-separated proxies allowed to set client address headers")
 	headers := fs.String("headers", strings.Join(bouncer.DefaultHeaders, ","), "client address headers, in order of preference (X-Real-IP only if every proxy in front overwrites it)")
-	actions := fs.String("actions", "block", "decision actions to deny (comma-separated: block, tarpit, challenge)")
+	actions := fs.String("actions", "block", bouncer.ActionsUsage)
 	failClosed := fs.Bool("fail-closed", false, "deny every request when the Decision API has been unreachable for three resync intervals (default: keep the last known decisions)")
 	showVersion := fs.Bool("version", false, "print the version")
 	if err := bouncer.Parse(fs, args); err != nil {
@@ -63,6 +63,7 @@ func run(args []string) int {
 		log.Error("invalid --actions", "error", err.Error())
 		return 2
 	}
+	c.Actions = acts
 	m := client.NewMatcher(acts...)
 	cl, err := c.NewClient("bindii-bouncer-http/"+version, []string{"ip", "cidr"}, m, log)
 	if err != nil {

@@ -31,6 +31,8 @@ type Common struct {
 	Resync    time.Duration
 	LogLevel  string
 	LogFormat string
+	// Actions are what the bouncer enforces, set by the program after parsing.
+	Actions []string
 }
 
 // Register adds the common flags.
@@ -143,7 +145,7 @@ func (c *Common) NewClient(name string, scopes []string, h client.Handler, log *
 		return nil, err
 	}
 	return client.New(client.Options{URL: c.API, Key: key, Scopes: scopes, CacheFile: c.CacheFile, Resync: c.Resync,
-		HTTPClient: hc, Handler: h, Log: log, UserAgent: name})
+		HTTPClient: hc, Handler: reportsLeftOut(h, c.Actions, log), Log: log, UserAgent: name})
 }
 
 // SignalContext returns a context cancelled on SIGINT or SIGTERM.

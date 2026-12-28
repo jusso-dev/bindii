@@ -198,6 +198,16 @@ Common flags:
 - `--ca-cert` for a private CA. TLS verification is always on.
 - `--cache` for the decision cache file.
 
+### What bouncers enforce
+
+By default a bouncer acts on `block` only, and **nothing that comes with Bindii blocks**: its scenarios and decoys ask for `tarpit` and `challenge`, which Bindii itself applies to the requests that it gets. So with the defaults a bouncer enforces your own `block` decisions, those of feeds, and those of scenarios that you have changed. It logs a warning if decisions exist and it enforces none of them.
+
+To have it deny whom Bindii holds, start it with `--actions block,tarpit`:
+
+- **At an HTTP proxy or CDN** that is much the same for the client: no pages, instead of very slow ones. Bindii does not see them any more, so its tarpit and decoys learn nothing further.
+- **In the firewall** it goes further. Everything from the address is dropped, such as SSH and mail, and for everybody who shares it: a decoy hit holds an address for 24 hours, and an office or a mobile network may be behind it. Shorten the decisions first (`scenarios.overrides`, `deception.hit_decision_duration`), or leave this to Bindii.
+- `challenge` is for people who may be mistaken for an attacker. They can pass it at Bindii and not at a bouncer, so do not add it without a reason.
+
 ### bindii-bouncer-nft (L3/L4)
 
 ```sh
@@ -213,7 +223,7 @@ The nftables backend works like this:
 - **No fail-open gap:** setup never deletes the table, so on a restart existing elements keep blocking until the first snapshot. A snapshot flushes and reloads the sets in one atomic transaction. A delta changes only the affected elements, also in one transaction (removals and additions together). If an incremental update fails, the sets are reloaded in full.
 - **Flushed by others:** a configuration for nftables usually begins with `flush ruleset`, so loading it again takes the bouncer's table away as well. The bouncer makes it again with the next change of a decision, and at the latest when it resynchronises (`--resync`, ten minutes by default). To close that gap at once, restart the bouncer afterwards.
 - **Validation:** every address and CIDR is validated before insertion. CIDRs shorter than /16 (IPv4) or /32 (IPv6) are refused unless `--allow-broad-cidrs` is set.
-- **Scope:** only `block` decisions on `ip` and `cidr` scopes are enforced.
+- **Scope:** only decisions on `ip` and `cidr` scopes are enforced, and only `block` unless `--actions` says otherwise.
 - **Where it works:** the kernel sees the address that a packet comes from. Behind a load balancer, a CDN or another proxy that is the address of that, whatever `X-Forwarded-For` says, so nobody is blocked there. Run the bouncer where the visitors connect, or use the one for your load balancer or CDN. Load balancers that pass packets on with the address of the client are fine.
 - **Privileges:** it needs `CAP_NET_ADMIN`.
 
@@ -236,7 +246,7 @@ bindii-bouncer-http --key-file /etc/bindii/http.key --listen 127.0.0.1:8081 \
 
 - **Client address:** it reads `X-Forwarded-For`, but only from `--trusted-proxies`. The header is read right to left, skipping trusted proxies, so entries a client supplies itself are ignored. An address may carry a port. If a trusted proxy's header cannot be read, the bouncer logs an error and allows the request, or denies it with `--fail-closed`. `X-Real-IP` is not read by default, because Traefik ForwardAuth passes client headers through unchanged. Enable it with `--headers X-Real-IP,X-Forwarded-For` only when every proxy in front overwrites it, as the Nginx and Caddy examples below do.
 - **Behind a proxy that it does not know:** list the address the proxy has as the bouncer sees it, such as `172.18.0.0/16` for one in another container. Otherwise the proxy's own address is checked for everybody, and nobody is denied. The bouncer warns about that, and about a proxy that sends no client address.
-- **Actions:** by default only `block` decisions deny; use `--actions block,tarpit` to deny more.
+- **Actions:** by default only `block` decisions deny; use `--actions block,tarpit` to deny more ([What bouncers enforce](#what-bouncers-enforce)).
 - **Health:** `GET /healthz` reports health. With `--fail-closed` it returns 503 when Bindii has been unreachable.
 
 Nginx (`auth_request`):
@@ -286,7 +296,7 @@ http:
 
 ### bindii-bouncer-cloud (Cloudflare and AWS WAF)
 
-Cloud bouncers enforce only `block` decisions on `ip` and `cidr` scopes. L7 scopes (correlation, client, session, JA4) can only be enforced at L7.
+Cloud bouncers enforce only `block` decisions, unless `--actions` says otherwise, on `ip` and `cidr` scopes. L7 scopes (correlation, client, session, JA4) can only be enforced at L7.
 
 Syncing works like this:
 

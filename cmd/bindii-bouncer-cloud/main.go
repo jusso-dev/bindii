@@ -70,21 +70,30 @@ func apiClient() *http.Client {
 	return &http.Client{Timeout: 60 * time.Second, Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, TLSHandshakeTimeout: 10 * time.Second}}
 }
 
-func common(fs *flag.FlagSet, name string) (*bouncer.Common, *time.Duration, *bool) {
+func common(fs *flag.FlagSet, name string) (*bouncer.Common, *time.Duration, *bool, *string) {
 	var c bouncer.Common
 	c.Register(fs, name)
 	interval := fs.Duration("interval", 30*time.Second, "minimum time between pushes (batches changes; cloud APIs are rate limited)")
 	broad := fs.Bool("allow-broad-cidrs", false, "allow CIDRs shorter than /16 (IPv4) or /32 (IPv6)")
-	return &c, interval, broad
+	actions := fs.String("actions", "block", bouncer.ActionsUsage)
+	return &c, interval, broad, actions
 }
 
-func runSync(name string, c *bouncer.Common, targets []bouncer.CloudTarget, interval time.Duration, broad bool) int {
+func runSync(name string, c *bouncer.Common, targets []bouncer.CloudTarget, interval time.Duration, broad bool, actions string) int {
 	log := c.Logger(name)
+	acts, err := bouncer.ParseActions(actions)
+	if err != nil {
+		log.Error("invalid --actions", "error", err.Error())
+		return 2
+	}
+	c.Actions = acts
 	ctx, stop := bouncer.SignalContext()
 	defer stop()
 	var syncs []*bouncer.CloudSync
 	for _, t := range targets {
-		syncs = append(syncs, bouncer.NewCloudSync(t, interval, broad, log))
+		s := bouncer.NewCloudSync(t, interval, broad, log)
+		s.Actions = acts
+		syncs = append(syncs, s)
 	}
 	cl, err := c.NewClient(name+"/"+version, []string{"ip", "cidr"}, fanout(syncs), log)
 	if err != nil {
@@ -101,7 +110,7 @@ func runSync(name string, c *bouncer.Common, targets []bouncer.CloudTarget, inte
 
 func runCloudflare(args []string) int {
 	fs := flag.NewFlagSet("bindii-bouncer-cloud cloudflare", flag.ContinueOnError)
-	c, interval, broad := common(fs, "bindii-bouncer-cloud")
+	c, interval, broad, actions := common(fs, "bindii-bouncer-cloud")
 	account := fs.String("account", os.Getenv("CLOUDFLARE_ACCOUNT_ID"), "Cloudflare account ID (env CLOUDFLARE_ACCOUNT_ID)")
 	list := fs.String("list", "", "IP list ID to manage")
 	tokenFile := fs.String("token-file", "", "file holding the API token, mode 0600 (or env CLOUDFLARE_API_TOKEN)")
@@ -121,12 +130,12 @@ func runCloudflare(args []string) int {
 		return 2
 	}
 	t := &bouncer.Cloudflare{Account: *account, ListID: *list, Token: tok, BaseURL: *base, HTTP: apiClient(), Limit: *limit, Comment: *comment, Log: c.Logger("bindii-bouncer-cloud")}
-	return runSync("bindii-bouncer-cloud", c, []bouncer.CloudTarget{t}, *interval, *broad)
+	return runSync("bindii-bouncer-cloud", c, []bouncer.CloudTarget{t}, *interval, *broad, *actions)
 }
 
 func runAWS(args []string) int {
 	fs := flag.NewFlagSet("bindii-bouncer-cloud aws-waf", flag.ContinueOnError)
-	c, interval, broad := common(fs, "bindii-bouncer-cloud")
+	c, interval, broad, actions := common(fs, "bindii-bouncer-cloud")
 	region := fs.String("region", os.Getenv("AWS_REGION"), "AWS region (us-east-1 for CLOUDFRONT scope; env AWS_REGION)")
 	scope := fs.String("scope", "REGIONAL", "REGIONAL or CLOUDFRONT")
 	v4 := fs.String("ipv4-set", "", "IPv4 IP set as name:id")
@@ -171,7 +180,7 @@ func runAWS(args []string) int {
 		targets = append(targets, &bouncer.AWSWAF{Region: *region, Scope: *scope, SetName: name, ID: id, Family: fam,
 			Endpoint: ep, Creds: creds, HTTP: apiClient(), Now: time.Now})
 	}
-	return runSync("bindii-bouncer-cloud", c, targets, *interval, *broad)
+	return runSync("bindii-bouncer-cloud", c, targets, *interval, *broad, *actions)
 }
 
 // fanout feeds several cloud syncs from one client.

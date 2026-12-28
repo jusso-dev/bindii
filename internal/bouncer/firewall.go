@@ -129,6 +129,7 @@ func ElementOf(d client.Decision, now time.Time, allowBroad bool) (Element, erro
 type Firewall struct {
 	Backend    Backend
 	AllowBroad bool
+	Actions    []string // to block for; only block if there are none
 	Log        *slog.Logger
 	Now        func() time.Time
 
@@ -360,7 +361,7 @@ func (f *Firewall) hold(d client.Decision) (held, bool) {
 }
 
 func (f *Firewall) accept(d client.Decision) (Element, bool) {
-	if d.Shadow || d.Action != "block" {
+	if !enforces(f.Actions, d) {
 		return Element{}, false
 	}
 	e, err := ElementOf(d, f.Now(), f.AllowBroad)

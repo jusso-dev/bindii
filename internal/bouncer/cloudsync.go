@@ -30,6 +30,7 @@ type CloudTarget interface {
 type CloudSync struct {
 	Target     CloudTarget
 	AllowBroad bool
+	Actions    []string // to block for; only block if there are none
 	// Interval batches changes: the target is reconciled at most this
 	// often (cloud APIs are rate limited).
 	Interval time.Duration
@@ -105,7 +106,7 @@ func (s *CloudSync) Desired() []string {
 	seen := map[netip.Prefix]bool{}
 	var out []string
 	for _, d := range ds {
-		if d.Shadow || d.Action != "block" {
+		if !enforces(s.Actions, d) {
 			continue
 		}
 		e, err := ElementOf(d, now, s.AllowBroad)

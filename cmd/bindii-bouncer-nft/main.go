@@ -24,6 +24,7 @@ func run(args []string) int {
 	c.Register(fs, "bindii-bouncer-nft")
 	backend := fs.String("backend", "auto", "auto, nftables or ipset")
 	allowBroad := fs.Bool("allow-broad-cidrs", false, "allow CIDRs shorter than /16 (IPv4) or /32 (IPv6)")
+	actions := fs.String("actions", "block", bouncer.ActionsUsage)
 	uninstall := fs.Bool("uninstall", false, "remove the bouncer's table (or ipsets and chain) and exit")
 	keep := fs.Bool("keep-on-exit", true, "leave blocked addresses in place on exit (they expire by timeout); false removes the table")
 	showVersion := fs.Bool("version", false, "print the version")
@@ -35,6 +36,12 @@ func run(args []string) int {
 		return 0
 	}
 	log := c.Logger("bindii-bouncer-nft")
+	acts, err := bouncer.ParseActions(*actions)
+	if err != nil {
+		log.Error("invalid --actions", "error", err.Error())
+		return 2
+	}
+	c.Actions = acts
 	ctx, stop := bouncer.SignalContext()
 	defer stop()
 	if *uninstall {
@@ -56,6 +63,7 @@ func run(args []string) int {
 		return 1
 	}
 	fw := bouncer.NewFirewall(b, *allowBroad, log)
+	fw.Actions = acts
 	cl, err := c.NewClient("bindii-bouncer-nft/"+version, []string{"ip", "cidr"}, fw, log)
 	if err != nil {
 		log.Error("cannot start", "error", err.Error())
