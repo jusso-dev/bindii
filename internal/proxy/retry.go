@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 )
 
 // retryTransport sends an idempotent request again, once, when it was not to
@@ -88,4 +89,31 @@ func idempotent(method string) bool {
 		return true
 	}
 	return false
+}
+
+type dialFunc = func(ctx context.Context, network, addr string) (net.Conn, error)
+
+// dialWaits is how long dialAgain waits before each further attempt.
+var dialWaits = [...]time.Duration{10 * time.Millisecond, 50 * time.Millisecond, 200 * time.Millisecond}
+
+// dialAgain dials again when the connection is reset before it is established.
+// macOS and the BSDs do that when an application has more new connections waiting
+// than it takes at the moment; Linux lets them wait. Nothing has been sent by then,
+// so this is safe for every request.
+func dialAgain(dial dialFunc) dialFunc {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := dial(ctx, network, addr)
+		for _, wait := range dialWaits {
+			if err == nil || !errors.Is(err, syscall.ECONNRESET) {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return nil, err
+			case <-time.After(wait):
+			}
+			conn, err = dial(ctx, network, addr)
+		}
+		return conn, err
+	}
 }

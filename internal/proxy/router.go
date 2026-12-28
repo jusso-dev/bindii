@@ -142,7 +142,7 @@ func newTransport(o RouterOptions, h2c bool) *http.Transport {
 	d := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
 	tr := &http.Transport{
 		Proxy:                 nil, // never route upstream traffic through environment proxies
-		DialContext:           d.DialContext,
+		DialContext:           dialAgain(d.DialContext),
 		MaxIdleConns:          512,
 		MaxIdleConnsPerHost:   128,
 		IdleConnTimeout:       o.IdleConnTimeout,
