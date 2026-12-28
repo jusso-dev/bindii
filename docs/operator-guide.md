@@ -127,6 +127,7 @@ Key values:
 | `replicaCount`, `autoscaling.enabled` | `1`, `false` | More than one replica needs `persistence.enabled=false` and a common secret ([More than one Bindii](#more-than-one-bindii)); the chart refuses otherwise |
 | `adminService.enabled` | `false` | Exposes the admin listener (Decision API) in the cluster with TLS from `adminService.tlsSecret`, for bouncers |
 | `nftBouncer.enabled` | `false` | The nftables bouncer as a DaemonSet on the host network |
+| `nftBouncer.actions` | `block` | What it blocks addresses for. Nothing that comes with Bindii blocks, so read [What bouncers enforce](decisions.md#what-bouncers-enforce) |
 
 **Running Bindii behind an Ingress or Gateway.** Route your Ingress or HTTPRoute to Bindii's Service, and set `upstream.url` to your application's Service. Set `config.server.trusted_proxies` to your ingress controller's pod CIDR so Bindii takes the client address from `X-Forwarded-For`. Without it, every request appears to come from the ingress controller.
 

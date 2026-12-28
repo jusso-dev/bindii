@@ -48,6 +48,11 @@ spec:
             - --api={{ .Values.nftBouncer.apiURL }}
             - --key-file=/run/secrets/bindii/{{ .Values.nftBouncer.keySecretKey }}
             - --cache=/var/lib/bindii-bouncer-nft/decisions.json
+            {{- with .Values.nftBouncer.actions }}
+            {{- if ne . "block" }}
+            - --actions={{ . }}
+            {{- end }}
+            {{- end }}
             {{- if .Values.nftBouncer.caConfigMap }}
             - --ca-cert=/etc/bindii/ca/{{ .Values.nftBouncer.caConfigMapKey }}
             {{- end }}

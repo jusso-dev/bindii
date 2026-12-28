@@ -193,6 +193,10 @@ nftBouncer:
   # admin listener (loopback by default): expose it with admin TLS and
   # admin.allow_remote, then point this at that address.
   apiURL: ""
+  # Decisions to block addresses for (comma-separated: block, tarpit,
+  # challenge). What comes with Bindii only asks for tarpit and challenge; read
+  # "What bouncers enforce" in docs/decisions.md before you add them.
+  actions: block
   # Secret holding the bouncer key, and the key name within it.
   keySecret: ""
   keySecretKey: nft.key
