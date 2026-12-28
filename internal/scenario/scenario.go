@@ -509,6 +509,23 @@ func fieldList() string {
 	return strings.Join(names, ", ")
 }
 
+// Warnings says what is valid in the scenario and does nothing. That is no error,
+// because a feed or a directory with such a file has worked so far, but whoever
+// wrote it thinks that it protects them.
+func (s *Scenario) Warnings() (out []string) {
+	if s.action != "log" && s.Decision.Duration == 0 {
+		out = append(out, fmt.Sprintf("%s: matches are only logged and nobody gets the %s, because decision.duration is missing", s.Name, s.action))
+	}
+	guesses := s.filter != nil && s.filter.usesGuesses || s.cleared != nil && s.cleared.usesGuesses
+	for _, st := range s.steps {
+		guesses = guesses || st.Filter != nil && st.Filter.usesGuesses
+	}
+	if guesses && !historyGroupable(s.GroupBy) {
+		out = append(out, s.Name+": evt.PasswordRetried and evt.Sprayed are never true with this groupby; use "+strings.Join(groupKinds, ", "))
+	}
+	return out
+}
+
 // Action returns the decision action name.
 func (s *Scenario) Action() string { return s.action }
 

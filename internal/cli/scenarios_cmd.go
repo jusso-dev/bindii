@@ -159,6 +159,11 @@ the scenarios the configuration loads (bundled, local and feed scenarios).`,
 			msgs := []string{}
 			add := func(list []*scenario.Scenario, errs scenario.Errors) {
 				good += len(list)
+				for _, s := range list {
+					for _, w := range s.Warnings() {
+						g.warn(safe(w))
+					}
+				}
 				for _, e := range errs {
 					msgs = append(msgs, e.Error())
 				}

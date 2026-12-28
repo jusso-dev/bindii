@@ -175,6 +175,7 @@ Safety limits, enforced at load time because scenarios can come from feeds:
 - At most 256 AST nodes and 2,048 characters per expression.
 - `matches` needs a constant pattern of at most 512 characters, compiled as RE2 (linear time; no backreferences), so patterns cannot cause ReDoS. At most 8 `matches` operators per expression.
 - String fields are truncated to 4 KiB before evaluation, so a filter's cost depends on the event shape, not on attacker-chosen lengths.
+- What is valid and does nothing is a warning, in the log and from `bindii scenarios validate`: a `decision` with an action other than `log` and no `duration` (nobody gets it, matches are only logged), and `evt.PasswordRetried` or `evt.Sprayed` with a `groupby` for which they are never true.
 - Bounded numbers: `capacity` up to 10,000, `threshold` up to 100,000, windows up to 24 h, decision durations up to 30 days, up to 16 sequence steps and 16 labels; files up to 256 KiB.
 - Write regular expressions as backquoted raw strings (`` `^/\.env` ``) to avoid double escaping.
 

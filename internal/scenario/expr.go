@@ -202,6 +202,8 @@ type Filter struct {
 	// UsesHistory reports a reference to one of historyFields (found in the
 	// AST, so string literals do not count).
 	UsesHistory bool
+	// usesGuesses reports one to a guessField in the same way.
+	usesGuesses bool
 }
 
 // String returns the source.
@@ -214,6 +216,9 @@ func (f *Filter) String() string {
 
 // historyFields are those that depend on what the group sent before.
 var historyFields = []string{"PayloadChanged", "PayloadSimilar", "OftenRejected", "OftenAccepted", "OftenCreates"}
+
+// guessFields depend on the passwords that the group sent before.
+var guessFields = []string{"Sprayed", "PasswordRetried"}
 
 // CompileFilter compiles a boolean expression. Empty means always true.
 func CompileFilter(src string) (*Filter, error) {
@@ -239,7 +244,7 @@ func CompileFilter(src string) (*Filter, error) {
 	if v.err != nil {
 		return nil, v.err
 	}
-	return &Filter{src: src, prog: prog, UsesHistory: v.usesHistory}, nil
+	return &Filter{src: src, prog: prog, UsesHistory: v.usesHistory, usesGuesses: v.usesGuesses}, nil
 }
 
 // rewriteHelpers maps helper calls such as lower(x) to the env methods.
@@ -297,6 +302,7 @@ type guard struct {
 	err         error
 	regexes     int
 	usesHistory bool // see Filter.UsesHistory
+	usesGuesses bool
 }
 
 func (g *guard) Visit(node *ast.Node) {
@@ -304,8 +310,9 @@ func (g *guard) Visit(node *ast.Node) {
 		return
 	}
 	if m, ok := (*node).(*ast.MemberNode); ok {
-		if p, ok := m.Property.(*ast.StringNode); ok && (slices.Contains(historyFields, p.Value)) {
-			g.usesHistory = true
+		if p, ok := m.Property.(*ast.StringNode); ok {
+			g.usesHistory = g.usesHistory || slices.Contains(historyFields, p.Value)
+			g.usesGuesses = g.usesGuesses || slices.Contains(guessFields, p.Value)
 		}
 	}
 	b, ok := (*node).(*ast.BinaryNode)

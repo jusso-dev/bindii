@@ -62,7 +62,7 @@ type LoadReport struct {
 	Errors   Errors
 	Replaced []string // names whose earlier definition was superseded
 	Kept     []string // files that failed and kept their last good version
-	Warnings []string // settings for scenarios that do not exist
+	Warnings []string // settings and scenarios that do nothing
 }
 
 // Loader loads scenarios from directories with precedence and keeps the
@@ -232,6 +232,9 @@ func (l *Loader) Load() LoadReport {
 			s.Disabled = true
 		}
 		rep.Loaded = append(rep.Loaded, s)
+		if !s.Disabled {
+			rep.Warnings = append(rep.Warnings, s.Warnings()...)
+		}
 	}
 	unknown := func(setting string, names []string) {
 		for _, n := range names {
