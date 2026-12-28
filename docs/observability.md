@@ -243,7 +243,7 @@ Alerts are delivered to webhooks:
 | `campaign_detected` | at least `min_distinct_clients` distinct clients trigger agentic scenarios (labelled `category: agentic-attack`) at least `min_decisions` times within `window`. Every agentic scenario match in this process counts, including repeat matches by the same client and log-only scenarios. Agentic decisions that arrive from elsewhere (feeds, bouncer and API clients, collaboration) count once each. A decision created by a match is not counted again. A client is a source address, so a scenario scoped by correlation key still counts each rotating address. | high |
 | `rollback_triggered` | automatic rollback forces shadow mode | critical |
 | `feed_update_failed` | a feed source has failed to update for `feed_update_failed_for` | medium |
-| `bouncer_missing` | a bouncer that has connected stops calling the Decision API for `bouncer_missing_for` | high |
+| `bouncer_missing` | a bouncer that has connected is out of contact for `bouncer_missing_for`: it has no stream open and makes no request. The time that Bindii itself was down does not count, and less than a minute and two `stream_keepalive` (90 seconds by default) is not possible | high |
 | `decision_database_unavailable` | Bindii started without its decision database, which it could not open ([operator-guide.md](operator-guide.md), Damaged state), or decisions cannot be saved at the moment. Always on | critical, or high if they are only not saved |
 | `circuit_breaker_open` | the inspection circuit breaker opens, including when it opened and closed again between two evaluations. Requests pass uninspected then, or get a 503 with `inspection.fail_mode: closed` | high, or critical with `fail_mode: closed` |
 

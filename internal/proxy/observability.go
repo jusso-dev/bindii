@@ -57,6 +57,8 @@ type ObservabilityService struct {
 	randKey      []byte // hashing key when there is no deployment secret
 	fingerprints matchTombstones
 	lastTrips    atomic.Uint64
+	started      time.Time
+	contact      time.Duration // between two recorded contacts of a bouncer with an open stream, at most
 }
 
 // Metrics (process-wide; the registry deduplicates registration).
@@ -94,7 +96,8 @@ func NewObservabilityService(cfg *config.Config, s *Server, o ObservabilityOptio
 	if log == nil {
 		log = slog.Default()
 	}
-	ob := &ObservabilityService{s: s, log: log.With("component", "observability"), version: o.Version, commit: o.Commit, secret: o.Secret}
+	ob := &ObservabilityService{s: s, log: log.With("component", "observability"), version: o.Version, commit: o.Commit, secret: o.Secret,
+		started: time.Now(), contact: decision.SeenEvery + 2*cfg.DecisionAPI.StreamKeepalive.D()}
 	registerObsMetrics()
 	obsInstancesMu.Lock()
 	obsInstances[ob] = struct{}{}
@@ -338,7 +341,7 @@ func registerObsMetrics() {
 			})
 			return out
 		})
-		reg.GaugeFunc("bindii_bouncer_last_seen_seconds", "Seconds since each bouncer last called the Decision API.", []string{"bouncer"}, func() []observe.Sample {
+		reg.GaugeFunc("bindii_bouncer_last_seen_seconds", "Seconds since the last contact with each bouncer, which an open stream has all the time (to within a minute or so).", []string{"bouncer"}, func() []observe.Sample {
 			var out []observe.Sample
 			now := time.Now()
 			eachObs(func(o *ObservabilityService) {
@@ -835,7 +838,13 @@ func (o *ObservabilityService) EvaluateRules() {
 				if b.Perm != decision.PermRead || b.LastSeen.IsZero() {
 					continue // admin clients and never-connected bouncers are not monitored
 				}
-				missing := now.Sub(b.LastSeen) >= d
+				// While Bindii was down, none could reach it, and they need a
+				// while to come back.
+				since := b.LastSeen
+				if since.Before(o.started) {
+					since = o.started
+				}
+				missing := now.Sub(since) >= max(d, o.contact)
 				c := observe.Condition{Rule: "bouncer_missing", Key: b.Name, Firing: missing, Severity: "high"}
 				if missing {
 					c.Summary = fmt.Sprintf("bouncer %s has not called the Decision API for %s", b.Name, now.Sub(b.LastSeen).Round(time.Second))

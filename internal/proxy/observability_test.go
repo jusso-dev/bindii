@@ -339,6 +339,49 @@ func TestRuleDisableResolvesAndBreakerTripAlerts(t *testing.T) {
 	}
 }
 
+// The alert is for bouncers that are gone, not for those that could not reach
+// Bindii while it was down itself, or that say something less often than the
+// alert would like.
+func TestMissingBouncerAlert(t *testing.T) {
+	cfg := testDefaults()
+	cfg.State.DataDir = t.TempDir()
+	cfg.Upstream.URL = "http://127.0.0.1:1"
+	srv, err := NewServer(newTestProvider(t, cfg), NewEngine(SettingsFromConfig(&cfg), quietLog()), quietLog())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = srv.obs.Close(context.Background()) }()
+	if _, err := srv.keys.Add(t.Context(), "fw", decision.PermRead); err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		seen, up, limit time.Duration
+		want            bool
+	}{
+		"gone":                                   {6 * time.Minute, time.Hour, 5 * time.Minute, true},
+		"in contact":                             {time.Minute, time.Hour, 5 * time.Minute, false},
+		"Bindii has just started again":          {time.Hour, 15 * time.Second, 5 * time.Minute, false},
+		"gone since before Bindii started again": {time.Hour, 6 * time.Minute, 5 * time.Minute, true},
+		"between two signs of life":              {80 * time.Second, time.Hour, 30 * time.Second, false},
+		"gone, with a short limit":               {2 * time.Minute, time.Hour, 30 * time.Second, true},
+	} {
+		if _, err := srv.db.SQL().Exec(`UPDATE bouncers SET last_seen = ?`, time.Now().Add(-c.seen).UnixNano()); err != nil {
+			t.Fatal(err)
+		}
+		var sent []observe.Notification
+		o := srv.obs
+		o.alerts = observe.NewAlertManager(func(n observe.Notification) { sent = append(sent, n) }, time.Hour, nil, nil)
+		o.started = time.Now().Add(-c.up)
+		rules := *o.rules.Load()
+		rules.BouncerMissingFor = config.Duration(c.limit)
+		o.rules.Store(&rules)
+		o.EvaluateRules()
+		if got := len(sent) == 1 && sent[0].Rule == "bouncer_missing"; got != c.want || len(sent) > 1 {
+			t.Errorf("%s: alert %v, want %v (%+v)", name, got, c.want, sent)
+		}
+	}
+}
+
 // Whoever is woken by an alert has to be able to trust it. With fail_mode:
 // closed nothing passes while inspection is suspended, and the alert said the
 // opposite.

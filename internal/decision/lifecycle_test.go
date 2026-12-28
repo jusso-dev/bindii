@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -379,6 +380,58 @@ func TestStalledStreamEnds(t *testing.T) {
 	for deadline := time.Now().Add(20 * time.Second); api.streams.Load() != 0; time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("the stream is still open long after its key was revoked")
+		}
+	}
+}
+
+// A bouncer that has everything it wants on an open stream makes no other
+// requests. It is there all the same, and no alert may say that it is missing.
+func TestOpenStreamCountsAsContact(t *testing.T) {
+	db, err := OpenDB(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close(context.Background()) }()
+	keys, err := NewKeys(db.SQL(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := keys.Add(t.Context(), "fw", PermRead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	api := NewAPI(APIOptions{Store: NewStore(Options{}), Keys: keys, Keepalive: 50 * time.Millisecond})
+	api.Register(mux)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	defer api.Shutdown()
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/v1/decisions/stream?startup=true", nil)
+	req.Header.Set("Authorization", "Bearer "+key)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	go func() { _, _ = io.Copy(io.Discard, resp.Body) }()
+	// An hour passes.
+	if _, err := db.SQL().Exec(`UPDATE bouncers SET last_seen = ?`, time.Now().Add(-time.Hour).UnixNano()); err != nil {
+		t.Fatal(err)
+	}
+	keys.mu.Lock()
+	clear(keys.seen)
+	keys.mu.Unlock()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		list, err := keys.List(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		ago := time.Since(list[0].LastSeen)
+		if ago < time.Minute {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the stream is open, but the bouncer was last seen %s ago", ago.Round(time.Second))
 		}
 	}
 }

@@ -347,6 +347,7 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) {
 			if err := write([]byte(": keepalive\n\n")); err != nil {
 				return
 			}
+			a.o.Keys.Seen(b.Name, clientIP(r)) // it may make no other request for long
 		}
 	}
 }

@@ -236,11 +236,15 @@ func (k *Keys) find(h [32]byte) (Bouncer, bool) {
 	return found, ok
 }
 
-// Seen records a bouncer's last contact, at most once a minute per name.
+// SeenEvery is how old a bouncer's recorded last contact may be before a new
+// one is recorded.
+const SeenEvery = time.Minute
+
+// Seen records a bouncer's last contact, at most once per SeenEvery and name.
 func (k *Keys) Seen(name, ip string) {
 	now := time.Now()
 	k.mu.Lock()
-	if t, ok := k.seen[name]; ok && now.Sub(t) < time.Minute {
+	if t, ok := k.seen[name]; ok && now.Sub(t) < SeenEvery {
 		k.mu.Unlock()
 		return
 	}
