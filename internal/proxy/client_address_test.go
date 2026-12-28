@@ -9,7 +9,10 @@ import (
 // a visitor could choose an address: to get round a limit, or onto a list.
 func TestNobodyChoosesAnAddress(t *testing.T) {
 	names := []string{"Client-IP", "X-Client-IP", "True-Client-IP", "X-Cluster-Client-IP", "CF-Connecting-IP", "CF-Connecting-IPv6",
-		"CF-Pseudo-IPv4", "Fastly-Client-IP", "Fly-Client-IP", "X-Azure-ClientIP", "X-Azure-SocketIP", "X-Appengine-User-IP", "X-Original-Forwarded-For"}
+		"CF-Pseudo-IPv4", "Fastly-Client-IP", "Fly-Client-IP", "X-Azure-ClientIP", "X-Azure-SocketIP", "X-Appengine-User-IP", "X-Original-Forwarded-For",
+		"X-Real-IP", "X-Appengine-Remote-Addr", "DO-Connecting-IP", "X-Envoy-External-Address", "CloudFront-Viewer-Address",
+		"X-Sucuri-ClientIP", "Incap-Client-IP", "X-Forwarded", "Forwarded-For", "Proxy-Client-IP", "WL-Proxy-Client-IP",
+		"X-Clientside", "X-GT-ClientIP", "X-Middleton-IP", "X-SP-Forwarded-IP", "ICO-X-Forwarded-For", "X-CDN-Any-IP", "Remote-IP"}
 	for _, trusted := range []bool{false, true} {
 		for _, name := range names {
 			h := http.Header{}

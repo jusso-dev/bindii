@@ -53,9 +53,10 @@ type Options struct {
 	Logger *slog.Logger
 	// UpstreamIsLocal reports that the wrapped handler serves the request
 	// in process (the common case). When false the wrapped handler is
-	// assumed to forward requests elsewhere, so Forwarded and
-	// X-Forwarded-* headers from peers outside server.trusted_proxies are
-	// removed before it runs, preventing client IP spoofing downstream.
+	// assumed to forward requests elsewhere, so Forwarded,
+	// X-Forwarded-* and the other headers that name the client (see
+	// docs/proxy.md) are removed before it runs, unless they come from
+	// server.trusted_proxies, preventing client IP spoofing downstream.
 	UpstreamIsLocal bool
 	// CorrelationSecret is the per-deployment secret the correlation salt
 	// is derived from. Give every replica the same value so they agree on

@@ -333,6 +333,10 @@ var namesClient = map[string]bool{
 	"X-Real-Ip": true, "Client-Ip": true, "X-Client-Ip": true, "True-Client-Ip": true, "X-Cluster-Client-Ip": true,
 	"X-Original-Forwarded-For": true, "Cf-Connecting-Ip": true, "Cf-Connecting-Ipv6": true, "Cf-Pseudo-Ipv4": true,
 	"Fastly-Client-Ip": true, "Fly-Client-Ip": true, "X-Azure-Clientip": true, "X-Azure-Socketip": true, "X-Appengine-User-Ip": true,
+	"X-Appengine-Remote-Addr": true, "Do-Connecting-Ip": true, "X-Envoy-External-Address": true, "Cloudfront-Viewer-Address": true,
+	"X-Sucuri-Clientip": true, "Incap-Client-Ip": true, "X-Forwarded": true, "Forwarded-For": true, "Proxy-Client-Ip": true, "Wl-Proxy-Client-Ip": true,
+	"X-Clientside": true, "X-Gt-Clientip": true, "X-Middleton-Ip": true, "X-Sp-Forwarded-Ip": true, "Ico-X-Forwarded-For": true,
+	"X-Cdn-Any-Ip": true, "Remote-Ip": true,
 }
 
 // notInNames reports what the names of ordinary header fields do not have.
