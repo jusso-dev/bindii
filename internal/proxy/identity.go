@@ -76,6 +76,12 @@ func NewIdentityServiceWith(cfg *config.Config, log *slog.Logger, o IdentityOpti
 		// Without a persistent secret, keys differ per process and across
 		// restarts; correlation still works within this process.
 		log.Warn("correlation secret unavailable; using a per-process secret", "component", "identity", "error", err.Error())
+		// One for everything that is derived from it: with an empty one, anybody
+		// could work out the canary buckets and the session keys.
+		secret = make([]byte, 32)
+		if _, err := rand.Read(secret); err != nil {
+			return nil, err
+		}
 	}
 	correlator := identity.NewCorrelator(secret, co.SaltRotation.D(), co.CommonThreshold, co.CommonWindow.D(), co.MaxKeys)
 	opts, err := resolverOptions(cfg)
