@@ -278,6 +278,7 @@ A wrong password is a rejection like any other to `agentic-probe-mutate-retry`, 
 Bindii does not replace the limits of the application, because it cannot see everything:
 
 - If the application does not answer with an error, somebody who tries a list of user names, each with a password of its own (credential stuffing), looks like a class that signs in. So does somebody who tries out codes without a user name.
+- gRPC answers every call with 200, and says only at the end of the response (`grpc-status`) whether it was refused. Bindii does not read that, so a wrong password or a call that is not allowed looks like any other. Limit attempts in the service.
 - Fields whose names say nothing (`p`, `answer`, a GraphQL variable) are compared like all others. Words still count as different, numbers do not.
 - Guesses that are slower than about one every ten seconds, or that come from many addresses with a fingerprint each, stay below every threshold. Lock accounts, or slow them down, after a few wrong passwords.
 - If the application takes a password from the address (`/enter?user=ann&password=...`) at a path that does not look like one to sign in, and answers a wrong one without an error, guesses there are not seen. Programs show who they are in that way.
