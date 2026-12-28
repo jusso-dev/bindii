@@ -75,6 +75,9 @@ const (
 	topN                = 20
 	persistTopN         = 200
 	maxFlagged          = 20000
+	// dropAfter is how long a flagged client has to have done nothing normal to
+	// make room for others: visitors go on within minutes, a scanner does not.
+	dropAfter = 10 * time.Minute
 	// FPMinClean successful clean requests after being flagged mark a
 	// possible false positive.
 	FPMinClean = 10
@@ -134,6 +137,7 @@ type Reporter struct {
 	allow                                        *counter
 	flagged                                      sync.Map // netip.Addr -> *flagged
 	nflagged                                     atomic.Int64
+	dropped                                      time.Time // when room was last made
 	seededFP, seededFlagged                      uint64
 }
 
@@ -183,7 +187,11 @@ func (r *Reporter) Record(o Observation) {
 	r.mu.Unlock()
 
 	if o.IP.IsValid() && o.Allowlisted == "" {
-		if _, ok := r.flagged.Load(o.IP); !ok && r.nflagged.Load() < maxFlagged {
+		_, ok := r.flagged.Load(o.IP)
+		if !ok && r.nflagged.Load() >= maxFlagged {
+			r.makeRoom(o.Time)
+		}
+		if !ok && r.nflagged.Load() < maxFlagged {
 			f := &flagged{at: o.Time}
 			f.last.Store(o.Time.UnixNano())
 			if _, loaded := r.flagged.LoadOrStore(o.IP, f); !loaded {
@@ -201,6 +209,28 @@ func (r *Reporter) Record(o Observation) {
 			f.clean.Store(0)
 		}
 	}
+}
+
+// makeRoom forgets the flagged clients that nobody will take for visitors, at most
+// once a minute. They still count as flagged. Otherwise the first scan from many
+// addresses would hide all false positives that come after it.
+func (r *Reporter) makeRoom(now time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if now.Sub(r.dropped) < time.Minute {
+		return
+	}
+	r.dropped = now
+	before := now.Add(-dropAfter).UnixNano()
+	r.flagged.Range(func(k, v any) bool {
+		if f := v.(*flagged); f.clean.Load() == 0 && f.last.Load() < before {
+			if _, there := r.flagged.LoadAndDelete(k); there {
+				r.nflagged.Add(-1)
+				r.seededFlagged++
+			}
+		}
+		return true
+	})
 }
 
 // Clean records a successful request with no detection from ip.
@@ -304,7 +334,7 @@ func (r *Reporter) Seed(rep Report) {
 func (r *Reporter) Reset(now time.Time) {
 	r.mu.Lock()
 	r.reset(now)
-	r.seededFP, r.seededFlagged = 0, 0
+	r.seededFP, r.seededFlagged, r.dropped = 0, 0, time.Time{}
 	r.mu.Unlock()
 	r.requests.Store(0)
 	r.flagged.Range(func(k, _ any) bool { r.flagged.Delete(k); return true })
