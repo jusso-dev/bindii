@@ -224,3 +224,26 @@ func TestReplayKnowsWhatTheServiceKnows(t *testing.T) {
 		}
 	}
 }
+
+// A field whose name is wrong does nothing, and the scenario seems not to work.
+func TestReplayNamesUnknownFields(t *testing.T) {
+	dir := t.TempDir()
+	evs := filepath.Join(dir, "events.jsonl")
+	if err := os.WriteFile(evs, []byte(`{"time":"2026-01-01T00:00:00Z","ip":"203.0.113.9","path":"/","status":200,"useragent":"curl","headers":{"X-Any":"1"}}
+{"time":"2026-01-01T00:00:01Z","ip":"203.0.113.9","path":"/","Status":200,"useragent":"curl","statuscode":404}
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := run("scenarios", "test", "all", evs)
+	if code != 0 || !strings.Contains(out, "2 event(s), 0 match(es)") {
+		t.Fatalf("%d: %s%s", code, out, errOut)
+	}
+	for _, name := range []string{"useragent", "statuscode"} {
+		if n := strings.Count(errOut, `"`+name+`"`); n != 1 {
+			t.Errorf("%s is named %d times, want once:\n%s", name, n, errOut)
+		}
+	}
+	if strings.Contains(errOut, "X-Any") || strings.Contains(errOut, `"Status"`) {
+		t.Errorf("these are read:\n%s", errOut)
+	}
+}

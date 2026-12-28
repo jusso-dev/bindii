@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"reflect"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -227,6 +229,26 @@ type replayEvent struct {
 	Score        float64           `json:"score"`
 }
 
+// unknownFields returns the names in a line of a recording that mean nothing, for
+// example because they are misspelt. A log that was turned into a recording may have
+// others on purpose, so that is no error.
+func unknownFields(line []byte) (names []string) {
+	var fields map[string]json.RawMessage
+	_ = json.Unmarshal(line, &fields)
+	t := reflect.TypeFor[replayEvent]()
+	for name := range fields {
+		known := false
+		for i := range t.NumField() {
+			known = known || strings.EqualFold(name, t.Field(i).Tag.Get("json")) // as json.Unmarshal does
+		}
+		if !known {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
 func (r *replayEvent) toEvent() (scoring.Event, error) {
 	var c identity.Client
 	if r.IP != "" {
@@ -281,7 +303,7 @@ func newScenariosTestCmd(g *globalOptions) *cobra.Command {
 Events are JSON lines with fields: time, ip, correlation_key, common_key, ja4, user_agent,
 session_key, method, host, path, query, body, content_type, headers (an object), status,
 decoy, score, took_ms until the request was answered, and by_bindii for one that Bindii
-answered itself. How the application answered is in response_type, location (of a
+answered itself. Other fields have no effect, and are named in a warning. How the application answered is in response_type, location (of a
 redirect), known_endpoint (it has the endpoint), broken (a server error that is not the
 fault of the request) and outage (exactly the same request worked before).
 Use --file to test a scenario file that is not installed.`,
@@ -323,7 +345,7 @@ Use --file to test a scenario file that is not installed.`,
 			}
 			defer func() { _ = f.Close() }()
 			var found []scenario.Match
-			n, matches, err := replay(f, eng, func(m scenario.Match, line int) {
+			n, matches, err := replay(f, eng, g.warn, func(m scenario.Match, line int) {
 				if g.wantJSON(false) {
 					found = append(found, m)
 					return
@@ -357,10 +379,11 @@ Use --file to test a scenario file that is not installed.`,
 	return cmd
 }
 
-func replay(r io.Reader, eng *scenario.Engine, emit func(m scenario.Match, line int)) (int, int, error) {
+func replay(r io.Reader, eng *scenario.Engine, warn func(string), emit func(m scenario.Match, line int)) (int, int, error) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64<<10), 1<<20)
 	n, matches, at := 0, 0, 0
+	warned := map[string]bool{}
 	for sc.Scan() {
 		at++
 		line := strings.TrimSpace(sc.Text())
@@ -371,6 +394,12 @@ func replay(r io.Reader, eng *scenario.Engine, emit func(m scenario.Match, line 
 		var re replayEvent
 		if err := json.Unmarshal([]byte(line), &re); err != nil {
 			return n, matches, fmt.Errorf("line %d: %w", at, err)
+		}
+		for _, name := range unknownFields([]byte(line)) {
+			if !warned[name] && len(warned) < 20 {
+				warned[name] = true
+				warn(fmt.Sprintf("line %d: the field %q is not known and has no effect", at, safe(name)))
+			}
 		}
 		ev, err := re.toEvent()
 		if err != nil {
