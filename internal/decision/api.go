@@ -47,7 +47,14 @@ type API struct {
 	// running ends on Shutdown.
 	running context.Context
 	stop    context.CancelFunc
+	maxAge  time.Duration // of a stream
 }
+
+// maxStreamAge is when a stream ends, and the client has to ask again. The kernel
+// takes keepalives for a process that hangs for days, so an open stream alone
+// does not show for ever that somebody is there. Bindii's own bouncers ask again
+// every ten minutes anyway.
+const maxStreamAge = 30 * time.Minute
 
 // NewAPI returns the API handler set.
 func NewAPI(o APIOptions) *API {
@@ -64,7 +71,7 @@ func NewAPI(o APIOptions) *API {
 		o.Now = time.Now
 	}
 	running, stop := context.WithCancel(context.Background())
-	return &API{o: o, running: running, stop: stop, log: o.Log.With("component", "decision-api"), limiter: newAuthLimiter(o.Now),
+	return &API{o: o, running: running, stop: stop, maxAge: maxStreamAge, log: o.Log.With("component", "decision-api"), limiter: newAuthLimiter(o.Now),
 		tokens: newTokenSigner(), elim: logging.NewErrorLimiter(10 * time.Second)}
 }
 
@@ -322,9 +329,13 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) {
 	}
 	ka := time.NewTicker(a.o.Keepalive)
 	defer ka.Stop()
+	old := time.NewTimer(a.maxAge)
+	defer old.Stop()
 	for {
 		select {
 		case <-ctx.Done():
+			return
+		case <-old.C:
 			return
 		case <-a.running.Done():
 			return

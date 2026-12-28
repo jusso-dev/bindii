@@ -567,3 +567,65 @@ func TestIsBusy(t *testing.T) {
 		t.Fatalf("a damaged database: %v", err)
 	}
 }
+
+// The kernel takes keepalives for a process that hangs, so a stream has to end some
+// time for its bouncer to be missed.
+func TestStreamEndsForWhoHangs(t *testing.T) {
+	db, err := OpenDB(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close(context.Background()) }()
+	keys, err := NewKeys(db.SQL(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := keys.Add(t.Context(), "fw", PermRead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	api := NewAPI(APIOptions{Store: NewStore(Options{}), Keys: keys})
+	api.maxAge = 50 * time.Millisecond
+	api.Register(mux)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	defer api.Shutdown()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/v1/decisions/stream", nil)
+	req.Header.Set("Authorization", "Bearer "+key)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+		t.Fatalf("the stream goes on: %v", err)
+	}
+}
+
+// A contact that cannot be saved is one all the same: no alert may say that a
+// bouncer is missing because the disk is full.
+func TestContactThatCannotBeSaved(t *testing.T) {
+	db, err := OpenDB(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close(context.Background()) }()
+	keys, err := NewKeys(db.SQL(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := keys.Add(t.Context(), "fw", PermRead); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SQL().Exec(`CREATE TRIGGER full BEFORE UPDATE ON bouncers BEGIN SELECT RAISE(ABORT, 'full'); END`); err != nil {
+		t.Fatal(err)
+	}
+	keys.Seen("fw", "192.0.2.1")
+	list, err := keys.List(t.Context())
+	if err != nil || len(list) != 1 || time.Since(list[0].LastSeen) > time.Minute {
+		t.Fatalf("%+v, %v; want a bouncer that was seen just now", list, err)
+	}
+}

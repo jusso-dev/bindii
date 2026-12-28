@@ -134,7 +134,7 @@ decision_api:
 | POST | `/v1/auth/token` | read | Exchange a key for a 15 minute token. A token cannot be exchanged for another |
 | GET | `/v1/decisions?scopes=ip,cidr&origins=...&startup=true` | read | Snapshot of active decisions, with the cursor to stream from |
 | GET | `/v1/decisions?since=<cursor>` | read | Changes after a cursor (`410` with `"resync": true` when the cursor is too old) |
-| GET | `/v1/decisions/stream` | read | Server-sent events: `snapshot` (with `startup=true`), `delta` and `resync` |
+| GET | `/v1/decisions/stream` | read | Server-sent events: `snapshot` (with `startup=true`), `delta` and `resync`. Ends after 30 minutes at the latest; connect again with `Last-Event-ID` |
 | POST | `/v1/decisions` | write | Add a manual decision |
 | DELETE | `/v1/decisions/{id}` | write | Delete a decision |
 | GET | `/v1/heartbeat` | read | Liveness and the current cursor |

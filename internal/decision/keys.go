@@ -167,6 +167,10 @@ func (k *Keys) List(ctx context.Context) ([]Bouncer, error) {
 	k.mu.RLock()
 	out := make([]Bouncer, 0, len(k.cache))
 	for _, b := range k.cache {
+		// What could not be saved has happened all the same.
+		if t := k.seen[b.Name]; t.After(b.LastSeen) && t.After(b.CreatedAt) {
+			b.LastSeen = t
+		}
 		out = append(out, b)
 	}
 	k.mu.RUnlock()
