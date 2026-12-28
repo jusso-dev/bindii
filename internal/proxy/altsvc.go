@@ -22,7 +22,7 @@ func keepAltSvc(h http.Header, host string) {
 			service, _, _ := strings.Cut(alt, ";")
 			_, where, named := strings.Cut(service, "=")
 			there := hostOnly(strings.Trim(where, `" `))
-			if alt == "clear" || named && there != "" && !strings.EqualFold(there, hostOnly(host)) {
+			if alt == "clear" || named && there != "" && hostName(there) != hostName(hostOnly(host)) {
 				keep = append(keep, alt)
 			}
 		}

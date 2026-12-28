@@ -5,8 +5,10 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jusso-dev/bindii/internal/observe"
+	"github.com/jusso-dev/bindii/internal/scenario"
 )
 
 // When requests come faster than they are looked at, some are not looked at. The
@@ -33,6 +35,19 @@ func TestDroppedEventsAreShown(t *testing.T) {
 	}
 	if got := health(); !strings.HasPrefix(got, "degraded: 3 requests") {
 		t.Errorf("status: %q, want the 3 requests that nobody looked at", got)
+	}
+	srv.scen.mu.Lock()
+	srv.scen.report.Errors = scenario.Errors{{File: "broken.yaml", Msg: "a broken file"}}
+	srv.scen.mu.Unlock()
+	if got := health(); !strings.Contains(got, "a broken file; 3 requests") {
+		t.Errorf("status with a broken file: %q, want both", got)
+	}
+	srv.scen.mu.Lock()
+	srv.scen.report.Errors = nil
+	srv.scen.mu.Unlock()
+	srv.scen.lastDrop.Store(time.Now().Add(-recentDrop).UnixNano())
+	if got := health(); got != "ok" {
+		t.Errorf("status later: %q", got)
 	}
 	var b strings.Builder
 	if err := observe.Default.WritePrometheus(&b); err != nil {

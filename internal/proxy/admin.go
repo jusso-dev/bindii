@@ -111,8 +111,14 @@ func (b *AdminBackend) Status(_ context.Context) admin.Status {
 			}
 		} else if d := b.s.scen.Engine.Stats().Disabled; len(d) > 0 {
 			st.Health["scenarios"] = "degraded: switched off after crashes: " + strings.Join(d, ", ")
-		} else if n, ago := b.s.scen.Dropped(), time.Since(time.Unix(0, b.s.scen.lastDrop.Load())); n > 0 && ago < recentDrop {
-			st.Health["scenarios"] = fmt.Sprintf("degraded: %d requests were not looked at, because too many came at once, the last %s ago", n, ago.Round(time.Second))
+		}
+		if n, ago := b.s.scen.Dropped(), time.Since(time.Unix(0, b.s.scen.lastDrop.Load())); n > 0 && ago < recentDrop {
+			dropped := fmt.Sprintf("%d requests were not looked at, because too many came at once, the last %s ago", n, ago.Round(time.Second))
+			if h := st.Health["scenarios"]; h != "ok" { // a file with an error may stay for months
+				st.Health["scenarios"] = h + "; " + dropped
+			} else {
+				st.Health["scenarios"] = "degraded: " + dropped
+			}
 		}
 	}
 	if ss := b.s.score.Engine.Stats(); ss.Dropped > 0 && time.Since(ss.LastDrop) < recentDrop {

@@ -3,6 +3,7 @@ package proxy
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -19,11 +20,13 @@ func TestNobodyIsSentPastBindii(t *testing.T) {
 		"a service elsewhere":         {`h2="abcdefgh.onion:443"; ma=86400; persist=1`, `h2="abcdefgh.onion:443"; ma=86400; persist=1`, false},
 		"both":                        {`h3=":443"; ma=60, h2="alt.example:443"; ma=60`, `h2="alt.example:443"; ma=60`, false},
 		"forget what was said before": {`clear`, `clear`, false},
+		"several lines":               {"h2=\"alt.example:443\"\nh3=\":443\"\nh2=\"b.example:443\"", `h2="alt.example:443", h2="b.example:443"`, false},
+		"a complete name":             {`h3="shop.example.:443"`, "", false},
 		"without quotes":              {`h3=:443`, "", false},
 		"nonsense":                    {`,;="`, "", false},
 		"behind a proxy":              {`h3=":443"; ma=2592000`, `h3=":443"; ma=2592000`, true},
 	} {
-		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Header().Set("Alt-Svc", c.say) }))
+		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Header()["Alt-Svc"] = strings.Split(c.say, "\n") }))
 		cfg := testDefaults()
 		cfg.Upstream.URL = up.URL
 		cfg.State.DataDir = t.TempDir()
@@ -34,7 +37,7 @@ func TestNobodyIsSentPastBindii(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r := httptest.NewRequest(http.MethodGet, "https://shop.example/", nil) // from 192.0.2.1
+		r := httptest.NewRequest(http.MethodGet, "https://shop.example:8443/", nil) // from 192.0.2.1
 		w := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(w, r)
 		if got := w.Header().Get("Alt-Svc"); w.Code != http.StatusOK || got != c.want {
