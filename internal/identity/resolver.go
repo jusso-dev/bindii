@@ -3,6 +3,7 @@ package identity
 import (
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -44,6 +45,11 @@ func NewResolver(opts ResolverOptions, enricher *Enricher, correlator *Correlato
 func (r *Resolver) Apply(o ResolverOptions) {
 	o.JA4Header = http.CanonicalHeaderKey(strings.TrimSpace(o.JA4Header))
 	r.opts.Store(&o)
+}
+
+// Trusts reports whether an address is that of a trusted proxy.
+func (r *Resolver) Trusts(ip netip.Addr) bool {
+	return slices.ContainsFunc(r.opts.Load().TrustedProxies, func(p netip.Prefix) bool { return p.Contains(ip) })
 }
 
 // StripHeaders removes headers that must never reach the upstream (the

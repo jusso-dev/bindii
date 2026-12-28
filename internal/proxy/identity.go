@@ -16,6 +16,7 @@ import (
 
 	"github.com/jusso-dev/bindii/internal/config"
 	"github.com/jusso-dev/bindii/internal/identity"
+	"github.com/jusso-dev/bindii/internal/logging"
 )
 
 // IdentityService owns the identity resolver, enrichment and correlation
@@ -30,6 +31,8 @@ type IdentityService struct {
 	once     sync.Once
 	wg       sync.WaitGroup
 	corr     *identity.Correlator
+	log      *slog.Logger
+	seldom   *logging.ErrorLimiter
 }
 
 // IdentityOptions adjust how the identity service obtains its correlation
@@ -94,6 +97,8 @@ func NewIdentityServiceWith(cfg *config.Config, log *slog.Logger, o IdentityOpti
 		enricher: enricher,
 		corr:     correlator,
 		stop:     make(chan struct{}),
+		log:      log.With("component", "identity"),
+		seldom:   logging.NewErrorLimiter(time.Hour),
 	}
 	s.wg.Add(1)
 	go func() {
@@ -140,7 +145,32 @@ func (s *IdentityService) SharedWithOthers(key string, took []netip.Addr) bool {
 
 // Func returns the resolver as an engine Resolver.
 func (s *IdentityService) Func() Resolver {
-	return func(r *http.Request) identity.Client { return s.Resolver.Resolve(r) }
+	return func(r *http.Request) identity.Client {
+		c := s.Resolver.Resolve(r)
+		if c.IPSource == identity.SourceRemoteAddr && (len(r.Header["X-Forwarded-For"]) > 0 || len(r.Header["Forwarded"]) > 0) {
+			s.noteProxy(c.IP)
+		}
+		return c
+	}
+}
+
+// noteProxy says, once an hour, that somebody with an internal address names clients
+// and is not believed. A visitor from the internet may make that up, but this is most
+// likely a load balancer in front of Bindii, whose address everybody has then. So it
+// is if a trusted proxy names them in a way that is not read.
+func (s *IdentityService) noteProxy(ip netip.Addr) {
+	if s.Resolver.Trusts(ip) {
+		if s.seldom.Allow("header") {
+			s.log.Warn("a trusted proxy names the client in a header that cannot be read, so the proxy counts as the client, and all visitors as one; see identity.forwarded_headers",
+				"address", ip.String())
+		}
+		return
+	}
+	if !ip.IsPrivate() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() && !sharedSpace.Contains(ip) || !s.seldom.Allow("proxy") {
+		return
+	}
+	s.log.Warn("requests come from an internal address that names other clients, which is ignored; if this is your proxy or load balancer, add it to server.trusted_proxies, or all visitors count as one, and are held together for what one of them does",
+		"address", ip.String())
 }
 
 // Strip returns a function that removes headers which must never reach
