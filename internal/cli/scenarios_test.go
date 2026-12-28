@@ -205,7 +205,9 @@ func TestReplayKnowsWhatTheServiceKnows(t *testing.T) {
 		}, ""},
 	} {
 		var lines strings.Builder
-		for i := range 26 {
+		// The slowest is noticed at the 26th request, or two later if the short hashes
+		// of two numbers happen to be the same.
+		for i := range 32 {
 			ev := c.event(i)
 			ev["time"], ev["ip"], ev["correlation_key"] = time.Unix(1798272000+int64(i), 0).UTC(), "192.0.2.1", "agent"
 			b, err := json.Marshal(ev)
