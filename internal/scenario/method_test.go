@@ -34,6 +34,10 @@ func TestGuessingWithAnyMethodMatches(t *testing.T) {
 		"a form with PATCH": {"PATCH", "/login", form, "/login", nil, guess, true},
 		"a form with GET":   {"GET", "/login", form, "/login", nil, guess, true},
 
+		"a form in parts with PUT": {"PUT", "/account/enter", "multipart/form-data; boundary=b", "", nil, func(i int) string {
+			return "--b\r\nContent-Disposition: form-data; name=\"user\"\r\n\r\ncook\r\n--b\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\n" + word(i) + "\r\n--b--"
+		}, true},
+		"with an escaped name": {"GET", "/login", "", "", func(i int) string { return "username=cook&%70assword=" + word(i) }, nil, true},
 		"data with PUT, and back to the form": {"PUT", "/login", "application/json", "/login?error=1", nil, func(i int) string {
 			return `{"user":"cook","password":"` + word(i) + `"}`
 		}, true},
@@ -50,6 +54,12 @@ func TestGuessingWithAnyMethodMatches(t *testing.T) {
 		"documents that have a password each": {"GET", "/documents", "", "", func(i int) string {
 			return "user=cook&password=" + word(i)
 		}, nil, false},
+		"a program that names the type of a form each time": {"GET", "/sms/send", form, "", func(i int) string {
+			return "username=shop&password=" + word(i)
+		}, nil, false},
+		"far behind in the address": {"GET", "/login", "", "", func(i int) string {
+			return "x=" + strings.Repeat("a", 5000) + "&" + guess(i)
+		}, nil, true},
 		"folders, called pwd": {"GET", "/files", "", "", func(i int) string {
 			return "user=cook&pwd=/recipes/" + word(i)
 		}, nil, false},
@@ -71,6 +81,7 @@ func TestGuessingWithAnyMethodMatches(t *testing.T) {
 			x.Method, x.ContentType, x.BrowserLike, x.Client.CorrelationKey = c.method, scoring.MediaType(c.requestType), true, "browser"
 			x.SetHeaders(http.Header{"Referer": {"https://shop.example/x"}})
 			x.SetText(c.path, text(c.query, i), []byte(text(c.body, i)))
+			x.SearchGuess(text(c.query, i), []byte(text(c.body, i)), false)
 			x.SetAnswer(html, c.location)
 			if got := acted(run(e, x)); len(got) > 0 && first == 0 {
 				first = i + 1

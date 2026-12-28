@@ -458,6 +458,9 @@ func (ev *Event) SearchGuess(rawQuery string, body []byte, cut bool) {
 			ev.draftAt = maphash.String(basicSeed, ev.RawPath+"?"+withoutTime(rawQuery, ev.Time))
 		}
 	}
+	if !ev.passwordInURL && len(rawQuery) > maxSignInText && signIn.MatchString(ev.Path) { // SetText has not read all of it
+		ev.passwordInURL = passwordFieldAt(plainLetters(rawQuery[:min(len(rawQuery), maxSearched)])) >= 0
+	}
 	if ev.searched || !ev.judged() && (!ev.isForm() || ev.Status < 200 || ev.Status > 303) {
 		return
 	}
@@ -504,10 +507,11 @@ const maxSearched = 64 << 10
 // isForm reports whether the request sends a form. The client chooses the method,
 // and many applications do not care: servlets, and older pages in PHP and ASP.NET,
 // take from the address what a form has in its body. Elsewhere than where people
-// sign in, that is how programs show who they are.
+// sign in, that is how programs show who they are, and some of them name the type
+// of a form with every request, also if it has no body.
 func (ev *Event) isForm() bool {
-	return ev.ContentType == "application/x-www-form-urlencoded" || ev.ContentType == "multipart/form-data" ||
-		ev.passwordInURL && signIn.MatchString(ev.Path)
+	form := ev.ContentType == "application/x-www-form-urlencoded" || ev.ContentType == "multipart/form-data"
+	return form && (ev.Method == "POST" || ev.bodyBytes > 0) || ev.passwordInURL && signIn.MatchString(ev.Path)
 }
 
 // namesThing matches names of codes that stand for a place or a thing, and that
