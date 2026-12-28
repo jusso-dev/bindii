@@ -75,6 +75,16 @@ func TestIpsetBouncerInNamespace(t *testing.T) {
 	if _, err := r.Run(ctx, "", "ipset", "test", bouncer.IpsetV4, "11.0.0.0"); err == nil {
 		t.Error("deleted element remains")
 	}
+	// Loading other rules leaves the sets, but nothing uses them any more.
+	for _, args := range [][]string{{"-F"}, {"-X"}} {
+		if _, err := r.Run(ctx, "", "iptables", append([]string{"-w"}, args...)...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fw.Snapshot(ds[:2])
+	if out, err := r.Run(ctx, "", "iptables", "-w", "-S"); err != nil || !strings.Contains(out, "-A INPUT -j "+bouncer.IptChain) || !strings.Contains(out, "--match-set "+bouncer.IpsetV4+" src -j DROP") {
+		t.Errorf("no rules after they were flushed (%v):\n%s", err, out)
+	}
 	if err := b.Teardown(ctx); err != nil {
 		t.Fatal(err)
 	}

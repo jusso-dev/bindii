@@ -42,7 +42,8 @@ func (ExecRunner) Run(ctx context.Context, stdin, name string, args ...string) (
 // Backend applies a set of blocked addresses to a firewall.
 type Backend interface {
 	Name() string
-	// Setup creates the bouncer's own table or sets and rules.
+	// Setup creates the bouncer's own table or sets and rules, as far as they
+	// are missing. What is blocked stays so.
 	Setup(ctx context.Context) error
 	// Update removes rm and inserts (or refreshes the timeout of) add, in
 	// one transaction where the backend allows, so a wider prefix replacing
@@ -269,7 +270,12 @@ func (f *Firewall) reconcileLocked(ctx context.Context) {
 
 // replaceLocked reloads the sets in full, and retries soon if that fails.
 func (f *Firewall) replaceLocked(ctx context.Context, want map[netip.Prefix]time.Time) bool {
-	if err := f.Backend.Replace(ctx, f.elems(want)); err != nil {
+	err := f.Backend.Replace(ctx, f.elems(want))
+	if err != nil && f.Backend.Setup(ctx) == nil {
+		// Somebody had flushed the firewall, and the bouncer's table with it.
+		err = f.Backend.Replace(ctx, f.elems(want))
+	}
+	if err != nil {
 		f.Log.Error("loading blocked addresses failed; retrying", "error", err.Error(), "retry_in", firewallRetry.String())
 		f.stale, f.applied = true, map[netip.Prefix]time.Time{}
 		f.scheduleLocked(firewallRetry)
@@ -370,6 +376,11 @@ func (f *Firewall) Snapshot(ds []client.Decision) {
 		}
 	}
 	want := f.desired()
+	// The sets may be there without the rules that use them: loading a
+	// configuration for iptables removes only those.
+	if err := f.Backend.Setup(ctx); err != nil {
+		f.Log.Warn("could not check the firewall rules", "backend", f.Backend.Name(), "error", err.Error())
+	}
 	if !f.replaceLocked(ctx, want) {
 		return
 	}

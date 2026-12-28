@@ -119,7 +119,15 @@ func TestNftFirewallLifecycle(t *testing.T) {
 			t.Fatalf("snapshot missing %q:\n%s", want, got)
 		}
 	}
-	if strings.Count(got, "nft -f -") != 1 {
+	loads := 0
+	for _, tx := range strings.Split(got, "\n---\n") { // another one makes sure that the rules are there
+		if flushes, adds := strings.Count(tx, "flush set"), strings.Count(tx, "add element"); flushes == 4 && adds == 3 {
+			loads++
+		} else if flushes+adds > 0 {
+			loads = -10
+		}
+	}
+	if loads != 1 {
 		t.Fatalf("snapshot must be one transaction (flush and load):\n%s", got)
 	}
 	if strings.Contains(got, "10.0.0.0/8") || strings.Contains(got, "203.0.113.9") {

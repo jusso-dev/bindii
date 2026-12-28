@@ -6,7 +6,8 @@
 [Unit]
 Description=Bindii nftables bouncer
 Documentation=https://github.com/jusso-dev/bindii/blob/main/docs/decisions.md
-After=network-online.target bindii.service
+# The system's firewall flushes everything when it starts.
+After=network-online.target bindii.service nftables.service iptables.service ip6tables.service netfilter-persistent.service firewalld.service ufw.service
 Wants=network-online.target
 
 [Service]

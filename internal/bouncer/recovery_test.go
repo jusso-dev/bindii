@@ -158,7 +158,7 @@ func TestUnblockSurvivesTransientFailure(t *testing.T) {
 	b := &memBackend{set: map[netip.Prefix]bool{}}
 	fw := NewFirewall(b, false, quiet)
 	fw.Snapshot([]client.Decision{d(1, "ip", "203.0.113.1", "block", time.Hour)})
-	b.fail = 2 // Update, then the fallback Replace
+	b.fail = 3 // Update, then the fallback Replace, twice
 	fw.Apply(nil, []client.Deleted{{ID: 1}})
 	// The firewall works again; an unrelated decision arrives.
 	fw.Apply([]client.Decision{d(2, "ip", "203.0.113.2", "block", time.Hour)}, nil)
@@ -237,7 +237,7 @@ func TestUninstallCleansEveryBackend(t *testing.T) {
 
 // The sets are removed after Stop, so nothing may write to them any more.
 func TestStoppedFirewallDoesNotRetry(t *testing.T) {
-	b := &memBackend{set: map[netip.Prefix]bool{}, fail: 1}
+	b := &memBackend{set: map[netip.Prefix]bool{}, fail: 2}
 	fw := NewFirewall(b, false, quiet)
 	fw.Snapshot([]client.Decision{d(1, "ip", "203.0.113.1", "block", time.Hour)}) // fails, and schedules a retry
 	if fw.timer == nil {

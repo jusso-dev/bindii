@@ -211,6 +211,7 @@ The nftables backend works like this:
 - **Timeouts:** every element carries the decision's remaining lifetime as its timeout, so blocks expire in the kernel even if the bouncer dies. Extending a decision refreshes the timeout.
 - **Overlaps:** a prefix covered by a wider blocked prefix is not inserted (the wider one blocks it). It reappears, in the same transaction, when the wider one is removed, and on a timer when the wider one expires first. Interval sets never hold overlapping elements, so every removal is exact.
 - **No fail-open gap:** setup never deletes the table, so on a restart existing elements keep blocking until the first snapshot. A snapshot flushes and reloads the sets in one atomic transaction. A delta changes only the affected elements, also in one transaction (removals and additions together). If an incremental update fails, the sets are reloaded in full.
+- **Flushed by others:** a configuration for nftables usually begins with `flush ruleset`, so loading it again takes the bouncer's table away as well. The bouncer makes it again with the next change of a decision, and at the latest when it resynchronises (`--resync`, ten minutes by default). To close that gap at once, restart the bouncer afterwards.
 - **Validation:** every address and CIDR is validated before insertion. CIDRs shorter than /16 (IPv4) or /32 (IPv6) are refused unless `--allow-broad-cidrs` is set.
 - **Scope:** only `block` decisions on `ip` and `cidr` scopes are enforced.
 - **Privileges:** it needs `CAP_NET_ADMIN`.
@@ -218,7 +219,7 @@ The nftables backend works like this:
 Where nftables is unavailable, it falls back to ipset plus iptables/ip6tables:
 
 - it uses the ipsets `bindii-v4`, `bindii-v4-nets`, `bindii-v6` and `bindii-v6-nets`, with timeouts, for up to 1,048,576 entries each. ipset accepts timeouts of about 24 days at most, so longer decisions are renewed by the regular resync. A snapshot rebuilds each set in a temporary set and swaps it in atomically;
-- it adds a `BINDII` chain and one jump rule in `INPUT` and `FORWARD`. Missing rules are added and the chain is never flushed, so a restart leaves no gap;
+- it adds a `BINDII` chain and one jump rule in `INPUT` and `FORWARD`. Missing rules are added at the start and with each resync, for example after `iptables-restore`, and the chain is never flushed, so a restart leaves no gap;
 - uninstall removes exactly those.
 
 A hardened systemd unit is in [deploy/systemd/bindii-bouncer-nft.service](../deploy/systemd/bindii-bouncer-nft.service); the `.deb` and `.rpm` packages install it (disabled). A container image, `ghcr.io/jusso-dev/bindii-bouncer-nft`, is described in [operator-guide.md](operator-guide.md).

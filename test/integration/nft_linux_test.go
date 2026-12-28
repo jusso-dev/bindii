@@ -126,6 +126,14 @@ func TestNftBouncerInNamespace(t *testing.T) {
 	if !strings.Contains(list(t, r), "198.51.100.0/24") {
 		t.Fatal("restart recovery")
 	}
+	// Loading a configuration that begins with "flush ruleset" takes the table away.
+	if _, err := r.Run(ctx, "flush ruleset\nadd table inet operator\n", "nft", "-f", "-"); err != nil {
+		t.Fatal(err)
+	}
+	fw.Apply([]client.Decision{{ID: 12, Scope: "ip", Value: "203.0.113.12", Action: "block", ExpiresAt: now.Add(time.Hour)}}, nil)
+	if got := list(t, r); !strings.Contains(got, "203.0.113.12") || !strings.Contains(got, "198.51.100.0/24") || !strings.Contains(got, "@blocked_v4 drop") {
+		t.Fatalf("nobody is blocked after the ruleset was flushed:\n%s", got)
+	}
 	if err := n2.Teardown(ctx); err != nil {
 		t.Fatal(err)
 	}
