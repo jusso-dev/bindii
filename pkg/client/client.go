@@ -245,7 +245,15 @@ func (c *Client) Run(ctx context.Context) {
 	}
 }
 
+// errStreamEnded means that the server ended a stream in good order, which it does
+// after 30 minutes.
+var errStreamEnded = errors.New("stream closed by server")
+
 func (c *Client) fail(err error) {
+	if errors.Is(err, errStreamEnded) {
+		c.log.Debug("the decision stream has ended; connecting again")
+		return
+	}
 	c.log.Warn("Decision API unreachable; keeping the last known decisions until they expire", "error", err.Error())
 }
 
@@ -416,7 +424,7 @@ func (c *Client) stream(ctx context.Context, deadline time.Time) (connected, res
 	if err := sc.Err(); err != nil {
 		return true, false, err
 	}
-	return true, false, errors.New("stream closed by server")
+	return true, false, errStreamEnded
 }
 
 type cacheFile struct {

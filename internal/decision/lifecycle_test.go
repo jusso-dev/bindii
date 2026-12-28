@@ -586,6 +586,9 @@ func TestStreamEndsForWhoHangs(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	api := NewAPI(APIOptions{Store: NewStore(Options{}), Keys: keys})
+	if api.maxAge <= 10*time.Minute || api.maxAge > time.Hour { // the bouncers ask again after ten minutes
+		t.Errorf("a stream ends after %s", api.maxAge)
+	}
 	api.maxAge = 50 * time.Millisecond
 	api.Register(mux)
 	srv := httptest.NewServer(mux)
@@ -627,5 +630,15 @@ func TestContactThatCannotBeSaved(t *testing.T) {
 	list, err := keys.List(t.Context())
 	if err != nil || len(list) != 1 || time.Since(list[0].LastSeen) > time.Minute {
 		t.Fatalf("%+v, %v; want a bouncer that was seen just now", list, err)
+	}
+	// Another key with the same name has not been used yet.
+	if err := keys.Delete(t.Context(), "fw"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := keys.Add(t.Context(), "fw", PermRead); err != nil {
+		t.Fatal(err)
+	}
+	if list, err = keys.List(t.Context()); err != nil || len(list) != 1 || !list[0].LastSeen.IsZero() {
+		t.Fatalf("%+v, %v; want a bouncer that was never seen", list, err)
 	}
 }

@@ -57,6 +57,10 @@ func TestGuessingWithAnyMethodMatches(t *testing.T) {
 		"a program that names the type of a form each time": {"GET", "/sms/send", form, "", func(i int) string {
 			return "username=shop&password=" + word(i)
 		}, nil, false},
+		"far behind, with an escaped name": {"GET", "/login", "", "", func(i int) string {
+			return "x=" + strings.Repeat("a", 5000) + "&username=cook&%70assword=" + word(i)
+		}, nil, true},
+		"with POST, and no body": {"POST", "/account/enter", form, "", guess, nil, true},
 		"far behind in the address": {"GET", "/login", "", "", func(i int) string {
 			return "x=" + strings.Repeat("a", 5000) + "&" + guess(i)
 		}, nil, true},

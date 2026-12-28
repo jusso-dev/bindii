@@ -268,10 +268,20 @@ func (f *Firewall) reconcileLocked(ctx context.Context) {
 	f.armLocked(want)
 }
 
+// setupTime is how long making sure of the rules may take. "iptables -w" waits for
+// as long as somebody else holds the lock, and the sets can be loaded without it.
+var setupTime = 20 * time.Second
+
+func (f *Firewall) setup(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, setupTime)
+	defer cancel()
+	return f.Backend.Setup(ctx)
+}
+
 // replaceLocked reloads the sets in full, and retries soon if that fails.
 func (f *Firewall) replaceLocked(ctx context.Context, want map[netip.Prefix]time.Time) bool {
 	err := f.Backend.Replace(ctx, f.elems(want))
-	if err != nil && f.Backend.Setup(ctx) == nil {
+	if err != nil && f.setup(ctx) == nil {
 		// Somebody had flushed the firewall, and the bouncer's table with it.
 		err = f.Backend.Replace(ctx, f.elems(want))
 	}
@@ -378,7 +388,7 @@ func (f *Firewall) Snapshot(ds []client.Decision) {
 	want := f.desired()
 	// The sets may be there without the rules that use them: loading a
 	// configuration for iptables removes only those.
-	if err := f.Backend.Setup(ctx); err != nil {
+	if err := f.setup(ctx); err != nil {
 		f.Log.Warn("could not check the firewall rules", "backend", f.Backend.Name(), "error", err.Error())
 	}
 	if !f.replaceLocked(ctx, want) {
