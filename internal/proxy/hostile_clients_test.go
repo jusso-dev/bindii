@@ -96,6 +96,33 @@ func TestHostileClientsHarmNobodyElse(t *testing.T) {
 			defer func() { _ = srv.Stop(context.Background()) }()
 			addr := srv.Addrs()[0].String()
 
+			put := func(c *http.Client, i int) (ok bool) {
+				// Not a POST: see retryTransport.
+				req, _ := http.NewRequest(http.MethodPut, "http://"+addr+"/order", strings.NewReader(strings.Repeat("o", i%600*100)))
+				resp, err := c.Do(req)
+				if err != nil {
+					t.Errorf("an ordinary client: %v", err)
+					return false
+				}
+				b, err := io.ReadAll(resp.Body)
+				_ = resp.Body.Close()
+				if err != nil || resp.StatusCode != http.StatusOK || string(b) != fmt.Sprint(i%600*100) {
+					t.Errorf("an ordinary client got %d %.50q %v; failed upstream: %s", resp.StatusCode, b, err, why)
+					return false
+				}
+				return true
+			}
+			// The ordinary clients connect first and keep their connections. macOS drops
+			// new ones when too many wait to be accepted, as on a busy machine, and
+			// Bindii never sees those.
+			ordinary := make([]*http.Client, 4)
+			for i := range ordinary {
+				ordinary[i] = &http.Client{Transport: &http.Transport{}}
+				if !put(ordinary[i], i) {
+					return
+				}
+			}
+
 			running, stop := context.WithCancel(context.Background())
 			defer stop()
 			var hostile, good sync.WaitGroup
@@ -149,26 +176,12 @@ func TestHostileClientsHarmNobodyElse(t *testing.T) {
 			if os.Getenv(modeltest.Env) != "" {
 				rounds = 2000
 			}
-			for range 4 {
+			for _, c := range ordinary {
 				good.Add(1)
 				go func() {
 					defer good.Done()
-					c := &http.Client{Transport: &http.Transport{}}
 					for i := range rounds {
-						if i >= 20 && time.Since(start) > time.Minute { // the race detector, on a busy machine
-							return
-						}
-						// Not a POST: see retryTransport.
-						req, _ := http.NewRequest(http.MethodPut, "http://"+addr+"/order", strings.NewReader(strings.Repeat("o", i%600*100)))
-						resp, err := c.Do(req)
-						if err != nil {
-							t.Errorf("an ordinary client: %v", err)
-							return
-						}
-						b, err := io.ReadAll(resp.Body)
-						_ = resp.Body.Close()
-						if err != nil || resp.StatusCode != http.StatusOK || string(b) != fmt.Sprint(i%600*100) {
-							t.Errorf("an ordinary client got %d %.50q %v; failed upstream: %s", resp.StatusCode, b, err, why)
+						if i >= 20 && time.Since(start) > time.Minute || !put(c, i) { // the race detector, on a busy machine
 							return
 						}
 					}
