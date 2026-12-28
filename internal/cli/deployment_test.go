@@ -22,17 +22,6 @@ import (
 	"github.com/jusso-dev/bindii/internal/config"
 )
 
-func writeForTest(t *testing.T, path, body string, mode os.FileMode) string {
-	t.Helper()
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(path, mode); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
-
 // A mistyped subcommand must not look like success to a script.
 func TestMistypedSubcommandExitCode(t *testing.T) {
 	for _, args := range [][]string{{"config", "validat", "/nonexistent.yaml"}, {"decisions", "dlete", "42"}, {"rollout", "resum", "-o", "json"}} {
