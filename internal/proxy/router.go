@@ -283,7 +283,8 @@ func upgradesToHTTP(h http.Header) bool {
 }
 
 // StripForwarded removes the headers a proxy uses to describe the client:
-// Forwarded, X-Real-Ip and everything under X-Forwarded-. From a peer that is
+// Forwarded, X-Real-Ip and everything under X-Forwarded-, and X-Script-Name, which
+// some applications (pgAdmin, calibre-web) cut off the path. From a peer that is
 // trusted they stay.
 //
 // Two things go whoever sends them, because a proxy in front passes on what the
@@ -311,7 +312,7 @@ func StripForwarded(h http.Header, trusted bool) {
 		switch {
 		case name == "Daphne-Root-Path" || lookalike && (name == "Script-Name" || name == "Path-Info"):
 			delete(h, k)
-		case name == "Forwarded" || name == "X-Real-Ip" || strings.HasPrefix(name, "X-Forwarded-"):
+		case name == "Forwarded" || name == "X-Real-Ip" || name == "X-Script-Name" || strings.HasPrefix(name, "X-Forwarded-"):
 			if lookalike || !trusted {
 				delete(h, k)
 			}

@@ -64,7 +64,7 @@ With no routes, every request goes to `upstream.url`. With routes, nothing does.
 
 ## Forwarding headers
 
-`httputil.ReverseProxy` with `Rewrite` removes inbound `Forwarded`, `X-Real-IP` and `X-Forwarded-*` headers. Bindii keeps the inbound chain only when the TCP peer is inside `server.trusted_proxies`, then appends the peer address.
+`httputil.ReverseProxy` with `Rewrite` removes inbound `Forwarded`, `X-Real-IP` and `X-Forwarded-*` headers. Bindii also removes `X-Script-Name`, which some applications (pgAdmin, calibre-web) cut off the path. It keeps these only when the TCP peer is inside `server.trusted_proxies`, then appends the peer address.
 
 Some headers are removed whoever sends them, because a proxy in front passes on what the client sent:
 

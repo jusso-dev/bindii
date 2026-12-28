@@ -15,10 +15,10 @@ import (
 // find the file before the first has written into it.
 func TestSecretThatIsJustBeingWritten(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "correlation.secret")
-	if err := os.WriteFile(path, nil, 0o600); err != nil {
+	want := bytes.Repeat([]byte{7}, 32)
+	if err := os.WriteFile(path, want[:8], 0o600); err != nil {
 		t.Fatal(err)
 	}
-	want := bytes.Repeat([]byte{7}, 32)
 	done := make(chan error, 1)
 	go func() {
 		time.Sleep(50 * time.Millisecond)

@@ -351,6 +351,9 @@ func TestMissingBouncerAlert(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = srv.obs.Close(context.Background()) }()
+	if up := time.Since(srv.obs.started); up > time.Minute {
+		t.Errorf("started %s ago", up)
+	}
 	if _, err := srv.keys.Add(t.Context(), "fw", decision.PermRead); err != nil {
 		t.Fatal(err)
 	}

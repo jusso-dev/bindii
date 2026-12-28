@@ -920,7 +920,8 @@ func TestPathPrefixCannotBeLeft(t *testing.T) {
 	}
 	// To new URL(req.url, base) in Node, the first of these is the page /admin.
 	for _, p := range []string{"//status/admin", "///status/admin", "/%2Fstatus/admin", "/%252fstatus/admin", "/%5Cstatus/admin", "//healthz", "/%5C%5Cstatus/admin",
-		"/.//status/admin", "/%2e//status/admin", "/;/status/admin", "/;x\\status/admin", "/status/..%09/admin", "/status/.%0a./admin", "/status/.%250d./admin"} {
+		"/.//status/admin", "/%2e//status/admin", "/;/status/admin", "/;x\\status/admin", "/status/..%09/admin", "/status/.%0a./admin", "/status/.%250d./admin",
+		"/status/..%3f", "/status/..%23x", "/status/..%20", "/status/..%00", "/status/..%253f"} {
 		if match(p) {
 			t.Errorf("%s is allowlisted, and may lead to another page", p)
 		}

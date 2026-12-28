@@ -324,7 +324,12 @@ func climbs(p string) bool {
 		return false
 	}
 	for seg := range strings.FieldsFuncSeq(p, func(c rune) bool { return c == '/' || c == '\\' }) {
-		if name, _, _ := strings.Cut(seg, ";"); name == ".." {
+		// Once decoded, "..?" and "..#" end there for new URL() and urljoin(), and
+		// new URL() drops spaces and control characters at the end.
+		if i := strings.IndexFunc(seg, func(c rune) bool { return c <= ' ' || c == ';' || c == '?' || c == '#' }); i >= 0 {
+			seg = seg[:i]
+		}
+		if seg == ".." {
 			return true
 		}
 	}
