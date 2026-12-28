@@ -918,6 +918,15 @@ func TestPathPrefixCannotBeLeft(t *testing.T) {
 			t.Errorf("%s is not allowlisted", p)
 		}
 	}
+	// To new URL(req.url, base) in Node, the first of these is the page /admin.
+	for _, p := range []string{"//status/admin", "///status/admin", "/%2Fstatus/admin", "/%252fstatus/admin", "/%5Cstatus/admin", "//healthz", "/%5C%5Cstatus/admin"} {
+		if match(p) {
+			t.Errorf("%s is allowlisted, and may lead to another page", p)
+		}
+	}
+	if !match("/status//admin") {
+		t.Error("two slashes further on lead nowhere else")
+	}
 	for _, p := range []string{"/status", "/status/../admin", "/status/..;/admin", "/status/%2e%2e/admin", "/status/..%2fadmin", "/status/%2e%2e;x=1/admin", "/status/..%5cadmin",
 		"/status//../admin", "/status/x/../../admin", "/status/%252e%252e/admin", "/status/..%252fadmin", "/status/%25252e%25252e/admin", "/status/%252E%252E%252Fadmin", "/status/..%253b/admin", "/status/..%255cadmin", "/status/x;%252f..%252f..%252fadmin", "/status/%252e%252e%252fadmin/../x", "/status/%25%2532e%25%2532e/admin", "/healthz;%252f..%252fadmin", "/healthz/%252e%252e/admin", "/admin/../status/", "/admin/..;/status/", "/admin/..%5cstatus/", "/admin/%252e%252e/status/", "/index.php/..;/healthz", "/status/x/../db", "/status/%2525252525252e"} {
 		if match(p) {

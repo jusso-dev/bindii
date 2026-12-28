@@ -299,7 +299,7 @@ type readings struct {
 
 func readingsOf(reqPath string) (r readings) {
 	for r.n < len(r.path) {
-		if climbs(reqPath) {
+		if climbs(reqPath) || namesHost(reqPath) {
 			break
 		}
 		r.path[r.n] = CleanPath(reqPath)
@@ -328,6 +328,13 @@ func climbs(p string) bool {
 		}
 	}
 	return false
+}
+
+// namesHost reports whether a path begins with two slashes, written in any way.
+// Whoever reads //status/admin as a relative reference (RFC 3986, 4.2), as
+// new URL(req.url, base) does in Node, takes status for a host, and serves /admin.
+func namesHost(p string) bool {
+	return len(p) > 1 && (p[0] == '/' || p[0] == '\\') && (p[1] == '/' || p[1] == '\\')
 }
 
 // match reports whether an entry covers the path however it is read.
