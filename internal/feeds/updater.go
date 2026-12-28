@@ -89,6 +89,8 @@ type Updater struct {
 	live   map[string]liveState
 	// unreadable holds since when a source's state could not be read.
 	unreadable map[string]time.Time
+	// expired holds when a source was last reported as expired.
+	expired map[string]time.Time
 	// stage reports whether a staged version's shadow period was clean
 	// (no rollback trigger); promotion waits for it.
 	stageOK func(source string, since time.Time) string
@@ -580,9 +582,24 @@ func (u *Updater) maintain(name string) {
 			u.log.Info("feed promoted after staging", "source", src.Name, "version", st.Current)
 		}
 	}
-	if !st.ExpiresAt.IsZero() && now.After(st.ExpiresAt) {
+	if !st.ExpiresAt.IsZero() && now.After(st.ExpiresAt) && u.remind(src.Name, now) {
 		u.log.Warn("feed has expired; still enforcing until a new version arrives", "source", src.Name, "version", st.Current, "expired_at", st.ExpiresAt)
 	}
+}
+
+// remind reports whether it is time to say again that a source has expired: at
+// once, and then every hour.
+func (u *Updater) remind(name string, now time.Time) bool {
+	u.liveMu.Lock()
+	defer u.liveMu.Unlock()
+	if since := now.Sub(u.expired[name]); since >= 0 && since < time.Hour {
+		return false
+	}
+	if u.expired == nil {
+		u.expired = map[string]time.Time{}
+	}
+	u.expired[name] = now
+	return true
 }
 
 // ErrNotModified means the source has nothing new.
