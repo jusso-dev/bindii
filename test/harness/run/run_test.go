@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -135,5 +136,32 @@ func TestHeapTrend(t *testing.T) {
 	}
 	if e, l := heapTrend(grow[:MinTrendSamples+1]); e != 0 || l != 0 {
 		t.Fatal("trend from too few samples")
+	}
+}
+
+// Connections that are kept for a while are no leak, and what never ends is one.
+func TestSettledWaitsForWhatEnds(t *testing.T) {
+	for name, c := range map[string]struct {
+		ends time.Duration // of 200 goroutines
+		want bool
+	}{
+		"kept for a while": {4 * time.Second, false},
+		"never ends":       {time.Hour, true},
+	} {
+		before, stop := runtime.NumGoroutine(), make(chan struct{})
+		for range 200 {
+			go func() {
+				select {
+				case <-time.After(c.ends):
+				case <-stop:
+				}
+			}()
+		}
+		after := settled(func() {}, time.Now(), before, 8*time.Second)
+		if got := (LeakReport{GoroutinesBefore: before, GoroutinesAfter: after.Goroutines}).Leaked(); got != c.want {
+			t.Errorf("%s: a leak %t, %d goroutines and %d before", name, got, after.Goroutines, before)
+		}
+		close(stop)
+		time.Sleep(50 * time.Millisecond)
 	}
 }

@@ -282,6 +282,22 @@ func idle(closeIdle func(), start time.Time) Sample {
 	return sample(start)
 }
 
+// idleConns is how long Bindii keeps connections to the application that nobody
+// uses (proxy.idle_conn_timeout), and a little more.
+const idleConns = 100 * time.Second
+
+// settled is idle, but if there are more goroutines than before it waits until those
+// are gone that end by themselves. After a busy minute, Bindii has up to 128
+// connections to the application open for the next request. A leak stays.
+func settled(closeIdle func(), start time.Time, before int, wait time.Duration) Sample {
+	x := idle(closeIdle, start)
+	for end := time.Now().Add(wait); x.Goroutines-before > MaxGoroutineGrowth && time.Now().Before(end); {
+		time.Sleep(wait / 20)
+		x = idle(func() {}, start)
+	}
+	return x
+}
+
 // Execute runs the profile.
 func Execute(ctx context.Context, p *Profile, o Options) (*Result, error) {
 	if o.Log == nil {
@@ -473,7 +489,7 @@ func Execute(ctx context.Context, p *Profile, o Options) (*Result, error) {
 	cancel()
 	<-sampleDone
 	<-bgDone
-	after := idle(closeAll, t0)
+	after := settled(closeAll, t0, before.Goroutines, idleConns)
 	samples = append(samples, after)
 	if sampleOut != nil {
 		_ = sampleOut.Encode(after)
