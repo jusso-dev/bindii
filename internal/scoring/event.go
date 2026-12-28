@@ -76,6 +76,7 @@ type Event struct {
 	Credentials        bool   // carried a password: basic authentication, or a field for one
 	basic              uint64 // a hash of the user name and password of basic authentication
 	passwordField      bool
+	passwordInURL      bool
 	credentials        credentials
 	attempt            *attempt    // once it is answered, if it has a password
 	sender             uint64      // a hash of what the header says about who it is
@@ -207,7 +208,7 @@ func (ev *Event) SetStatus(status int) {
 // which tells that from a success. Codes are left out: they are new each time,
 // at a second step to sign in as well as at a terminal or a gate.
 func (ev *Event) mayHaveRefused() bool {
-	return ev.Method == "POST" && ev.credentials.password != 0 && (ev.Status >= 200 && ev.Status < 300 || ev.Status >= 301 && ev.Status <= 303) &&
+	return ev.credentials.password != 0 && (ev.Status >= 200 && ev.Status < 300 || ev.Status >= 301 && ev.Status <= 303) &&
 		(ev.isForm() || signIn.MatchString(ev.Path))
 }
 
@@ -262,7 +263,7 @@ func (ev *Event) basicRefused() bool {
 // send whoever got it right on to another page, and show the form again, or send
 // the visitor back to it, if a password was wrong.
 func (ev *Event) SetAnswer(contentType, location string) {
-	if ev.isForm() || ev.Method == "POST" && signIn.MatchString(ev.Path) {
+	if ev.isForm() || (ev.Method == "POST" || ev.passwordField) && signIn.MatchString(ev.Path) {
 		mt := MediaType(contentType)
 		ev.formAgain = ev.Status == 200 && ev.isForm() && (mt == "text/html" || mt == "application/xhtml+xml")
 		ev.sentBack = ev.Status >= 301 && ev.Status <= 303 && ev.leadsBack(location)
@@ -460,7 +461,8 @@ func (ev *Event) SetText(rawPath, rawQuery string, body []byte) {
 	ev.IsAsset = IsAssetPath(ev.Path)
 	q := sampleQuery(rawQuery)
 	ev.QueryKeys = QueryKeys(q)
-	ev.passwordField = hasPasswordField(plainLetters(q)) || hasPasswordField(plainLetters(string(body[:min(len(body), maxSignInText)]))) ||
+	ev.passwordInURL = hasPasswordField(plainLetters(q))
+	ev.passwordField = ev.passwordInURL || hasPasswordField(plainLetters(string(body[:min(len(body), maxSignInText)]))) ||
 		len(body) > maxSignInText && hasPasswordField(plainLetters(string(body[max(maxSignInText, len(body)-maxTail):])))
 	ev.queryKey = 0
 	for pair := range strings.SplitSeq(q, "&") {
@@ -494,7 +496,7 @@ func (ev *Event) SetText(rawPath, rawQuery string, body []byte) {
 
 // signIn matches the paths where a 401 judges what was sent, whatever that
 // was.
-var signIn = regexp.MustCompile(`(?i)(login|logon|(^|[^a-z])(log[-_][io]n|sign[-_]?[io]n|t?otp|[2m]fa|sso)|auth($|[^o]|ori[sz])|session|token|passw|connexion|anmeld|acceso|ingres|entrar|accedi|inlogg)`)
+var signIn = regexp.MustCompile(`(?i)(login|logon|(^|[^a-z])(log[-_][io]n|sign[-_]?[io]n|t?otp|[2m]fa|sso)|auth($|[^o]|ori[sz])|security_check|session|token|passw|connexion|anmeld|acceso|ingres|entrar|accedi|inlogg)`)
 
 // Rejected reports that the application turned the request down for what it
 // asked, so that a client can learn from the answer. It cannot when its

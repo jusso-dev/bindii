@@ -159,7 +159,7 @@ func TestGuesses(t *testing.T) {
 		}},
 		"an error":           {"POST", "/login", asForm, 401, page, false, []sent{{"user=cook&password=kettle", no}, {"user=cook&password=teapot", no}}},
 		"not changed":        {"POST", "/login", asForm, 304, "", false, []sent{{"user=cook&password=kettle", no}, {"user=cook&password=teapot", no}}},
-		"a page":             {"GET", "/login", asForm, 200, page, false, []sent{{"user=cook&password=kettle", no}, {"user=cook&password=teapot", no}}},
+		"another method":     {"GET", "/login", asForm, 200, page, false, []sent{{"user=cook&password=kettle", no}, {"user=cook&password=teapot", guess}}},
 		"answered by Bindii": {"POST", "/login", asForm, 200, page, true, []sent{{"user=cook&password=kettle", no}, {"user=cook&password=teapot", no}}},
 	} {
 		var g Guesses
@@ -241,7 +241,7 @@ func TestKindsOfSecrets(t *testing.T) {
 func TestPathsToSignIn(t *testing.T) {
 	for path, want := range map[string]bool{
 		"/login": true, "/wp-login.php": true, "/Account/LogOn": true, "/log-in": true, "/users/sign_in": true, "/sign-in": true, "/signin": true,
-		"/oauth/token": true, "/authenticate": true, "/authorize": true, "/api/sessions": true, "/sso/start": true, "/api/otp": true, "/totp": true, "/2fa": true,
+		"/oauth/token": true, "/authenticate": true, "/authorize": true, "/api/sessions": true, "/sso/start": true, "/api/otp": true, "/totp": true, "/2fa": true, "/shop/j_security_check": true,
 		"/authors/12": false, "/lessons": false, "/accessories": false, "/designing-kitchens": false, "/blog-index": false, "/hotpot": false, "/": false,
 	} {
 		if got := signIn.MatchString(path); got != want {

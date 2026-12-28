@@ -501,8 +501,13 @@ func (ev *Event) SearchGuess(rawQuery string, body []byte, cut bool) {
 // maxSearched is how much SearchGuess reads. It takes a millisecond.
 const maxSearched = 64 << 10
 
+// isForm reports whether the request sends a form. The client chooses the method,
+// and many applications do not care: servlets, and older pages in PHP and ASP.NET,
+// take from the address what a form has in its body. Elsewhere than where people
+// sign in, that is how programs show who they are.
 func (ev *Event) isForm() bool {
-	return ev.Method == "POST" && (ev.ContentType == "application/x-www-form-urlencoded" || ev.ContentType == "multipart/form-data")
+	return ev.ContentType == "application/x-www-form-urlencoded" || ev.ContentType == "multipart/form-data" ||
+		ev.passwordInURL && signIn.MatchString(ev.Path)
 }
 
 // namesThing matches names of codes that stand for a place or a thing, and that
