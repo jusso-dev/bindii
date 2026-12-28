@@ -91,6 +91,11 @@ func idempotent(method string) bool {
 	return false
 }
 
+// dialAgainFor is how long after the first attempt dialAgain may begin another. An
+// attempt takes ten seconds if a name has several addresses, of which the first
+// resets the connection and another does not answer.
+const dialAgainFor = time.Second
+
 type dialFunc = func(ctx context.Context, network, addr string) (net.Conn, error)
 
 // dialWaits is how long dialAgain waits before each further attempt.
@@ -102,9 +107,10 @@ var dialWaits = [...]time.Duration{10 * time.Millisecond, 50 * time.Millisecond,
 // so this is safe for every request.
 func dialAgain(dial dialFunc) dialFunc {
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		start := time.Now()
 		conn, err := dial(ctx, network, addr)
 		for _, wait := range dialWaits {
-			if err == nil || !errors.Is(err, syscall.ECONNRESET) {
+			if err == nil || !errors.Is(err, syscall.ECONNRESET) || time.Since(start) > dialAgainFor {
 				break
 			}
 			select {

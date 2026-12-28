@@ -56,3 +56,17 @@ func TestDialsAgainAfterAReset(t *testing.T) {
 		t.Errorf("a visitor waits %s", total)
 	}
 }
+
+// With several addresses, the first may reset the connection and another not answer:
+// the attempt takes as long as it may then, and once is enough.
+func TestDoesNotDialAgainAfterALongTime(t *testing.T) {
+	dials := 0
+	_, err := dialAgain(func(context.Context, string, string) (net.Conn, error) {
+		dials++
+		time.Sleep(dialAgainFor + 50*time.Millisecond)
+		return nil, syscall.ECONNRESET
+	})(t.Context(), "tcp", "app:80")
+	if dials != 1 || err == nil {
+		t.Errorf("%d dials, %v; want one that fails", dials, err)
+	}
+}
