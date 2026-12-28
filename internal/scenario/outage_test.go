@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jusso-dev/bindii/internal/scoring"
+
+	"github.com/jusso-dev/bindii/internal/modeltest"
 )
 
 // While part of an application is down, or a page does not fit it any longer,
@@ -15,6 +17,7 @@ import (
 // visitors must not be held up on top of that. Whoever tries things out goes on
 // with new ones, one after the other or in batches.
 func TestPagesDuringAnOutage(t *testing.T) {
+	modeltest.Simulation(t)
 	words := strings.Fields("viewer cart orders reviews products banners stock prices wishlist messages badges stores offers search menu footer profile address coupons returns")
 	query := func(i int, unique bool) string {
 		w := func(k int) string { return words[(i*7+k*3+i/20)%20] }

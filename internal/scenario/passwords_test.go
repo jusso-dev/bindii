@@ -7,11 +7,14 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jusso-dev/bindii/internal/modeltest"
 )
 
 // Whoever sends many passwords is not always guessing. All of these are answered
 // with 200 and data, whether they are right or not.
 func TestManyPasswordsOfOrdinaryPeople(t *testing.T) {
+	modeltest.Simulation(t)
 	word := func(i int) string { return kitchen[i%24] + kitchen[(i*7+i/24)%24] + fmt.Sprint(i%10) }
 	sealed := func(i int) string {
 		h := sha256.Sum256([]byte(word(i)))

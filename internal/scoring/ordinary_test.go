@@ -9,12 +9,15 @@ import (
 	"time"
 
 	"github.com/jusso-dev/bindii/internal/identity"
+
+	"github.com/jusso-dev/bindii/internal/modeltest"
 )
 
 // Busy applications send many requests, each with something new in it, and
 // now and then one is refused. None of that may reach the threshold for a
 // challenge, which a script or a page in the background cannot solve.
 func TestBusyApplicationsAreNotChallenged(t *testing.T) {
+	modeltest.Simulation(t)
 	r := rand.New(rand.NewPCG(1, 2)) // #nosec G404 -- reproducible
 	words := strings.Fields("kettle teapot saucer mug filter beans sugar spoon tray cup jug lid blue red large small")
 	text := func(n int) string {
@@ -280,6 +283,7 @@ func TestCopyingFilesIsNoEnumeration(t *testing.T) {
 
 // See the test of the same name for the scenarios.
 func TestDashboardWithoutItsSourceIsNotChallenged(t *testing.T) {
+	modeltest.Simulation(t)
 	for _, status := range []int{400, 403, 422, 500} {
 		for _, every := range []time.Duration{time.Second, 5 * time.Second, 30 * time.Second} {
 			for _, panels := range []int{1, 2, 4, 12, 40} {

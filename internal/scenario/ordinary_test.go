@@ -11,6 +11,8 @@ import (
 
 	"github.com/jusso-dev/bindii/internal/scoring"
 	"github.com/jusso-dev/bindii/scenarios"
+
+	"github.com/jusso-dev/bindii/internal/modeltest"
 )
 
 // bundled returns an engine with the scenarios that Bindii comes with.
@@ -36,6 +38,7 @@ func acted(ms []Match) (names []string) {
 // Busy applications send many requests, each with something new in it, and
 // now and then one is refused. See the test of the same name in scoring.
 func TestBusyApplicationsMatchNothing(t *testing.T) {
+	modeltest.Simulation(t)
 	r := rand.New(rand.NewPCG(1, 2)) // #nosec G404 -- reproducible
 	words := strings.Fields("kettle teapot saucer mug filter beans sugar spoon tray cup jug lid blue red large small")
 	text := func(n int) string {
@@ -128,6 +131,7 @@ func TestProbingMatchesAmongAcceptedRequests(t *testing.T) {
 // session has expired. What tells them apart is that a password was sent,
 // whatever the page to sign in is called.
 func TestPasswordGuessingMatches(t *testing.T) {
+	modeltest.Simulation(t)
 	words := strings.Fields("password letmein qwerty dragon monkey sunshine princess football shadow master welcome batman trustno iloveyou")
 	word := func(i int) string { return words[i%14] + words[(i*5+i/14)%14] }
 	for name, c := range map[string]struct {
@@ -229,6 +233,7 @@ func brokenDashboard(ip, key string, panels int, every, total time.Duration, sta
 // refused again and again. That is no reaction to the errors, and it is when the
 // dashboard is needed most.
 func TestDashboardWithoutItsSourceMatchesNothing(t *testing.T) {
+	modeltest.Simulation(t)
 	for _, status := range []int{400, 403, 422, 500} {
 		for _, every := range []time.Duration{time.Second, 5 * time.Second, 30 * time.Second} {
 			for _, panels := range []int{1, 2, 4, 12, 40} {
@@ -255,6 +260,7 @@ func TestDashboardWithoutItsSourceMatchesNothing(t *testing.T) {
 // of a large dashboard come one after another, whenever one is free. And people
 // in an office have different dashboards open, for hours.
 func TestLargeDashboardsWithoutTheirSourceMatchNothing(t *testing.T) {
+	modeltest.Simulation(t)
 	r := rand.New(rand.NewPCG(8, 9)) // #nosec G404 -- reproducible
 	for _, c := range []struct {
 		people, panels int
@@ -319,6 +325,7 @@ func TestQueriesTriedOutStillMatch(t *testing.T) {
 
 // Whatever else is in the request, and wherever, does not hide what is tried out.
 func TestPaddingHidesNothing(t *testing.T) {
+	modeltest.Simulation(t)
 	words := strings.Fields("kettle teapot saucer mug filter beans sugar spoon tray cup jug lid union select insert drop sleep")
 	many := func(n int) string { // of them, all different
 		var b strings.Builder
@@ -371,6 +378,7 @@ func TestPaddingHidesNothing(t *testing.T) {
 // Many applications answer a wrong password with 200 and the form again, or send
 // the visitor back to it. WordPress, Django and Laravel do.
 func TestGuessingAtAFormMatches(t *testing.T) {
+	modeltest.Simulation(t)
 	const html, form = "text/html; charset=UTF-8", "application/x-www-form-urlencoded"
 	words := strings.Fields("kettle teapot saucer mug filter beans sugar spoon tray cup jug lid")
 	word := func(i int) string { return words[i%12] + words[(i*5+i/12)%12] }

@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/jusso-dev/bindii/internal/scoring"
+
+	"github.com/jusso-dev/bindii/internal/modeltest"
 )
 
 // refusedClient sends requests that are refused, one after another.
@@ -46,6 +48,7 @@ var kitchen = strings.Fields("kettle teapot saucer mug filter beans sugar spoon 
 // Programs go on sending when something is wrong with their token, their licence
 // or the receiver, and each request is a little different from the last.
 func TestProgramsThatAreRefusedMatchNothing(t *testing.T) {
+	modeltest.Simulation(t)
 	r := rand.New(rand.NewPCG(8, 8)) // #nosec G404 -- reproducible
 	text := func(n int) string {
 		var b strings.Builder
@@ -223,6 +226,7 @@ func TestGuessesFromOneAddress(t *testing.T) {
 // Whoever looks for the reason of an outage opens one dashboard after another
 // and goes back in time. The queries are the same, with other steps.
 func TestLookingAroundWithoutTheSourceMatchesNothing(t *testing.T) {
+	modeltest.Simulation(t)
 	r := rand.New(rand.NewPCG(4, 4)) // #nosec G404 -- reproducible
 	for round := range 20 {
 		e := bundled(t)
@@ -319,6 +323,7 @@ func TestAnOutageIsNoRotation(t *testing.T) {
 // application begins to fail for all of them, and they go on opening pages, each
 // with seven queries at once. See brokenRequests in the proxy for what is broken.
 func TestCrowdInAnOutage(t *testing.T) {
+	modeltest.Simulation(t)
 	type page struct {
 		at        time.Duration
 		who, part int

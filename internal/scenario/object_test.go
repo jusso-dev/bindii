@@ -4,12 +4,15 @@ import (
 	"fmt"
 	"testing"
 	"time"
+
+	"github.com/jusso-dev/bindii/internal/modeltest"
 )
 
 // Whoever goes through the numbers of objects, and is refused most of them, is
 // noticed, but only logged. Programs that ask for many, and people who open
 // lists, are not even that, as a rule.
 func TestObjectEnumeration(t *testing.T) {
+	modeltest.Simulation(t)
 	type request struct {
 		method, path, body string
 		status             int

@@ -79,6 +79,7 @@ func most(evs []countedEvent, at, window time.Duration, distinct bool) int {
 // one that reaches back from the latest event does. Without distinct the window
 // is only exact to one part in 32.
 func TestCountersAgainstModel(t *testing.T) {
+	modeltest.Simulation(t)
 	first, end := modeltest.Seeds(t, 400)
 	fired := 0
 	for seed := first; seed < end; seed++ {

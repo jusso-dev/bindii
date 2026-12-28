@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jusso-dev/bindii/internal/identity"
+
+	"github.com/jusso-dev/bindii/internal/modeltest"
 )
 
 // benignTrace generates a deterministic, sanitised sample of benign
@@ -121,6 +123,7 @@ func benignTrace(seed uint64, minutes int) []Event {
 // 99.9% of requests to stay below the challenge threshold with default
 // settings. The measured distribution is documented in docs/scoring.md.
 func TestBenignReplayBaseline(t *testing.T) {
+	modeltest.Simulation(t)
 	if testing.Short() {
 		t.Skip("replay")
 	}

@@ -8,10 +8,13 @@ import (
 	"time"
 
 	"github.com/jusso-dev/bindii/internal/scoring"
+
+	"github.com/jusso-dev/bindii/internal/modeltest"
 )
 
 // What is counted is about what is there, whatever a scenario remembers.
 func TestMemoryIsCountedForAllKinds(t *testing.T) {
+	modeltest.Simulation(t)
 	const head = "version: 1\ngroupby: evt.Client.IP\ndecision: {action: log}\nname: t/"
 	steps := "steps:\n  - {name: a, filter: \"evt.Status == 401\", count: %d}\n  - {name: b, filter: \"evt.Status == 500\", count: 1}\n"
 	for name, c := range map[string]struct {
@@ -79,6 +82,7 @@ func TestMemoryIsCountedForAllKinds(t *testing.T) {
 
 // The latest stay, and what takes up little stays, too.
 func TestMemoryIsTakenFromTheLargest(t *testing.T) {
+	modeltest.Simulation(t)
 	small := mustParse(t, "name: t/small\nversion: 1\ntype: leaky\nfilter: \"evt.Status == 403\"\ncapacity: 1000\nleak: 1h\ndecision: {action: log}\n")
 	large := mustParse(t, "name: t/large\nversion: 1\ntype: counter\nfilter: \"evt.Status == 401\"\ndistinct: evt.Path\nwindow: 1h\nthreshold: 256\ndecision: {action: log}\n")
 	e := NewEngine(EngineOptions{Budget: time.Second, MaxMemory: 2 << 20})

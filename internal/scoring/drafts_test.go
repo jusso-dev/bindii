@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jusso-dev/bindii/internal/modeltest"
 )
 
 // fillIn returns what a page sends to be checked while somebody fills in a form of
@@ -425,6 +427,7 @@ func TestDraftsOfTwoBrowsers(t *testing.T) {
 // Large forms take up no more than a few megabytes, however many addresses send them,
 // and what somebody types meanwhile is still known.
 func TestDraftsTakeUpLittle(t *testing.T) {
+	modeltest.Simulation(t)
 	heap := func() int64 {
 		runtime.GC()
 		runtime.GC()

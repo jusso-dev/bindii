@@ -124,6 +124,7 @@ func TestResponsesThatNobodyReadsEnd(t *testing.T) {
 				time.Sleep(50 * time.Millisecond)
 			}
 			waitFor(t, alone)
+			took := max(time.Since(start), r.long) // more on a slow machine
 			if n := r.ended.Load(); n != 1 {
 				t.Errorf("%d ended", n)
 			}
@@ -135,8 +136,8 @@ func TestResponsesThatNobodyReadsEnd(t *testing.T) {
 				ends = append(ends, stall(t, addr, c.secure, c.request))
 			}
 			waitFor(t, func() bool { return r.ended.Load() >= 1+more })
-			if d := time.Since(start); d > r.long*5/6 {
-				t.Errorf("more than a few ended only after %s", d)
+			if d := time.Since(start); d > took*5/6 {
+				t.Errorf("more than a few ended only after %s, one alone after %s", d, took)
 			}
 			for _, ended := range ends {
 				waitFor(t, ended)

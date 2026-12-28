@@ -5,12 +5,15 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jusso-dev/bindii/internal/modeltest"
 )
 
 // Whoever goes through the same fourteen payloads again and again, not always in
 // the same order, is held sooner or later. That one of them came after a similar
 // one the first time does not help for good.
 func TestAListOfPayloadsInAnyOrder(t *testing.T) {
+	modeltest.Simulation(t)
 	list := []string{`{"name": 123, "price": 5}`, `{"name": "", "price": 5}`, `{"price": 5}`, `{"name": "x", "price": "five"}`, `{"name": "x", "price": -1}`,
 		`{"name": "x", "price": 5, "admin": true}`, `{"title": "x", "cost": 5}`, `{"name": ["x"], "price": 5}`, `{"name": "x", "price": 5.5}`, `{"name": "` + strings.Repeat("A", 80) + `", "price": 5}`,
 		`{"name": "x", "price": 5, "tags": "one"}`, `{"name": "x" "price": 5}`, `[{"name": "x"}]`, `{"name": null, "price": 0}`}

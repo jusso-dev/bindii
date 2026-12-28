@@ -322,6 +322,7 @@ func (w *plainWindow) check(s *Summary, now int64) string {
 // after a pause, and checks that every tracked key reads as a plain list of its
 // events does, and that keys are dropped only for the documented reasons.
 func TestStoreAgainstModel(t *testing.T) {
+	modeltest.Simulation(t)
 	first, end := modeltest.Seeds(t, 60)
 	for seed := first; seed < end; seed++ {
 		r := rand.New(rand.NewPCG(uint64(seed), 11)) // #nosec G404 -- repeatable test input

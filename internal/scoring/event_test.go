@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jusso-dev/bindii/internal/modeltest"
 )
 
 // The patterns the hand-written matchers implement.
@@ -194,6 +196,7 @@ func inspectText(query string, body []byte) {
 // Inspection cost must not grow with the size of the request, or a client
 // could push it past the budget at will.
 func TestInspectionCostIsBounded(t *testing.T) {
+	modeltest.Simulation(t)
 	if runtime.GOOS == "windows" {
 		t.Skip("the clock is too coarse")
 	}

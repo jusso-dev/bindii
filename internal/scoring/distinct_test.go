@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"testing"
 	"time"
+
+	"github.com/jusso-dev/bindii/internal/modeltest"
 )
 
 // A request is scored as of its arrival. If another request of the same
@@ -74,6 +76,7 @@ func TestSlowRequestsDoNotChurnSessions(t *testing.T) {
 // The hash of a payload is public, so a client can try payloads until it has
 // many whose hashes look alike. They must count as different all the same.
 func TestChosenPayloadsAreCounted(t *testing.T) {
+	modeltest.Simulation(t)
 	s := NewStore(StoreOptions{MaxEntries: 100})
 	k := Key{KeyIP, "192.0.2.1"}
 	const want = 100

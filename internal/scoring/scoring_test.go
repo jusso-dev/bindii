@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/jusso-dev/bindii/internal/identity"
+
+	"github.com/jusso-dev/bindii/internal/modeltest"
 )
 
 var t0 = time.Unix(1_800_000_000, 0)
@@ -452,6 +454,7 @@ func TestStoreEvictionAtCap(t *testing.T) {
 }
 
 func TestStoreMemoryBound(t *testing.T) {
+	modeltest.Simulation(t)
 	const budget = 32 << 20
 	st := NewStore(StoreOptions{MaxEntries: 1_000_000, MaxMemory: budget, Shards: 64})
 	if st.Capacity()*approxWindowBytes > budget {

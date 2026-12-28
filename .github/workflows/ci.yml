@@ -36,7 +36,7 @@ jobs:
       - name: Vet
         run: go vet ./...
       - name: Test
-        run: go test -race -count=1 -coverprofile=coverage.out ./...
+        run: go test -count=1 -coverprofile=coverage.out ./...
       - name: Tidy check
         run: |
           go mod tidy
@@ -57,6 +57,19 @@ jobs:
             cp -R "$m"/. "$tmp"/
             (cd "$tmp" && go mod edit -dropreplace=github.com/jusso-dev/bindii && GOFLAGS=-mod=mod go build ./...)
           done
+
+  # All tests again with the race detector, but for simulations in which nothing is
+  # concurrent (modeltest.Simulation).
+  race:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          check-latest: true
+      - name: Test with the race detector
+        run: go test -race -count=1 -timeout 15m ./...
 
   lint:
     runs-on: ubuntu-latest

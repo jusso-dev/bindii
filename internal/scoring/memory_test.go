@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/jusso-dev/bindii/internal/identity"
+
+	"github.com/jusso-dev/bindii/internal/modeltest"
 )
 
 func heapMB() float64 {
@@ -26,6 +28,7 @@ func heapMB() float64 {
 // growth, absorbs high cardinality. BINDII_MEMTEST_CLIENTS scales it up for
 // the nightly run.
 func TestStoreMemoryUnderHighCardinality(t *testing.T) {
+	modeltest.Simulation(t)
 	if testing.Short() {
 		t.Skip("memory test")
 	}

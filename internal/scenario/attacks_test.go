@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jusso-dev/bindii/internal/scoring"
+
+	"github.com/jusso-dev/bindii/internal/modeltest"
 )
 
 // What somebody tries first with an application, five times a second, and after
@@ -15,6 +17,7 @@ import (
 // most of it because the application answers as if all were well. A negative
 // number is for what is only logged, because ordinary programs do the same.
 func TestTypicalAttacks(t *testing.T) {
+	modeltest.Simulation(t)
 	const form, page = asForm, "text/html; charset=UTF-8"
 	word := func(i int) string { return kitchen[i%24] + kitchen[(i*7+i/24)%24] + fmt.Sprint(i%10) }
 	type request struct {

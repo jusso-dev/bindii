@@ -14,6 +14,8 @@ import (
 	"github.com/jusso-dev/bindii/internal/identity"
 	"github.com/jusso-dev/bindii/internal/scoring"
 	"github.com/jusso-dev/bindii/scenarios"
+
+	"github.com/jusso-dev/bindii/internal/modeltest"
 )
 
 var t0 = time.Unix(1_800_000_000, 0)
@@ -776,6 +778,7 @@ func TestWatchPicksUpDirectoryCreatedLater(t *testing.T) {
 }
 
 func TestLargeThresholdCounterConstantMemoryAndWork(t *testing.T) {
+	modeltest.Simulation(t)
 	s := mustParse(t, "name: t/huge\ntype: counter\nversion: 1\nfilter: 'true'\nwindow: 1h\nthreshold: 100000\ndecision: {action: log}\n")
 	e := engineWith(t, s)
 	start := time.Now()
@@ -930,6 +933,7 @@ func TestLongInputsTruncated(t *testing.T) {
 }
 
 func TestScenarioCapPerOrigin(t *testing.T) {
+	modeltest.Simulation(t)
 	dir := t.TempDir()
 	for i := 0; i < MaxScenariosPerOrigin+5; i++ {
 		writeScen(t, dir, fmt.Sprintf("s%04d.yaml", i), fmt.Sprintf("flood/s%04d", i), 1, "log")

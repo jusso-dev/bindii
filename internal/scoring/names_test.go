@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"testing"
 	"time"
+
+	"github.com/jusso-dev/bindii/internal/modeltest"
 )
 
 // Names that nobody chose are ids, also with an extension or an algorithm.
@@ -43,6 +45,7 @@ func TestNormalisePathOfGeneratedNames(t *testing.T) {
 // Many files, sent once each, are not many versions of a payload, however
 // roughly they are counted.
 func TestManyFilesAreNoPayloadVariants(t *testing.T) {
+	modeltest.Simulation(t)
 	for _, n := range []int{100, 400, 1000, 2000, 4000, 10000} {
 		for start := range 5 {
 			s := newSim(t)

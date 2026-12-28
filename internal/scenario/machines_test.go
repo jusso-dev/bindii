@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/jusso-dev/bindii/internal/scoring"
+
+	"github.com/jusso-dev/bindii/internal/modeltest"
 )
 
 // Programs that use a site for what it is there for: container registries,
@@ -17,6 +19,7 @@ import (
 // create it, or without a password before they send one, and some for files of
 // their own that no server has. None of them can solve a challenge.
 func TestMachineClientsMatchNothing(t *testing.T) {
+	modeltest.Simulation(t)
 	r := rand.New(rand.NewPCG(3, 4)) // #nosec G404 -- reproducible
 	sum := func(i int) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(strconv.Itoa(i)))) }
 	base32 := func(i int) string {

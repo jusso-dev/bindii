@@ -122,6 +122,7 @@ func scaled(steps []modelStep, window time.Duration, n int) []modelStep {
 // steps counted in buckets, as those with large counts are, it must not miss
 // one, and may be off by the events of one bucket.
 func TestSequencesAgainstExhaustiveSearch(t *testing.T) {
+	modeltest.Simulation(t)
 	first, end := modeltest.Seeds(t, 300)
 	fired := 0
 	for seed := first; seed < end; seed++ {

@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/jusso-dev/bindii/internal/scoring"
+
+	"github.com/jusso-dev/bindii/internal/modeltest"
 )
 
 type pwReq struct {
@@ -119,6 +121,7 @@ func pwReport(t *testing.T, cases map[string]pwCase, wantHeld bool) {
 
 // Nobody here guesses at anything.
 func TestOrdinaryPasswords(t *testing.T) {
+	modeltest.Simulation(t)
 	const s = time.Second
 	typed := []string{"kettle-and-teapot-77", "saucer-and-mug-88-xx", "filter-coffee-99-abc", "sugar-and-spoon-11-z", "beans-on-toast-22-qq", "large-blue-jug-33-ww"}
 	md := func(i int) string { h := md5.Sum(pwSha(i)); return hex.EncodeToString(h[:]) }
@@ -280,6 +283,7 @@ func TestOrdinaryPasswords(t *testing.T) {
 // Everybody here tries one password after another for the user cook, or a few
 // users, and gets 200 and JSON.
 func TestPasswordsWithoutAnError(t *testing.T) {
+	modeltest.Simulation(t)
 	const gap = 200 * time.Millisecond
 	cases := func(i int) string { // the path in another case each time
 		b, bit := []byte("/api/login"), 0
@@ -385,6 +389,7 @@ func pwNotHeld(t *testing.T, cases map[string]pwCase) {
 // Nobody here guesses at anything. Every case that is reported would be held
 // for an hour.
 func TestPasswordsOfGroups(t *testing.T) {
+	modeltest.Simulation(t)
 	const s = time.Second
 	words := func(i int) string { return pwWord(i) }
 	pwNotHeld(t, map[string]pwCase{

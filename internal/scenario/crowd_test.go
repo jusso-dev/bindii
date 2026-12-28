@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/jusso-dev/bindii/internal/scoring"
+
+	"github.com/jusso-dev/bindii/internal/modeltest"
 )
 
 // signIn is an attempt to sign in: by whom, when, and whether it worked.
@@ -333,6 +335,7 @@ func TestFormsThatSomebodyTriesOut(t *testing.T) {
 // the same browser send there. They are left alone, but for one or another who has
 // just been refused as well.
 func TestFormsThatOneOfManyTriesOut(t *testing.T) {
+	modeltest.Simulation(t)
 	const attacker = "10.2.0.1"
 	var after []int
 	others := 0
@@ -454,6 +457,7 @@ func heldForLookUps(t *testing.T, all []form) map[string]bool {
 
 // The staff of forty shops look items up by their codes, some of which nobody knows.
 func TestLookUpsOfShops(t *testing.T) {
+	modeltest.Simulation(t)
 	for _, missing := range []float64{.03, .1} {
 		for seed := range uint64(4) {
 			r := rand.New(rand.NewPCG(seed, 5)) // #nosec G404 -- the same each time
@@ -467,6 +471,7 @@ func TestLookUpsOfShops(t *testing.T) {
 // Whoever looks for pages that nobody told them of, from many addresses, is held as
 // before: in a folder of their own, and at the top of a site that others visit.
 func TestLookUpsOfSomebodyWhoSearches(t *testing.T) {
+	modeltest.Simulation(t)
 	for name, c := range map[string]struct {
 		folder  string
 		missing float64
@@ -522,6 +527,7 @@ func drafts(r *rand.Rand, ip string, at, pause time.Duration, letters int) (all 
 }
 
 func TestFormsThatAreCheckedMeanwhile(t *testing.T) {
+	modeltest.Simulation(t)
 	for name, c := range map[string]struct {
 		addresses, each int
 		every, pause    time.Duration
@@ -565,6 +571,7 @@ func TestFormsThatAreCheckedMeanwhile(t *testing.T) {
 // held, but there must be no match either, because all with the browser would have
 // to pass a challenge.
 func TestFormsThatManyBegin(t *testing.T) {
+	modeltest.Simulation(t)
 	for seed := range uint64(8) {
 		r := rand.New(rand.NewPCG(seed, 13)) // #nosec G404 -- the same each time
 		var all []form
@@ -628,6 +635,7 @@ func TestFormsThatHideWhatIsTriedOut(t *testing.T) {
 // An agent that knows a good request, and changes, empties, adds or leaves out
 // something each time, is held as if there were no such pages.
 func TestFormsThatAnAgentChanges(t *testing.T) {
+	modeltest.Simulation(t)
 	names := []string{"name", "price", "size", "colour", "email", "town"}
 	for _, fields := range []int{2, 4, 6} {
 		var after []int
@@ -672,6 +680,7 @@ func TestFormsThatAnAgentChanges(t *testing.T) {
 // Of three thousand visitors who go through a form with six pages, some are
 // refused several times in a row. They have the same browser, and are not one.
 func TestFormsWithManyPages(t *testing.T) {
+	modeltest.Simulation(t)
 	held := 0
 	for seed := range uint64(2) {
 		r := rand.New(rand.NewPCG(seed, 11)) // #nosec G404 -- the same each time
@@ -747,6 +756,7 @@ func TestFewTriesFromEachAddress(t *testing.T) {
 // some lead to pages that are not for everybody. Each address gets nearly all that
 // it asks for, but together they are refused more than a hundred times in ten minutes.
 func TestPagesThatAreNotForEverybody(t *testing.T) {
+	modeltest.Simulation(t)
 	for name, c := range map[string]struct {
 		folder string
 		status int
@@ -774,6 +784,7 @@ func TestPagesThatAreNotForEverybody(t *testing.T) {
 // Whoever scans a site from twenty addresses is held, also with some good requests
 // for each bad one, and also among people with the same browser, who are left alone.
 func TestScannerWithGoodRequests(t *testing.T) {
+	modeltest.Simulation(t)
 	for _, crowd := range []bool{false, true} {
 		for good := range 6 {
 			r := rand.New(rand.NewPCG(uint64(good), 12)) // #nosec G404 -- the same each time

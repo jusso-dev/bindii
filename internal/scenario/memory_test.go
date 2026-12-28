@@ -8,6 +8,8 @@ import (
 
 	"github.com/jusso-dev/bindii/internal/scoring"
 	"github.com/jusso-dev/bindii/scenarios"
+
+	"github.com/jusso-dev/bindii/internal/modeltest"
 )
 
 // guessing is a request of one of many addresses that stay below the thresholds:
@@ -29,6 +31,7 @@ func guessing(client, n int, at time.Duration) *scoring.Event {
 // Whoever has thousands of addresses cannot make Bindii take up more than it may.
 // Somebody who comes back all the time is not forgotten for it, and is still held.
 func TestMemoryIsBounded(t *testing.T) {
+	modeltest.Simulation(t)
 	const most = 8 << 20
 	rep := NewLoader(LoaderOptions{Sources: []Source{{Origin: "bundled", FS: scenarios.Bundled}}}).Load()
 	heap := func() int {
