@@ -121,6 +121,12 @@ func (e *Enricher) Lookup(ip netip.Addr) Network {
 	return n
 }
 
+// KnowsASNs reports whether there is data on which network an address belongs to.
+func (e *Enricher) KnowsASNs() bool {
+	d := e.cur.Load()
+	return d.asn != nil || d.prefixes != nil && len(d.prefixes.v4)+len(d.prefixes.v6) > 0
+}
+
 // Refresh reloads any file whose size or modification time changed. A
 // file that fails to load keeps its previous contents.
 func (e *Enricher) Refresh() {

@@ -100,6 +100,7 @@ func NewIdentityServiceWith(cfg *config.Config, log *slog.Logger, o IdentityOpti
 		log:      log.With("component", "identity"),
 		seldom:   logging.NewErrorLimiter(time.Hour),
 	}
+	s.noteNetworks(cfg)
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
@@ -129,6 +130,16 @@ func (s *IdentityService) Apply(cfg *config.Config) {
 		s.Resolver.Apply(opts)
 	}
 	s.enricher.Refresh()
+	s.noteNetworks(cfg)
+}
+
+// noteNetworks says that networks are allowlisted by their number, and nothing tells
+// which addresses they have. Their clients are held like all others then.
+func (s *IdentityService) noteNetworks(cfg *config.Config) {
+	if a := cfg.Allowlist; len(a.ASNs)+len(a.ASNFiles) > 0 && !s.enricher.KnowsASNs() {
+		s.log.Warn("allowlist.asns and allowlist.asn_files allow nobody, because there is no data on which network an address belongs to; install a database (identity.geoip.asn_db) or allow the networks with allowlist.cidrs",
+			"asn_db", cfg.Identity.GeoIP.ASNDB)
+	}
 }
 
 // SharedWithOthers reports that a fingerprint is in use by visitors who had no
